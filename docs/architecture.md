@@ -193,13 +193,18 @@ history/lookup status. Approval copies this provenance into the memory entry.
 User-rejected repository evidence has a durable disposition fingerprint, so
 replaying the same snapshot/evidence/content does not resurrect it.
 
-The local bootstrap state is keyed by project ID and project root under
-`bootstrap/`, for both JSON and SQLite memory backends. It persists consent,
+The local bootstrap state is keyed by project ID, canonical project root and
+memory backend under `bootstrap/`. Root aliases share the same service instance,
+consent and checkpoints; Windows path identities are case-normalized. JSON and
+SQLite databases have separate scan lifecycles, so switching backends cannot
+reuse another database's checkpoints or interrupt its scan. It persists consent,
 snapshot, processed-file checkpoints and counts. The request awaits the bounded
 scan, but provider calls and the scan's Git reads run outside the daemon store queue.
 Admission, candidate persistence, diagnostics and checkpoints are serialized
 with other store operations so retrieval, status and review remain available
-during extraction. A crash/interruption
+during extraction. Sanitized provider diagnostics are buffered and flushed
+through that queue before successful or failed extraction returns.
+A crash/interruption
 becomes a visible failed state requiring explicit retry, never an automatic
 rescan. Successful initial scans are not repeated; declined consent leaves
 session capture unchanged. Limits, setup and attribution caveats are documented

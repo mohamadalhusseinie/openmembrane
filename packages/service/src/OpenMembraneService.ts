@@ -1,4 +1,5 @@
 import { env } from "node:process";
+import { realpath } from "node:fs/promises";
 import { normalizeOpenMembraneError, OpenMembraneError, rankMemories } from "@openmembrane/core";
 import type { AuditEvent, CreateManualRelationshipInput, DiagnosticEvent, KnowledgeGraph, KnowledgeGraphEntity, KnowledgeGraphEntityRef, KnowledgeGraphQuery, Relationship, MemoryEntry, MemoryScope, MemorySearchOptions, MemoryType } from "@openmembrane/core";
 import { createStores } from "@openmembrane/storage";
@@ -54,12 +55,16 @@ export class OpenMembraneService {
 
   private async project(ref: ProjectRef): Promise<{ service: ProjectService; state: ProjectState }> {
     if (this.closed) throw new Error("OpenMembraneService is closed.");
-    const resolved = resolveProjectRef(ref);
+    const routing = resolveProjectRef(ref);
+    const resolved = resolveProjectRef({
+      ...ref, projectRoot: await realpath(routing.projectRoot), storageDir: routing.storageDir,
+    });
     resolved.storageDir = await canonicalStoragePath(resolved.storageDir);
     if (this.closed) throw new Error("OpenMembraneService is closed.");
     const backend: StorageBackend = ref.storageBackend ?? (env.OPENMEMBRANE_STORAGE_BACKEND === "sqlite" ? "sqlite" : "json");
-    const storeKey = JSON.stringify([resolved.storageDir, backend]);
-    const key = JSON.stringify([storeKey, resolved.projectRoot, resolved.projectId]);
+    const pathKey = (path: string): string => process.platform === "win32" ? path.toLowerCase() : path;
+    const storeKey = JSON.stringify([pathKey(resolved.storageDir), backend]);
+    const key = JSON.stringify([storeKey, pathKey(resolved.projectRoot), resolved.projectId]);
     let promise = this.projects.get(key);
     if (!promise) {
       let stores = this.stores.get(storeKey);
@@ -69,7 +74,7 @@ export class OpenMembraneService {
         void stores.catch(() => this.stores.delete(storeKey));
       }
       promise = stores.then(async (storeSet) => {
-        const state = await createProjectState(resolved, this.options, storeSet);
+        const state = await createProjectState({ ...resolved, storageBackend: backend }, this.options, storeSet);
         try {
           await state.relationshipService.syncInferred(resolved.projectId);
         } catch (error) {

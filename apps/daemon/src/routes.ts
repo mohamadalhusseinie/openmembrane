@@ -1,4 +1,4 @@
-import { stat } from "node:fs/promises";
+import { realpath, stat } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { normalizeOpenMembraneError, OpenMembraneError } from "@openmembrane/core";
 import { endpoints } from "@openmembrane/protocol";
@@ -160,7 +160,7 @@ export function createDaemonRouter(service: OpenMembraneService, logger: DaemonL
       const parsed = definition.request.safeParse(raw);
       if (!parsed.success) return safeError(logger, 400, "VALIDATION_ERROR", "The request does not match the daemon protocol.");
       const input = parsed.data;
-      const projectRoot = resolve(input.projectRoot);
+      let projectRoot = resolve(input.projectRoot);
       if ("idField" in definition) {
         let routeId: string;
         try {
@@ -174,6 +174,7 @@ export function createDaemonRouter(service: OpenMembraneService, logger: DaemonL
       }
       try {
         if (!(await stat(projectRoot)).isDirectory()) throw new Error("Not a directory.");
+        projectRoot = await realpath(projectRoot);
       } catch {
         return safeError(logger, 400, "VALIDATION_ERROR", "projectRoot must identify an existing absolute directory.");
       }

@@ -56,12 +56,27 @@ async function fixture(backend: "json" | "sqlite" = "json") {
 
 describe("repository bootstrapping", { timeout: 30_000 }, () => {
   it("accepts a canonical repository root alias but refuses a nested directory", async () => {
-    const { root, sha } = await fixture();
+    const { root, sha, state, service, bootstrap } = await fixture();
     const alias = join(root, "root-alias");
     await symlink(root, alias, process.platform === "win32" ? "junction" : "dir");
     cleanup.push(() => unlink(alias));
     const runner = new ExecFileCommandRunner();
     expect(await new RepositoryScanner(alias, runner).snapshot()).toBe(sha);
+    const ref = { projectRoot: alias, projectId: "project-a", storageBackend: state.storageBackend };
+    expect(await service.projectState(ref)).toBe(state);
+    const direct = await service.forProject({ ...ref, projectRoot: root });
+    const aliased = await service.forProject(ref);
+    expect(aliased).toBe(direct);
+    expect((await aliased.getRepositoryBootstrapStatus()).consentToken)
+      .toBe((await direct.getRepositoryBootstrapStatus()).consentToken);
+    await bootstrap.decide({ decision: "decline" });
+    expect((await aliased.getRepositoryBootstrapStatus()).state).toBe("declined");
+    const reopened = createOpenMembraneService();
+    cleanup.push(() => reopened.close());
+    const restored = await reopened.forProject(ref);
+    expect((await restored.getRepositoryBootstrapStatus()).state).toBe("declined");
+    await bootstrap.decide({ decision: "retry", consentToken: (await bootstrap.status()).consentToken });
+    expect(await restored.getRepositoryBootstrapStatus()).toMatchObject({ state: "completed", pendingCount: 1 });
     const nested = join(root, "nested");
     await mkdir(nested);
     expect(await new RepositoryScanner(nested, runner).snapshot()).toBeUndefined();
@@ -187,6 +202,42 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
     const scanner = new RepositoryScanner(process.cwd(), runner);
     expect(await scanner.history("a".repeat(40), "rules.ts", 1, 1)).toMatchObject({ historyStatus: "shallow" });
     expect(await scanner.pullRequests("a".repeat(40))).toEqual({ pullRequestStatus: "unavailable", pullRequests: [] });
+  });
+
+  it.each([false, true])("awaits sanitized provider diagnostics through the persistence serializer (failed: %s)", async failed => {
+    const { state, run } = await fixture();
+    let serializing = false;
+    const serialize = async <T>(operation: () => Promise<T>): Promise<T> => {
+      serializing = true;
+      try { return await operation(); } finally { serializing = false; }
+    };
+    const append = state.diagnosticsLogStore.append.bind(state.diagnosticsLogStore);
+    vi.spyOn(state.diagnosticsLogStore, "append").mockImplementation(async event => {
+      expect(serializing).toBe(true);
+      await new Promise(resolve => setTimeout(resolve, 5));
+      await append(event);
+    });
+    const bootstrap = new RepositoryBootstrapService(state, config, onDiagnostics => ({
+      extract: async () => {
+        for (let chunk = 0; chunk < 2; chunk++) onDiagnostics({
+          chunks: 1, totalPromptTokens: 10, totalCompletionTokens: 5, candidatesExtracted: 0,
+          errors: failed ? [{ chunk, message: "sk-proj-abcdefghijklmnopqrstuvwxyz123456" }] : [],
+        });
+        if (failed) throw new Error("Provider unavailable");
+        return [];
+      },
+    }), { run });
+    const scan = bootstrap.decide({ decision: "accept", consentToken: (await bootstrap.status()).consentToken }, serialize);
+    if (failed) await expect(scan).rejects.toThrow("Provider unavailable");
+    else await expect(scan).resolves.toMatchObject({ state: "completed" });
+    const diagnostics = await state.diagnosticsLogStore.list("project-a");
+    const providerEvents = diagnostics.filter(event => event.code === (failed ? "EXTRACTION_PROVIDER_ERROR" : "EXTRACTION_COMPLETE"));
+    expect(providerEvents).toHaveLength(2);
+    expect(JSON.stringify(providerEvents)).not.toContain("sk-proj-");
+    if (failed) expect(providerEvents.map(event => event.details?.errors)).toEqual(expect.arrayContaining([
+      [{ chunk: 0, message: "Repository provider request failed." }],
+      [{ chunk: 1, message: "Repository provider request failed." }],
+    ]));
   });
 
   it("enforces file count, per-file and total-byte caps and excludes tracked symlinks/generated files", async () => {

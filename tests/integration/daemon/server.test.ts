@@ -97,7 +97,7 @@ describe("daemon HTTP protocol", { timeout: process.platform === "win32" ? 15_00
       vi.stubEnv("OPENMEMBRANE_EXTRACTION_ENABLED", "true");
       vi.stubEnv("OPENMEMBRANE_EXTRACTION_API_KEY", "fixture-only");
       vi.stubEnv("OPENMEMBRANE_EXTRACTION_BASE_URL", `http://127.0.0.1:${address.port}/v1`);
-      const { alpha, client, daemon, paths } = await setup();
+      const { root, alpha, client, daemon, paths } = await setup();
       const git = promisify(execFile);
       for (const args of [
         ["init"], ["config", "user.name", "Fixture"], ["config", "user.email", "fixture@example.invalid"],
@@ -121,6 +121,17 @@ describe("daemon HTTP protocol", { timeout: process.platform === "win32" ? 15_00
           endpoint: daemon.endpoint, daemonPaths: paths, projectRoot: alpha, requestTimeoutMs: 1500,
         });
         expect(await responsive.getRepositoryBootstrapStatus()).toMatchObject({ state: "running" });
+        const alias = join(root, "alpha-alias");
+        await symlink(alpha, alias, process.platform === "win32" ? "junction" : "dir");
+        const aliasStatus = await responsive.call("getRepositoryBootstrapStatus", { projectRoot: alias });
+        expect(aliasStatus).toMatchObject({ state: "running", consentToken: invitation.consentToken });
+        await expect(responsive.call("decideRepositoryBootstrap", { projectRoot: alias, decision: "decline" }))
+          .rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+        const sqliteStatus = await responsive.call("getRepositoryBootstrapStatus", { storageBackend: "sqlite" });
+        expect(sqliteStatus).toMatchObject({ state: "consent_required", scannedFiles: 0, pendingCount: 0 });
+        expect(sqliteStatus.consentToken).not.toBe(invitation.consentToken);
+        await responsive.call("decideRepositoryBootstrap", { storageBackend: "sqlite", decision: "decline" });
+        expect(await responsive.getRepositoryBootstrapStatus()).toMatchObject({ state: "running" });
         expect(await responsive.listMemoryCandidates()).toEqual([]);
         expect((await responsive.remember({
           content: "Use isolated integration fixtures for every daemon test.", type: "testing_rule", confidence: "high",
@@ -132,6 +143,9 @@ describe("daemon HTTP protocol", { timeout: process.platform === "win32" ? 15_00
       const [result] = await Promise.all([scan, concurrentChecks]);
       expect(result).toMatchObject({ state: "completed", scannedFiles: 1, pendingCount: 1 });
       expect(providerCalls).toBe(1);
+      expect(await api.call("getRepositoryBootstrapStatus", { storageBackend: "sqlite" }))
+        .toMatchObject({ state: "declined", scannedFiles: 0 });
+      expect((await api.getDiagnostics()).some(event => event.code === "EXTRACTION_COMPLETE" && event.operation === "repository_bootstrap")).toBe(true);
       expect((await api.getProjectRules()).repositoryBootstrap).toBeUndefined();
       expect(await api.listMemories()).toMatchObject([{ content: "Use isolated integration fixtures for every daemon test." }]);
       expect((await api.listMemoryCandidates())[0]?.source.repository).toMatchObject({

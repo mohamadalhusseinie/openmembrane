@@ -3,12 +3,14 @@ import { join } from "node:path";
 import { bootstrapStates, OpenMembraneError } from "@openmembrane/core";
 import type { RepositoryBootstrapRecord } from "@openmembrane/core";
 import { readJsonObject, writeJsonObject } from "./jsonFile";
+import type { StorageBackend } from "./factory";
 
 export class RepositoryBootstrapStore {
   private readonly path: string;
 
-  constructor(baseDir: string, projectId: string, projectRoot: string) {
-    const key = createHash("sha256").update(JSON.stringify([projectId, projectRoot])).digest("hex");
+  constructor(baseDir: string, projectId: string, projectRoot: string, backend: StorageBackend) {
+    const rootKey = process.platform === "win32" ? projectRoot.toLowerCase() : projectRoot;
+    const key = createHash("sha256").update(JSON.stringify([projectId, rootKey, backend])).digest("hex");
     this.path = join(baseDir, "bootstrap", `${key}.json`);
   }
 

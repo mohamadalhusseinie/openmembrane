@@ -75,11 +75,15 @@ Counts describe the scan, not the current review queue. Completed status reports
 the scanned snapshot even when current `HEAD` has changed.
 `POST` to the same path accepts `decision: accept|decline|retry`, a matching
 `consentToken` for acceptance/retry and optional `lookupPullRequests: true`.
-The token binds the current snapshot and daemon extractor configuration;
+The token binds the canonical project root, project ID, selected database
+backend/storage directory, current snapshot and daemon extractor configuration;
 stale consent fails safely. Acceptance starts a bounded synchronous scan and
 returns its final status. A timed-out client must inspect status rather than
 assuming cancellation. Failed scans preserve partial proposals and checkpoints
 and require explicit retry. Declining and completing are persisted.
+Root aliases share decisions and scan ownership. JSON and SQLite databases
+retain separate scan decisions/checkpoints; changing backends requires its own
+consent and cannot reuse proposals/checkpoints from the other database.
 
 Both operations respect caller `extractionEnabled: false`; acceptance/retry
 is blocked even when the daemon has a provider configured. The client carries

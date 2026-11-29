@@ -23,6 +23,7 @@ export interface ProjectState {
   defaultProjectId: string;
   projectRoot: string;
   storageDir: string;
+  storageBackend: StorageBackend;
   memoryStore: MemoryStore;
   pendingCandidateStore: PendingCandidateStore;
   auditLogStore: AuditLogStore;
@@ -59,6 +60,7 @@ export async function createProjectState(
   stores: StoreSet,
 ): Promise<ProjectState> {
   const { projectRoot, storageDir, projectId: defaultProjectId } = resolveProjectRef(ref);
+  const storageBackend: StorageBackend = ref.storageBackend ?? (env.OPENMEMBRANE_STORAGE_BACKEND === "sqlite" ? "sqlite" : "json");
   const { memoryStore, pendingCandidateStore, auditLogStore, diagnosticsLogStore, relationshipStore } = stores;
 
   const onDiagnostics = (diagnostics: ExtractionDiagnostics): void => {
@@ -144,6 +146,7 @@ export async function createProjectState(
     defaultProjectId,
     projectRoot,
     storageDir,
+    storageBackend,
     memoryStore,
     pendingCandidateStore,
     auditLogStore,
@@ -158,8 +161,8 @@ export async function createProjectState(
     collaborationStore,
     githubTeamService,
   };
-  const repositoryBootstrap = new RepositoryBootstrapService(state, extractionConfig, () => buildExtractor((diagnostics) => onDiagnostics({
-    ...diagnostics, errors: diagnostics.errors.map((error) => ({ chunk: error.chunk, message: "Repository provider request failed." })),
-  })), options.githubRunner ?? new ExecFileCommandRunner());
+  const repositoryBootstrap = new RepositoryBootstrapService(
+    state, extractionConfig, (diagnostics) => buildExtractor(diagnostics), options.githubRunner ?? new ExecFileCommandRunner(),
+  );
   return { ...state, repositoryBootstrap };
 }

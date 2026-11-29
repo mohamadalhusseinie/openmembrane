@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { OpenMembraneError, SecretDetector } from "@openmembrane/core";
 import type {
-  ExtractionConfig, MemoryCandidate, MemoryExtractor, RepositoryBootstrapDecision,
+  ExtractionConfig, ExtractionDiagnostics, MemoryCandidate, MemoryExtractor, RepositoryBootstrapDecision,
   RepositoryBootstrapRecord, RepositoryBootstrapStatus,
 } from "@openmembrane/core";
 import { RepositoryBootstrapStore } from "@openmembrane/storage";
@@ -18,12 +18,12 @@ export class RepositoryBootstrapService {
   private active = false;
 
   constructor(
-    private readonly project: Pick<ProjectState, "storageDir" | "projectRoot" | "defaultProjectId" | "pipeline" | "diagnosticsLogStore" | "relationshipService">,
+    private readonly project: Pick<ProjectState, "storageDir" | "storageBackend" | "projectRoot" | "defaultProjectId" | "pipeline" | "diagnosticsLogStore" | "relationshipService">,
     private readonly config: ExtractionConfig,
-    private readonly extractor: () => MemoryExtractor,
+    private readonly extractor: (onDiagnostics: (diagnostics: ExtractionDiagnostics) => void) => MemoryExtractor,
     runner: CommandRunner,
   ) {
-    this.store = new RepositoryBootstrapStore(project.storageDir, project.defaultProjectId, project.projectRoot);
+    this.store = new RepositoryBootstrapStore(project.storageDir, project.defaultProjectId, project.projectRoot, project.storageBackend);
     this.scanner = new RepositoryScanner(project.projectRoot, runner);
   }
 
@@ -39,7 +39,9 @@ export class RepositoryBootstrapService {
     const enabled = this.config.enabled && this.config.provider !== "mock";
     const destination = this.destination();
     const token = createHash("sha256").update(JSON.stringify([
-      this.project.projectRoot, this.project.defaultProjectId, snapshot,
+      process.platform === "win32" ? this.project.projectRoot.toLowerCase() : this.project.projectRoot,
+      process.platform === "win32" ? this.project.storageDir.toLowerCase() : this.project.storageDir,
+      this.project.defaultProjectId, this.project.storageBackend, snapshot,
       this.config.provider, this.config.baseUrl, this.config.model, enabled,
     ])).digest("hex");
     const messages = {
@@ -126,7 +128,8 @@ export class RepositoryBootstrapService {
     const snapshot = record.snapshotCommit!;
     const { paths, skipped } = await this.scanner.files(snapshot);
     record.skippedFiles = skipped + record.processedFiles.length - record.scannedFiles;
-    const extractor = this.extractor();
+    const providerDiagnostics: ExtractionDiagnostics[] = [];
+    const extractor = this.extractor((diagnostics) => { providerDiagnostics.push(diagnostics); });
     const secretDetector = new SecretDetector();
     const prCache = new Map<string, Awaited<ReturnType<RepositoryScanner["pullRequests"]>>>();
     for (const path of paths) {
@@ -152,10 +155,28 @@ export class RepositoryBootstrapService {
         const newlines = text.slice(span.start, span.end).match(/\n/g)?.length ?? 0;
         text = text.slice(0, span.start) + "[REDACTED:secret]" + "\n".repeat(newlines) + text.slice(span.end);
       }
-      const extracted = await extractor.extract({
-        projectId: this.project.defaultProjectId, transcript: text,
-        tool: "repository-bootstrap", metadata: { repositoryBootstrap: true },
-      });
+      let extracted: MemoryCandidate[];
+      try {
+        extracted = await extractor.extract({
+          projectId: this.project.defaultProjectId, transcript: text,
+          tool: "repository-bootstrap", metadata: { repositoryBootstrap: true },
+        });
+      } finally {
+        await serialize(async () => {
+          for (const diagnostics of providerDiagnostics.splice(0)) {
+            await this.diagnostic(
+              diagnostics.errors.length > 0 ? "warning" : "info",
+              diagnostics.errors.length > 0 ? "EXTRACTION_PROVIDER_ERROR" : "EXTRACTION_COMPLETE",
+              `Extraction processed ${diagnostics.chunks} chunk(s): ${diagnostics.candidatesExtracted} candidate(s) extracted, ${diagnostics.errors.length} error(s).`,
+              {
+                chunks: diagnostics.chunks, totalPromptTokens: diagnostics.totalPromptTokens,
+                totalCompletionTokens: diagnostics.totalCompletionTokens, candidatesExtracted: diagnostics.candidatesExtracted,
+                errors: diagnostics.errors.map((error) => ({ chunk: error.chunk, message: "Repository provider request failed." })),
+              },
+            );
+          }
+        });
+      }
       const verified: MemoryCandidate[] = [];
       for (const candidate of extracted) {
         const excerpt = candidate.source.excerpt;
@@ -228,10 +249,11 @@ export class RepositoryBootstrapService {
     }
   }
 
-  private diagnostic(severity: "warning" | "error", code: string, message: string): Promise<void> {
+  private diagnostic(severity: "info" | "warning" | "error", code: string, message: string, details?: Record<string, unknown>): Promise<void> {
     return this.project.diagnosticsLogStore.append({
       id: createId("diag"), projectId: this.project.defaultProjectId, severity, code,
       message, operation: "repository_bootstrap", source: "core", createdAt: nowIso(),
+      ...(details === undefined ? {} : { details }),
     });
   }
 }
