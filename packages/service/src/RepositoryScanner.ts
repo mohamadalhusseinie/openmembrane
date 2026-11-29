@@ -6,13 +6,14 @@ import type { CommandRunner, CommandResult } from "./collaboration/GitHubCli";
 
 type Evidence = NonNullable<MemorySource["repository"]>;
 const shaPattern = /^[a-f0-9]{40,64}$/;
-export const repositoryScanLimits = { files: 100, fileBytes: 64 * 1024, totalBytes: 1024 * 1024 } as const;
+export const repositoryScanLimits = { files: 100, fileBytes: 64 * 1024, totalBytes: 1024 * 1024, treeBytes: 16 * 1024 * 1024 } as const;
 
 function eligible(path: string): boolean {
   if (new SecretDetector().containsSecretInAnyCase(path)) return false;
   if (/(^|\/)(?:\.git|\.openmembrane|node_modules|vendor|dist|build|coverage|generated)(\/|$)/i.test(path)) return false;
   if (/(?:^|\/)(?:\.env[^/]*|[^/]*(?:credential|secret|private[-_]?key)[^/]*)$/i.test(path)) return false;
   if (/(?:\.min\.[^/]+|\.lock|lock\.json|lock\.yaml|lock\.yml)$/i.test(path)) return false;
+  if (/(?:^|\/)npm-shrinkwrap\.json$/i.test(path)) return false;
   return /\.(?:[cm]?[jt]sx?|py|go|rs|java|kt|cs|rb|php|sql|prisma|graphql|gql|vue|svelte|html|css|scss|json|ya?ml|toml|xml|md|mdx|sh|ps1|tf)$/i.test(path) ||
     /(?:^|\/)(?:Dockerfile|Makefile|Gemfile|CMakeLists\.txt)$/i.test(path);
 }
@@ -35,7 +36,10 @@ export class RepositoryScanner {
   }
 
   async files(snapshot: string): Promise<{ paths: string[]; skipped: number }> {
-    const result = await this.run("git", ["ls-tree", "-r", "-l", "-z", snapshot]);
+    const result = await this.runner.run({
+      executable: "git", args: ["ls-tree", "-r", "-l", "-z", snapshot], cwd: this.root,
+      timeoutMs: 30_000, maxBufferBytes: repositoryScanLimits.treeBytes,
+    });
     if (result.exitCode !== 0) throw scanError();
     const paths: string[] = [];
     let bytes = 0;

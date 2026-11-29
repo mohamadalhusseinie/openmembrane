@@ -71,7 +71,7 @@ audit before retrying a mutation.
 `state` (`consent_required`, `declined`, `running`, `completed`, `failed`),
 `consentToken`, optional `snapshotCommit`, `extractionDestination`, `canScan`,
 `message`, `scannedFiles`, `skippedFiles`, `pendingCount` and `rejectedCount`.
-Counts describe the scan, not the current review queue. Completed status reports
+Counts describe the scan, not the current review queue. Running/completed status reports
 the scanned snapshot even when current `HEAD` has changed.
 `POST` to the same path accepts `decision: accept|decline|retry`, a matching
 `consentToken` for acceptance/retry and optional `lookupPullRequests: true`.

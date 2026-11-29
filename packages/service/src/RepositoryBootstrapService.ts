@@ -51,7 +51,7 @@ export class RepositoryBootstrapService {
       completed: "Repository scan completed within its file and byte limits. Review the proposed facts before they become active.",
       failed: "Repository scan failed or was interrupted. Partial proposals remain pending; retry explicitly.",
     };
-    const reportedSnapshot = state === "completed" ? record?.snapshotCommit : snapshot;
+    const reportedSnapshot = state === "completed" || state === "running" ? record?.snapshotCommit : snapshot;
     return {
       state, consentToken: token,
       ...(reportedSnapshot ? { snapshotCommit: reportedSnapshot } : {}),

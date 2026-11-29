@@ -124,6 +124,40 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
       .rejects.toMatchObject({ code: "VALIDATION_ERROR" });
   });
 
+  it("reports the fixed scan snapshot when HEAD changes during extraction", async () => {
+    const { state, sha, bootstrap, extract, git } = await fixture();
+    extract.mockImplementationOnce(async () => {
+      await git("add", "rules.ts");
+      await git("-c", "commit.gpgSign=false", "commit", "-m", "Change HEAD during extraction");
+      expect(await git("rev-parse", "HEAD")).not.toBe(sha);
+      expect(await bootstrap.status()).toMatchObject({ state: "running", snapshotCommit: sha });
+      return [];
+    });
+    expect(await bootstrap.decide({ decision: "accept", consentToken: (await bootstrap.status()).consentToken }))
+      .toMatchObject({ state: "completed", snapshotCommit: sha });
+    expect(await state.pendingCandidateStore.list("project-a")).toEqual([]);
+  });
+
+  it("scans an eligible file in a tree listing larger than the subprocess default buffer", async () => {
+    const { root, git } = await fixture();
+    const blob = await git("rev-parse", "HEAD:rules.ts");
+    const index = Array.from({ length: 18_000 }, (_, i) => `100644 ${blob}\tgenerated/file${i}.ts\n`).join("");
+    await new Promise<void>((resolve, reject) => {
+      const child = execFile("git", ["update-index", "--index-info"], { cwd: root }, error => {
+        if (error) reject(error);
+        else resolve();
+      });
+      child.stdin!.end(index);
+    });
+    await git("-c", "commit.gpgSign=false", "commit", "-m", "Add large generated tree");
+    const runner = new ExecFileCommandRunner();
+    const run = vi.spyOn(runner, "run");
+    const scanner = new RepositoryScanner(root, runner);
+    const snapshot = await git("rev-parse", "HEAD");
+    expect(await scanner.files(snapshot)).toEqual({ paths: ["rules.ts"], skipped: 18_001 });
+    expect(Buffer.byteLength((await run.mock.results[0]!.value).stdout)).toBeGreaterThan(1024 * 1024);
+  });
+
   it("redacts multiline secrets without shifting evidence lines and never persists unsafe excerpts or metadata", async () => {
     const { state, git, root, run } = await fixture();
     await writeFile(join(root, "rules.ts"), "-----BEGIN PRIVATE KEY-----\nFAKE_FIXTURE_ONLY sk-proj-abcdefghijklmnopqrstuvwxyz123456\n-----END PRIVATE KEY-----\nexport const maxOrderQuantity = 10;\n");
@@ -244,11 +278,16 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
     const rows = [
       `120000 blob ${"a".repeat(40)} 10\tlink.ts`,
       `100644 blob ${"a".repeat(40)} 10\tdist/generated.ts`,
+      `100644 blob ${"a".repeat(40)} 10\tnpm-shrinkwrap.json`,
+      `100644 blob ${"a".repeat(40)} 10\tpackages/app/npm-shrinkwrap.json`,
       `100644 blob ${"a".repeat(40)} ${repositoryScanLimits.fileBytes + 1}\tlarge.ts`,
       ...Array.from({ length: 110 }, (_, i) => `100644 blob ${"a".repeat(40)} 1\tfile${i}.ts`),
     ];
     const runner: CommandRunner = { run: async () => ({ exitCode: 0, stdout: rows.join("\0"), stderr: "" }) };
-    expect(await new RepositoryScanner(process.cwd(), runner).files("a".repeat(40))).toMatchObject({ paths: expect.any(Array), skipped: 13 });
+    const files = await new RepositoryScanner(process.cwd(), runner).files("a".repeat(40));
+    expect(files).toMatchObject({ paths: expect.any(Array), skipped: 15 });
+    expect(files.paths).not.toContain("npm-shrinkwrap.json");
+    expect(files.paths).not.toContain("packages/app/npm-shrinkwrap.json");
     expect((await new RepositoryScanner(process.cwd(), runner).files("a".repeat(40))).paths).toHaveLength(100);
     const bigRows = Array.from({ length: 100 }, (_, i) => `100644 blob ${"a".repeat(40)} ${repositoryScanLimits.fileBytes}\tfile${i}.ts`);
     const bigRunner: CommandRunner = { run: async () => ({ exitCode: 0, stdout: bigRows.join("\0"), stderr: "" }) };

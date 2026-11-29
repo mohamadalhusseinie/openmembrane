@@ -327,6 +327,8 @@ cancel a running scan; inspect status before retrying.
 The scan reads a fixed `HEAD` snapshot without modifying working files, fetching
 history, or traversing submodules. It examines up to 100 eligible source,
 configuration, and documentation files, at most 64 KiB each and 1 MiB total.
+The Git tree listing has a separate 16 MiB metadata limit; exceeding it fails
+the scan explicitly rather than reporting a partial listing as complete.
 Recognized secret filenames, lockfiles, common generated/vendor directories,
 symlinks, binaries, and uncommitted files are excluded; detected secrets are
 redacted before extraction. Skipped counts make these limits visible.
