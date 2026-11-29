@@ -1,4 +1,5 @@
 import { resolve } from "node:path";
+import { realpath } from "node:fs/promises";
 import { OpenMembraneError, SecretDetector } from "@openmembrane/core";
 import type { MemorySource } from "@openmembrane/core";
 import type { CommandRunner, CommandResult } from "./collaboration/GitHubCli";
@@ -25,7 +26,10 @@ export class RepositoryScanner {
 
   async snapshot(): Promise<string | undefined> {
     const top = await this.run("git", ["rev-parse", "--show-toplevel"]);
-    if (top.exitCode !== 0 || resolve(top.stdout.trim()) !== resolve(this.root)) return undefined;
+    if (top.exitCode !== 0) return undefined;
+    const [gitRoot, projectRoot] = await Promise.all([realpath(resolve(top.stdout.trim())), realpath(resolve(this.root))]);
+    const normalize = (path: string): string => process.platform === "win32" ? path.toLowerCase() : path;
+    if (normalize(gitRoot) !== normalize(projectRoot)) return undefined;
     const head = await this.run("git", ["rev-parse", "--verify", "HEAD^{commit}"]);
     return head.exitCode === 0 && shaPattern.test(head.stdout.trim()) ? head.stdout.trim() : undefined;
   }

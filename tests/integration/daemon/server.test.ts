@@ -76,14 +76,18 @@ async function seed(projectRoot: string) {
 describe("daemon HTTP protocol", { timeout: process.platform === "win32" ? 15_000 : 5000 }, () => {
   it("invites bootstrap on first retrieval and runs a consented scan through the real provider/client boundary", async () => {
     let providerCalls = 0;
+    let releaseProvider = (): void => {};
     const provider = createServer((req, res) => {
       req.resume();
       providerCalls++;
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ memories: [{
-        content: "Orders have a maximum quantity of ten.", type: "domain_knowledge", confidence: "high",
-        excerpt: "export const maxOrderQuantity = 10;",
-      }] }) } }] }));
+      releaseProvider = () => {
+        releaseProvider = () => {};
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ memories: [{
+          content: "Orders have a maximum quantity of ten.", type: "domain_knowledge", confidence: "high",
+          excerpt: "export const maxOrderQuantity = 10;",
+        }] }) } }] }));
+      };
     });
     await new Promise<void>(resolve => provider.listen(0, "127.0.0.1", resolve));
     try {
@@ -93,7 +97,7 @@ describe("daemon HTTP protocol", { timeout: process.platform === "win32" ? 15_00
       vi.stubEnv("OPENMEMBRANE_EXTRACTION_ENABLED", "true");
       vi.stubEnv("OPENMEMBRANE_EXTRACTION_API_KEY", "fixture-only");
       vi.stubEnv("OPENMEMBRANE_EXTRACTION_BASE_URL", `http://127.0.0.1:${address.port}/v1`);
-      const { alpha, client } = await setup();
+      const { alpha, client, daemon, paths } = await setup();
       const git = promisify(execFile);
       for (const args of [
         ["init"], ["config", "user.name", "Fixture"], ["config", "user.email", "fixture@example.invalid"],
@@ -110,19 +114,35 @@ describe("daemon HTTP protocol", { timeout: process.platform === "win32" ? 15_00
       await expect(optedOut.decideRepositoryBootstrap({ decision: "accept", consentToken: invitation.consentToken }))
         .rejects.toMatchObject({ code: "VALIDATION_ERROR" });
       expect(providerCalls).toBe(0);
-      const result = await api.decideRepositoryBootstrap({ decision: "accept", consentToken: invitation.consentToken });
+      const scan = api.decideRepositoryBootstrap({ decision: "accept", consentToken: invitation.consentToken });
+      const concurrentChecks = (async () => {
+        await vi.waitFor(() => expect(providerCalls).toBe(1), { timeout: 5000 });
+        const responsive = new OpenMembraneClient({
+          endpoint: daemon.endpoint, daemonPaths: paths, projectRoot: alpha, requestTimeoutMs: 1500,
+        });
+        expect(await responsive.getRepositoryBootstrapStatus()).toMatchObject({ state: "running" });
+        expect(await responsive.listMemoryCandidates()).toEqual([]);
+        expect((await responsive.remember({
+          content: "Use isolated integration fixtures for every daemon test.", type: "testing_rule", confidence: "high",
+        })).savedCount).toBe(1);
+        expect((await responsive.getProjectRules()).rules).toHaveLength(1);
+        await expect(responsive.decideRepositoryBootstrap({ decision: "decline" }))
+          .rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+      })().finally(() => releaseProvider());
+      const [result] = await Promise.all([scan, concurrentChecks]);
       expect(result).toMatchObject({ state: "completed", scannedFiles: 1, pendingCount: 1 });
       expect(providerCalls).toBe(1);
       expect((await api.getProjectRules()).repositoryBootstrap).toBeUndefined();
-      expect(await api.listMemories()).toEqual([]);
+      expect(await api.listMemories()).toMatchObject([{ content: "Use isolated integration fixtures for every daemon test." }]);
       expect((await api.listMemoryCandidates())[0]?.source.repository).toMatchObject({
         filePath: "rules.ts", startLine: 1, endLine: 1, pullRequestStatus: "not_requested",
       });
     } finally {
+      releaseProvider();
       provider.closeAllConnections();
       await new Promise<void>((resolve, reject) => provider.close(error => error ? reject(error) : resolve()));
     }
-  });
+  }, 30_000);
 
   it("serves every project endpoint with schema-valid results", async () => {
     const { alpha, client } = await setup();

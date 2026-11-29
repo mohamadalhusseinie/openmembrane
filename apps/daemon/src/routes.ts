@@ -11,7 +11,8 @@ import type { RouteResponse } from "../../review-ui/src/router";
 import type { DaemonLogger } from "./logging";
 
 type ProjectEndpoint = Exclude<EndpointName, "health">;
-type Handlers = { [K in ProjectEndpoint]: (project: ProjectService, input: EndpointRequest<K>, logger: DaemonLogger) => Promise<unknown> };
+type SerializePersistence = NonNullable<Parameters<ProjectService["decideRepositoryBootstrap"]>[1]>;
+type Handlers = { [K in ProjectEndpoint]: (project: ProjectService, input: EndpointRequest<K>, logger: DaemonLogger, serialize: SerializePersistence) => Promise<unknown> };
 
 const handlers: Handlers = {
   getRepositoryBootstrapStatus: async (project, input) => {
@@ -19,7 +20,7 @@ const handlers: Handlers = {
     return input.extractionEnabled === false
       ? { ...status, canScan: false, message: "Repository extraction is disabled by this caller's configuration." } : status;
   },
-  decideRepositoryBootstrap: (project, input) => {
+  decideRepositoryBootstrap: (project, input, _logger, serialize) => {
     if (input.extractionEnabled === false && input.decision !== "decline") {
       throw new OpenMembraneError({ code: "VALIDATION_ERROR", message: "Repository extraction is disabled by this caller's configuration." });
     }
@@ -27,7 +28,7 @@ const handlers: Handlers = {
       decision: input.decision,
       ...(input.consentToken === undefined ? {} : { consentToken: input.consentToken }),
       ...(input.lookupPullRequests === undefined ? {} : { lookupPullRequests: input.lookupPullRequests }),
-    });
+    }, serialize);
   },
   remember: (project, input) => project.remember(input),
   ingest: (project, input) => project.proposeMemoryFromSession(input),
@@ -188,14 +189,13 @@ export function createDaemonRouter(service: OpenMembraneService, logger: DaemonL
         storageBackend: input.storageBackend ?? "json",
       };
       try {
-        return await withStore(ref, async () => {
-          const project = await service.forProject(ref);
+        const handleProject = async (project: ProjectService): Promise<RouteResponse> => {
           try {
             if (collaborationOperations.has(name)) {
               const unavailable = await project.checkCollaborationAvailability();
               if (unavailable) return safeError(logger, 503, unavailable.code, unavailable.message, { project, operation: name });
             }
-            let result = await handlers[name](project, input as EndpointRequest<K>, logger);
+            let result = await handlers[name](project, input as EndpointRequest<K>, logger, (operation) => withStore(ref, operation));
             if (name === "getProjectRules" || name === "getRelevantContext") {
               const bootstrap = await project.getRepositoryBootstrapStatus();
               if (bootstrap.state === "consent_required" && bootstrap.snapshotCommit) {
@@ -220,9 +220,17 @@ export function createDaemonRouter(service: OpenMembraneService, logger: DaemonL
             }
             return response;
           } catch (error) {
+            if (name === "decideRepositoryBootstrap") {
+              return withStore(ref, () => operationError(error, name, project));
+            }
             return operationError(error, name, project);
           }
-        });
+        };
+        if (name === "decideRepositoryBootstrap") {
+          const project = await withStore(ref, () => service.forProject(ref));
+          return await handleProject(project);
+        }
+        return await withStore(ref, async () => handleProject(await service.forProject(ref)));
       } catch (error) {
         return operationError(error, name);
       }

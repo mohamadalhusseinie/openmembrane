@@ -96,7 +96,7 @@ export class OpenMembraneService {
           projectId: resolved.projectId,
           storageDir: resolved.storageDir,
           getRepositoryBootstrapStatus: () => state.repositoryBootstrap.status(),
-          decideRepositoryBootstrap: (input) => state.repositoryBootstrap.decide(input),
+          decideRepositoryBootstrap: (input, serialize) => state.repositoryBootstrap.decide(input, serialize),
           async listMemories(options = {}) {
             await state.githubTeamService.refreshBeforeRetrieval(resolved.projectId);
             const query: MemorySearchOptions = {};

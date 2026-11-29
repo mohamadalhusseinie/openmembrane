@@ -195,8 +195,11 @@ replaying the same snapshot/evidence/content does not resurrect it.
 
 The local bootstrap state is keyed by project ID and project root under
 `bootstrap/`, for both JSON and SQLite memory backends. It persists consent,
-snapshot, processed-file checkpoints and counts. The synchronous, bounded scan
-is serialized with other store operations by the daemon. A crash/interruption
+snapshot, processed-file checkpoints and counts. The request awaits the bounded
+scan, but provider calls and the scan's Git reads run outside the daemon store queue.
+Admission, candidate persistence, diagnostics and checkpoints are serialized
+with other store operations so retrieval, status and review remain available
+during extraction. A crash/interruption
 becomes a visible failed state requiring explicit retry, never an automatic
 rescan. Successful initial scans are not repeated; declined consent leaves
 session capture unchanged. Limits, setup and attribution caveats are documented

@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -55,6 +55,18 @@ async function fixture(backend: "json" | "sqlite" = "json") {
 }
 
 describe("repository bootstrapping", { timeout: 30_000 }, () => {
+  it("accepts a canonical repository root alias but refuses a nested directory", async () => {
+    const { root, sha } = await fixture();
+    const alias = join(root, "root-alias");
+    await symlink(root, alias, process.platform === "win32" ? "junction" : "dir");
+    cleanup.push(() => unlink(alias));
+    const runner = new ExecFileCommandRunner();
+    expect(await new RepositoryScanner(alias, runner).snapshot()).toBe(sha);
+    const nested = join(root, "nested");
+    await mkdir(nested);
+    expect(await new RepositoryScanner(nested, runner).snapshot()).toBeUndefined();
+  });
+
   it.each(["json", "sqlite"] as const)("requires consent and preserves code/commit/PR evidence through %s approval", async backend => {
     const { root, sha, state, extract, run, bootstrap } = await fixture(backend);
     const status = await bootstrap.status();
@@ -141,6 +153,27 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
     fail = false;
     expect(await bootstrap.decide({ decision: "retry", consentToken: status.consentToken })).toMatchObject({ state: "completed", pendingCount: 2 });
     expect(extract.mock.calls.filter(([input]) => input.transcript?.includes("shippingDays"))).toHaveLength(1);
+  });
+
+  it("merges overlapping secret matches without corrupting subsequent evidence", async () => {
+    const { state, git, root, run } = await fixture();
+    await writeFile(join(root, "rules.ts"), 'const password = "postgres://user:longpassword@localhost/database";\nexport const maxOrderQuantity = 10;\n');
+    await git("add", "rules.ts");
+    await git("-c", "commit.gpgSign=false", "commit", "-m", "Fixture overlapping redaction");
+    const extract = vi.fn<MemoryExtractor["extract"]>(async input => {
+      expect(input.transcript).not.toContain("longpassword");
+      expect(input.transcript?.split("\n")).toHaveLength(3);
+      expect(input.transcript).toContain("\nexport const maxOrderQuantity = 10;\n");
+      return [candidate({
+        content: "Orders have a maximum quantity of 10.",
+        source: { kind: "session", excerpt: "export const maxOrderQuantity = 10;" },
+      })];
+    });
+    const bootstrap = new RepositoryBootstrapService(state, config, () => ({ extract }), { run });
+    expect(await bootstrap.decide({ decision: "accept", consentToken: (await bootstrap.status()).consentToken }))
+      .toMatchObject({ state: "completed", pendingCount: 1 });
+    expect((await state.pendingCandidateStore.list("project-a"))[0]?.source.repository)
+      .toMatchObject({ startLine: 2, endLine: 2, historyStatus: "available" });
   });
 
   it("keeps shallow or unavailable history explicit and never invents a PR", async () => {

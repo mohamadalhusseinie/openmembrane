@@ -10,6 +10,8 @@ import type { ProjectState } from "./factory";
 import { RepositoryScanner } from "./RepositoryScanner";
 import type { CommandRunner } from "./collaboration/GitHubCli";
 
+type SerializePersistence = <T>(operation: () => Promise<T>) => Promise<T>;
+
 export class RepositoryBootstrapService {
   private readonly store: RepositoryBootstrapStore;
   private readonly scanner: RepositoryScanner;
@@ -61,22 +63,50 @@ export class RepositoryBootstrapService {
     };
   }
 
-  async decide(input: RepositoryBootstrapDecision): Promise<RepositoryBootstrapStatus> {
+  async decide(
+    input: RepositoryBootstrapDecision,
+    serialize: SerializePersistence = (operation) => operation(),
+  ): Promise<RepositoryBootstrapStatus> {
+    const admitted = await serialize(() => this.admit(input));
+    if ("status" in admitted) return admitted.status;
+    const record = admitted.record;
+    try {
+      await this.scan(record, serialize);
+      await serialize(async () => {
+        record.state = "completed";
+        record.updatedAt = nowIso();
+        await this.store.save(record);
+      });
+    } catch (error) {
+      await serialize(async () => {
+        record.state = "failed";
+        record.updatedAt = nowIso();
+        await this.store.save(record);
+        await this.diagnostic("error", "REPOSITORY_SCAN_FAILED", "Repository extraction failed. Partial proposals remain pending; check the extractor and retry.");
+      });
+      throw error;
+    } finally {
+      this.active = false;
+    }
+    return serialize(() => this.status());
+  }
+
+  private async admit(input: RepositoryBootstrapDecision): Promise<{ status: RepositoryBootstrapStatus } | { record: RepositoryBootstrapRecord }> {
     const status = await this.status();
     if (this.active) throw invalid("A repository scan is already running.");
     if (input.decision === "decline") {
-      if (status.state === "completed") return status;
+      if (status.state === "completed") return { status };
       const previous = await this.store.read();
       await this.store.save({
         ...(previous ?? this.emptyRecord()), state: "declined", updatedAt: nowIso(),
       });
-      return this.status();
+      return { status: await this.status() };
     }
     if (input.consentToken !== status.consentToken) {
       throw invalid("The repository snapshot or extraction destination changed. Read the scan status and confirm consent again.");
     }
     if (!status.canScan || !status.snapshotCommit) throw invalid(status.message);
-    if (status.state === "completed") return status;
+    if (status.state === "completed") return { status };
     if (status.state !== "consent_required" && input.decision !== "retry") {
       throw invalid("Use an explicit retry to resume a failed or previously declined repository scan.");
     }
@@ -87,26 +117,12 @@ export class RepositoryBootstrapService {
       state: "running", consentToken: status.consentToken, snapshotCommit: status.snapshotCommit,
       lookupPullRequests: input.lookupPullRequests === true, updatedAt: nowIso(),
     };
+    await this.store.save(record);
     this.active = true;
-    try {
-      await this.store.save(record);
-      await this.scan(record);
-      record.state = "completed";
-      record.updatedAt = nowIso();
-      await this.store.save(record);
-    } catch (error) {
-      record.state = "failed";
-      record.updatedAt = nowIso();
-      await this.store.save(record);
-      await this.diagnostic("error", "REPOSITORY_SCAN_FAILED", "Repository extraction failed. Partial proposals remain pending; check the extractor and retry.");
-      throw error;
-    } finally {
-      this.active = false;
-    }
-    return this.status();
+    return { record };
   }
 
-  private async scan(record: RepositoryBootstrapRecord): Promise<void> {
+  private async scan(record: RepositoryBootstrapRecord, serialize: SerializePersistence): Promise<void> {
     const snapshot = record.snapshotCommit!;
     const { paths, skipped } = await this.scanner.files(snapshot);
     record.skippedFiles = skipped + record.processedFiles.length - record.scannedFiles;
@@ -117,16 +133,24 @@ export class RepositoryBootstrapService {
       if (record.processedFiles.includes(path)) continue;
       const raw = await this.scanner.read(snapshot, path);
       if (raw === undefined) {
-        record.skippedFiles++;
-        record.processedFiles.push(path);
-        await this.store.save(record);
+        await serialize(async () => {
+          record.skippedFiles++;
+          record.processedFiles.push(path);
+          await this.store.save(record);
+        });
         continue;
       }
       let text = raw.replace(/\r\n/g, "\n");
-      // Keep line coordinates stable even when a multiline private key is redacted.
-      for (const finding of secretDetector.scan(text).reverse()) {
-        const newlines = finding.match.match(/\n/g)?.length ?? 0;
-        text = text.slice(0, finding.start) + `[REDACTED:${finding.type}]` + "\n".repeat(newlines) + text.slice(finding.end);
+      const spans: Array<{ start: number; end: number }> = [];
+      for (const finding of secretDetector.scan(text)) {
+        const previous = spans[spans.length - 1];
+        if (previous && finding.start <= previous.end) previous.end = Math.max(previous.end, finding.end);
+        else spans.push({ start: finding.start, end: finding.end });
+      }
+      // Merged original spans keep coordinates stable for overlapping and multiline secrets.
+      for (const span of spans.reverse()) {
+        const newlines = text.slice(span.start, span.end).match(/\n/g)?.length ?? 0;
+        text = text.slice(0, span.start) + "[REDACTED:secret]" + "\n".repeat(newlines) + text.slice(span.end);
       }
       const extracted = await extractor.extract({
         projectId: this.project.defaultProjectId, transcript: text,
@@ -140,7 +164,7 @@ export class RepositoryBootstrapService {
           text.indexOf(excerpt, offset + 1) !== -1 ||
           secretDetector.containsSecretInAnyCase(JSON.stringify([candidate.content, candidate.reason, candidate.tags, excerpt]))) {
           record.rejectedCount++;
-          await this.diagnostic("warning", "REPOSITORY_EVIDENCE_REJECTED", "An extracted proposal was discarded because its evidence was missing, ambiguous, or unsafe.");
+          await serialize(() => this.diagnostic("warning", "REPOSITORY_EVIDENCE_REJECTED", "An extracted proposal was discarded because its evidence was missing, ambiguous, or unsafe."));
           continue;
         }
         const startLine = text.slice(0, offset).split("\n").length;
@@ -161,7 +185,7 @@ export class RepositoryBootstrapService {
           }
         }
         if (history.historyStatus !== "available" || pullRequestStatus === "unavailable") {
-          await this.diagnostic("warning", "REPOSITORY_HISTORY_INCOMPLETE", "Repository evidence has incomplete Git history or unavailable PR attribution. No introduction date was inferred.");
+          await serialize(() => this.diagnostic("warning", "REPOSITORY_HISTORY_INCOMPLETE", "Repository evidence has incomplete Git history or unavailable PR attribution. No introduction date was inferred."));
         }
         verified.push({
           ...candidate, id: createId("cand"), projectId: this.project.defaultProjectId,
@@ -175,15 +199,17 @@ export class RepositoryBootstrapService {
           },
         });
       }
-      const result = await this.project.pipeline.processStructured(this.project.defaultProjectId, verified, { requireReview: true });
-      record.pendingCount += result.pending.length;
-      record.rejectedCount += result.rejected.length;
-      record.scannedFiles++;
-      record.processedFiles.push(path);
-      record.updatedAt = nowIso();
-      await this.store.save(record);
+      await serialize(async () => {
+        const result = await this.project.pipeline.processStructured(this.project.defaultProjectId, verified, { requireReview: true });
+        record.pendingCount += result.pending.length;
+        record.rejectedCount += result.rejected.length;
+        record.scannedFiles++;
+        record.processedFiles.push(path);
+        record.updatedAt = nowIso();
+        await this.store.save(record);
+      });
     }
-    await this.project.relationshipService.syncInferred(this.project.defaultProjectId);
+    await serialize(() => this.project.relationshipService.syncInferred(this.project.defaultProjectId));
   }
 
   private emptyRecord(): RepositoryBootstrapRecord {
