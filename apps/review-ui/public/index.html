@@ -522,8 +522,8 @@ async function loadRepositoryBootstrap() {
     const finished = status.state === 'completed';
     const decision = status.state === 'consent_required' ? 'accept' : 'retry';
     target.innerHTML = `<p>${escapeHtml(status.message)}</p>
-      ${status.state === 'declined' ? '' : `<p class="hint">Extraction destination: <strong>${escapeHtml(status.extractionDestination)}</strong><br>
-      Snapshot: <code>${escapeHtml(status.snapshotCommit || 'No committed snapshot')}</code></p>`}
+      <p class="hint">Extraction destination: <strong>${escapeHtml(status.extractionDestination)}</strong><br>
+      Snapshot: <code>${escapeHtml(status.snapshotCommit || 'No committed snapshot')}</code></p>
       ${finished || status.state === 'failed' ? `<p>${status.scannedFiles} files scanned; ${status.skippedFiles} files skipped. ${status.pendingCount} proposals queued; ${status.rejectedCount} extractions rejected. These are scan totals, not the current queue size.</p>` : ''}
       ${!finished && status.state !== 'running' ? `<p class="hint">Allowing this scan sends committed code and documentation to the extraction destination above after detected secrets are redacted. Up to 100 eligible files, 64 KiB per file and 1 MiB total are examined. Known secret filenames, generated files, binaries, symlinks and uncommitted changes are excluded. Proposals require approval; existing memories are not replaced.</p>
       <label class="bootstrap-option"><input id="bootstrap-pr-lookup" type="checkbox"> Look up associated merged PRs via GitHub (sends repository identity and commit hashes; requires gh access)</label>

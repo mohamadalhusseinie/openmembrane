@@ -111,12 +111,13 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
 
   it("redacts multiline secrets without shifting evidence lines and never persists unsafe excerpts or metadata", async () => {
     const { state, git, root, run } = await fixture();
-    await writeFile(join(root, "rules.ts"), "-----BEGIN PRIVATE KEY-----\nFAKE_FIXTURE_ONLY\n-----END PRIVATE KEY-----\nexport const maxOrderQuantity = 10;\n");
+    await writeFile(join(root, "rules.ts"), "-----BEGIN PRIVATE KEY-----\nFAKE_FIXTURE_ONLY sk-proj-abcdefghijklmnopqrstuvwxyz123456\n-----END PRIVATE KEY-----\nexport const maxOrderQuantity = 10;\n");
     await git("add", "rules.ts");
     await git("-c", "commit.gpgSign=false", "commit", "-m", "Fixture redaction");
     const extract = vi.fn<MemoryExtractor["extract"]>(async input => {
       expect(input.transcript).not.toContain("FAKE_FIXTURE_ONLY");
       expect(input.transcript).not.toContain("BEGIN PRIVATE KEY");
+      expect(input.transcript).not.toContain("sk-proj-");
       return [
         candidate({ content: "Orders have a maximum quantity of 10.", source: { kind: "session", excerpt: "export const maxOrderQuantity = 10;" } }),
         candidate({ content: "Unsafe metadata should be discarded.", reason: "sk-proj-abcdefghijklmnopqrstuvwxyz123456", source: { kind: "session", excerpt: "export const maxOrderQuantity = 10;" } }),

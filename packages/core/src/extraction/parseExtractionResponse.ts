@@ -52,15 +52,16 @@ export function parseExtractionResponse(
     items = parsed;
   } else if (typeof parsed === "object" && parsed !== null) {
     const obj = parsed as Record<string, unknown>;
-    if (options?.repository && !Array.isArray(obj.memories)) throw invalidRepositoryResponse();
-    const arrayKey = Object.keys(obj).find((k) => Array.isArray(obj[k]));
-    if (arrayKey) {
-      items = obj[arrayKey] as unknown[];
+    if (options?.repository) {
+      if (!Array.isArray(obj.memories)) throw invalidRepositoryResponse();
+      items = obj.memories;
     } else {
-      if (options?.repository) throw invalidRepositoryResponse();
-      return [];
+      const arrayKey = Object.keys(obj).find((k) => Array.isArray(obj[k]));
+      if (!arrayKey) return [];
+      items = obj[arrayKey] as unknown[];
     }
   } else {
+    if (options?.repository) throw invalidRepositoryResponse();
     return [];
   }
 

@@ -62,16 +62,20 @@ describe("review workspace", () => {
     expect(element("overview-pending").innerHTML).toContain("1 proposal needs a decision");
   });
 
-  it("shows the extraction destination and consent controls without starting a scan", async () => {
+  it.each(["consent_required", "declined", "failed"])("shows the current destination, snapshot and consent controls in %s without starting a scan", async state => {
     const { context, api, element } = await setupWorkspace();
+    const destination = state === "declined" ? "https://changed-provider.example/v1" : "http://localhost:11434/v1";
     api.mockResolvedValue({
-      state: "consent_required", consentToken: "a".repeat(64), canScan: true, snapshotCommit: "b".repeat(40),
-      extractionDestination: "http://localhost:11434/v1", message: "Scan existing code?",
+      state, consentToken: "a".repeat(64), canScan: true, snapshotCommit: "b".repeat(40),
+      extractionDestination: destination, message: "Scan existing code?",
     });
     await runInContext("loadRepositoryBootstrap()", context);
-    expect(element("repository-bootstrap").innerHTML).toContain("http://localhost:11434/v1");
-    expect(element("repository-bootstrap").innerHTML).toContain("Allow scan and extract proposals");
-    expect(element("repository-bootstrap").innerHTML).toContain("Do not scan");
+    const html = element("repository-bootstrap").innerHTML;
+    expect(html).toContain(destination);
+    expect(html).toContain("b".repeat(40));
+    expect(html).toContain(state === "consent_required" ? "Allow scan and extract proposals" : "Allow scan retry");
+    if (state === "declined") expect(html).not.toContain("Do not scan");
+    else expect(html).toContain("Do not scan");
     expect(api.mock.calls).toEqual([["/api/repository/bootstrap"]]);
   });
 

@@ -4,6 +4,25 @@ import { parseExtractionResponse } from "@openmembrane/core";
 describe("parseExtractionResponse", () => {
   const projectId = "proj_test123";
 
+  it.each([{ warnings: [] }, { warnings: [{ content: "Not a repository fact" }] }])("reads repository memories instead of an unrelated leading array: %j", ({ warnings }) => {
+    const raw = JSON.stringify({
+      warnings,
+      memories: [{ content: "An order's quantity limit is 10.", excerpt: "export const maxOrderQuantity = 10;" }],
+    });
+    const result = parseExtractionResponse(raw, projectId, { repository: true });
+    expect(result).toHaveLength(1);
+    expect(result[0]).toMatchObject({
+      content: "An order's quantity limit is 10.", source: { excerpt: "export const maxOrderQuantity = 10;" },
+    });
+  });
+
+  it("fails explicitly on unsupported repository response shapes", () => {
+    for (const response of [null, "unsupported", {}, []]) {
+      expect(() => parseExtractionResponse(JSON.stringify(response), projectId, { repository: true }))
+        .toThrow("The repository extractor returned invalid JSON");
+    }
+  });
+
   it("parses valid JSON array with complete objects", () => {
     const raw = JSON.stringify([
       {

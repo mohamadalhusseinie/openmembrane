@@ -118,6 +118,9 @@ or an explicitly authorized hosted endpoint. Consent covers sending eligible
 committed code/documentation after detected-secret redaction, not a guarantee
 that secret detection recognizes every sensitive value. Do not authorize a
 destination that is not allowed to receive your project code.
+The review UI keeps the current extraction destination and snapshot visible
+when offering initial acceptance or an explicit retry after decline/failure,
+so a changed destination can be reviewed before consent is renewed.
 
 The scanner does not read uncommitted changes, follow Git symlinks/submodules,
 fetch history, or execute repository scripts. Known secret filenames, generated
