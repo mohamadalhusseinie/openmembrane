@@ -21,6 +21,14 @@ export const proposal: CollaborationProposal = {
 };
 
 export const protocolFixtures: { [K in EndpointName]: { request: EndpointRequest<K>; response: EndpointResponse<K> } } = {
+  getRepositoryBootstrapStatus: {
+    request: project,
+    response: { state: "consent_required", consentToken: "a".repeat(64), extractionDestination: "http://localhost:11434/v1", canScan: true, message: "Confirm scan", scannedFiles: 0, skippedFiles: 0, pendingCount: 0, rejectedCount: 0 },
+  },
+  decideRepositoryBootstrap: {
+    request: { ...project, decision: "decline" },
+    response: { state: "declined", consentToken: "a".repeat(64), extractionDestination: "http://localhost:11434/v1", canScan: true, message: "Scan declined", scannedFiles: 0, skippedFiles: 0, pendingCount: 0, rejectedCount: 0 },
+  },
   remember: { request: { ...project, items: [{ content: "Use standalone components.", type: "coding_rule", scope: "frontend", confidence: "high", tags: ["angular"] }] }, response: ingestion },
   ingest: { request: { ...project, transcript: "Rule: Use standalone components.", summary: "Angular project", tool: "copilot", sessionId: "session-1", metadata: { count: 1, complete: true, label: "test" } }, response: { ...ingestion, proposalCount: 1, proposals: [{ memoryId: "mem_1", state: "retry_scheduled", nextAttemptAt: "2026-05-09" }] } },
   getProjectRules: { request: { ...project, scope: "frontend", limit: 20 }, response: { rules: [entry()], pendingCandidateCount: 1 } },

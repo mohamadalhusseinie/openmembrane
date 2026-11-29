@@ -38,6 +38,7 @@ export interface MemoryPipelineResult {
 
 export interface MemoryProcessingOptions {
   preserveExistingConflicts?: boolean;
+  requireReview?: boolean;
 }
 
 export class MemoryPipeline {
@@ -195,7 +196,7 @@ export class MemoryPipeline {
         candidate.confidence === "high" &&
         conflicts.every((c) => c.kind === "version_mismatch" || c.kind === "alternative");
 
-      if (canAutoSupersede && !options.preserveExistingConflicts) {
+      if (canAutoSupersede && !options.preserveExistingConflicts && !options.requireReview) {
         for (const conflict of conflicts) {
           const superseded = await this.memoryStore.supersede(projectId, conflict.memory.id);
           supersededEntries.push(superseded);
@@ -214,17 +215,18 @@ export class MemoryPipeline {
         }
       }
 
-      if (conflicts.length > 0 && (!canAutoSupersede || options.preserveExistingConflicts)) {
+      if (conflicts.length > 0 && (!canAutoSupersede || options.preserveExistingConflicts || options.requireReview)) {
         candidate = {
           ...candidate,
           conflictWith: conflicts.map((c) => c.memory.id)
         };
       }
 
-      const recommendedAction = this.actionRecommender.recommend(candidate, {
+      const action = this.actionRecommender.recommend(candidate, {
         hasConflict: !canAutoSupersede && conflicts.length > 0,
         isDuplicate: false
       });
+      const recommendedAction = options.requireReview && action !== "reject" ? "ask_user" : action;
       candidate = {
         ...candidate,
         recommendedAction,

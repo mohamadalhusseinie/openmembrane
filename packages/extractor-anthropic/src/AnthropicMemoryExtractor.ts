@@ -13,6 +13,7 @@ import {
   buildUserPrompt,
   chunkTranscript,
   parseExtractionResponse,
+  OpenMembraneError,
 } from "@openmembrane/core";
 
 export interface AnthropicClient {
@@ -60,7 +61,8 @@ export class AnthropicMemoryExtractor implements MemoryExtractor {
     }
 
     const chunks = chunkTranscript(sessionText, this.maxChunkCharacters);
-    const systemPrompt = buildSystemPrompt();
+    const repository = input.metadata?.repositoryBootstrap === true;
+    const systemPrompt = buildSystemPrompt(repository);
     const allCandidates: MemoryCandidate[] = [];
     let totalPromptTokens = 0;
     let totalCompletionTokens = 0;
@@ -73,7 +75,7 @@ export class AnthropicMemoryExtractor implements MemoryExtractor {
           model: this.model,
           max_tokens: 4096,
           system: systemPrompt,
-          messages: [{ role: "user", content: buildUserPrompt(chunk) }],
+          messages: [{ role: "user", content: buildUserPrompt(chunk, repository) }],
           temperature: 0.2,
         });
 
@@ -82,10 +84,13 @@ export class AnthropicMemoryExtractor implements MemoryExtractor {
         const content = rawContent ? this.extractJson(rawContent) : undefined;
         if (content) {
           const candidates = parseExtractionResponse(content, input.projectId, {
+            repository,
             ...(input.sessionId !== undefined ? { sessionId: input.sessionId } : {}),
             ...(input.tool !== undefined ? { tool: input.tool } : {}),
           });
           allCandidates.push(...candidates);
+        } else if (repository) {
+          throw new Error("Empty repository extraction response.");
         }
 
         totalPromptTokens += response.usage?.input_tokens ?? 0;
@@ -115,6 +120,12 @@ export class AnthropicMemoryExtractor implements MemoryExtractor {
       errors,
     });
 
+    if (repository && errors.length > 0) {
+      throw new OpenMembraneError({
+        code: "EXTRACTION_PROVIDER_ERROR",
+        message: "Repository extraction failed. Check the configured provider and retry the scan.",
+      });
+    }
     return deduplicated;
   }
 

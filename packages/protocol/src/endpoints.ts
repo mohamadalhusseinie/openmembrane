@@ -2,6 +2,8 @@ import type { z } from "zod";
 import * as s from "./schemas";
 
 export const endpoints = {
+  getRepositoryBootstrapStatus: { method: "GET", path: "/v1/repository/bootstrap", projectScoped: true, request: s.repositoryBootstrapStatusRequestSchema, response: s.repositoryBootstrapStatusSchema },
+  decideRepositoryBootstrap: { method: "POST", path: "/v1/repository/bootstrap", projectScoped: true, request: s.repositoryBootstrapRequestSchema, response: s.repositoryBootstrapStatusSchema },
   remember: { method: "POST", path: "/v1/remember", projectScoped: true, request: s.rememberRequestSchema, response: s.ingestionResponseSchema },
   ingest: { method: "POST", path: "/v1/ingest", projectScoped: true, request: s.ingestRequestSchema, response: s.ingestionResponseSchema },
   getProjectRules: { method: "POST", path: "/v1/context/rules", projectScoped: true, request: s.rulesRequestSchema, response: s.rulesResponseSchema },

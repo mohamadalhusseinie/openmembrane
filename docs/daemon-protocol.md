@@ -63,6 +63,41 @@ audit before retrying a mutation.
 | `audit [--limit <n>]` | `listAuditLog` |
 | `team configure --owner <owner> --repo <name> [--host <host>]` | `configureGitHubTeamMode` |
 | `team status` | `getCollaborationStatus` |
+| `bootstrap status` | `getRepositoryBootstrapStatus` |
+| `bootstrap accept` / `retry --consent-token <token> [--lookup-pull-requests]` | `decideRepositoryBootstrap` |
+| `bootstrap decline` | `decideRepositoryBootstrap` |
+
+`GET /v1/repository/bootstrap` accepts project routing fields and returns
+`state` (`consent_required`, `declined`, `running`, `completed`, `failed`),
+`consentToken`, optional `snapshotCommit`, `extractionDestination`, `canScan`,
+`message`, `scannedFiles`, `skippedFiles`, `pendingCount` and `rejectedCount`.
+Counts describe the scan, not the current review queue. Completed status reports
+the scanned snapshot even when current `HEAD` has changed.
+`POST` to the same path accepts `decision: accept|decline|retry`, a matching
+`consentToken` for acceptance/retry and optional `lookupPullRequests: true`.
+The token binds the current snapshot and daemon extractor configuration;
+stale consent fails safely. Acceptance starts a bounded synchronous scan and
+returns its final status. A timed-out client must inspect status rather than
+assuming cancellation. Failed scans preserve partial proposals and checkpoints
+and require explicit retry. Declining and completing are persisted.
+
+Both operations respect caller `extractionEnabled: false`; acceptance/retry
+is blocked even when the daemon has a provider configured. The client carries
+`OPENMEMBRANE_EXTRACTION_ENABLED=false` or `OPENMEMBRANE_EXTRACTION_PROVIDER=mock`
+to these operations. Callers cannot enable or configure a provider over HTTP.
+MCP rules/context responses include optional `repositoryBootstrap` while a
+committed project awaits its initial consent decision. This is an invitation,
+not scan authorization. The seven MCP tools remain unchanged; consent is a CLI
+or review-UI action.
+
+Candidate and memory `source.repository` optionally contain `filePath`,
+`startLine`, `endLine`, `snapshotCommit`, `observedAt`, `attribution: line_history`,
+`historyStatus: available|shallow|unavailable`, `commits` (SHA and commit time),
+`pullRequestStatus: resolved|not_requested|unavailable`, and `pullRequests`
+(number, URL, merge time). The evidence identifies changes to supporting lines,
+not a verified requirement-introduction date. The review UI proxies status and
+decisions at `/api/repository/bootstrap` using its bound project and displays
+this evidence in the queue and saved-memory editor.
 
 The additive `POST /v1/context/cli` preserves the CLI's existing context
 ranking, filters and untruncated results, with a full pending-candidate

@@ -1,7 +1,7 @@
 import { isAbsolute } from "node:path";
 import { z } from "zod";
 import {
-  collaborationModes, collaborationReviewProviders, confidenceValues, conflictKinds,
+  bootstrapStates, collaborationModes, collaborationReviewProviders, confidenceValues, conflictKinds,
   diagnosticSeverities, entityKinds, MAX_SUMMARY_LENGTH, MAX_TRANSCRIPT_LENGTH, memoryScopes,
   memoryStatuses, memoryTypes, proposalStates, recommendedActions, relationshipOrigins, relationshipStatuses,
   relationshipTypes, retryStatuses, sensitivityValues,
@@ -32,7 +32,33 @@ export const memorySourceSchema = z.object({
   tool: text.optional(),
   excerpt: z.string().optional(),
   transcriptHash: text.optional(),
+  repository: z.object({
+    filePath: text,
+    startLine: z.number().int().positive(), endLine: z.number().int().positive(),
+    snapshotCommit: z.string().regex(/^[a-f0-9]{40,64}$/), observedAt: z.iso.datetime(),
+    attribution: z.literal("line_history"), historyStatus: z.enum(["available", "shallow", "unavailable"]),
+    commits: z.array(z.object({ sha: z.string().regex(/^[a-f0-9]{40,64}$/), committedAt: z.iso.datetime() })),
+    pullRequestStatus: z.enum(["resolved", "not_requested", "unavailable"]),
+    pullRequests: z.array(z.object({ number: z.number().int().positive(), url: z.url(), mergedAt: z.iso.datetime() })),
+  }).optional(),
 });
+export const repositoryBootstrapStatusSchema = z.object({
+  state: z.enum(bootstrapStates), consentToken: z.string().regex(/^[a-f0-9]{64}$/),
+  snapshotCommit: z.string().regex(/^[a-f0-9]{40,64}$/).optional(),
+  extractionDestination: text, canScan: z.boolean(), message: text,
+  scannedFiles: count, skippedFiles: count, pendingCount: count, rejectedCount: count,
+});
+export const repositoryBootstrapStatusRequestSchema = projectRequestSchema.extend({ extractionEnabled: z.literal(false).optional() });
+const repositoryBootstrapInputSchema = repositoryBootstrapStatusRequestSchema.extend({
+  decision: z.enum(["accept", "decline", "retry"]), consentToken: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  lookupPullRequests: z.boolean().optional(),
+});
+const hasBootstrapConsent = (input: { decision: string; consentToken?: string | undefined }): boolean =>
+  input.decision === "decline" || input.consentToken !== undefined;
+export const repositoryBootstrapRequestSchema = repositoryBootstrapInputSchema.refine(hasBootstrapConsent, "Confirm the current scan consent token.");
+export const repositoryBootstrapDecisionSchema = repositoryBootstrapInputSchema
+  .omit({ projectRoot: true, projectId: true, storageDir: true, storageBackend: true })
+  .refine(hasBootstrapConsent, "Confirm the current scan consent token.");
 const memoryShape = {
   id: text, projectId: text, type: z.enum(memoryTypes), content: text,
   scope: z.enum(memoryScopes), confidence: z.enum(confidenceValues),
@@ -118,11 +144,17 @@ export const ingestRequestSchema = projectRequestSchema.extend({
 export const rememberResponseSchema = ingestionResponseSchema;
 export const ingestResponseSchema = ingestionResponseSchema;
 export const rulesRequestSchema = projectRequestSchema.extend({ scope: z.enum(memoryScopes).optional(), limit: limit(200) });
-export const rulesResponseSchema = z.object({ rules: z.array(memoryEntrySchema), pendingCandidateCount: count });
+export const rulesResponseSchema = z.object({
+  rules: z.array(memoryEntrySchema), pendingCandidateCount: count,
+  repositoryBootstrap: repositoryBootstrapStatusSchema.optional(),
+});
 export const contextRequestSchema = projectRequestSchema.extend({
   query: text, scope: z.enum(memoryScopes).optional(), limit: limit(50),
 });
-export const contextResponseSchema = z.object({ memories: z.array(contextMemorySchema), pendingCandidateCount: count });
+export const contextResponseSchema = z.object({
+  memories: z.array(contextMemorySchema), pendingCandidateCount: count,
+  repositoryBootstrap: repositoryBootstrapStatusSchema.optional(),
+});
 export const searchRequestSchema = projectRequestSchema.extend({
   query: z.string().optional(), scopes: z.array(z.enum(memoryScopes)).optional(),
   types: z.array(z.enum(memoryTypes)).optional(), tags: z.array(text).optional(), limit: limit(200),

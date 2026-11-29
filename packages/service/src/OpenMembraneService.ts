@@ -13,6 +13,8 @@ import { canonicalStoragePath } from "./storagePath";
 export type ProjectService = ReturnType<typeof createProjectOperations> & {
   projectId: string;
   storageDir: string;
+  getRepositoryBootstrapStatus: ProjectState["repositoryBootstrap"]["status"];
+  decideRepositoryBootstrap: ProjectState["repositoryBootstrap"]["decide"];
   listMemories: (options?: { query?: string; types?: MemoryType[]; scopes?: MemoryScope[]; limit?: number }) => Promise<MemoryEntry[]>;
   getMemory: (id: string) => Promise<MemoryEntry | undefined>;
   getCliContext: (options?: { query?: string; type?: MemoryType; scope?: MemoryScope }) => Promise<MemoryEntry[]>;
@@ -93,6 +95,8 @@ export class OpenMembraneService {
           ...operations,
           projectId: resolved.projectId,
           storageDir: resolved.storageDir,
+          getRepositoryBootstrapStatus: () => state.repositoryBootstrap.status(),
+          decideRepositoryBootstrap: (input) => state.repositoryBootstrap.decide(input),
           async listMemories(options = {}) {
             await state.githubTeamService.refreshBeforeRetrieval(resolved.projectId);
             const query: MemorySearchOptions = {};

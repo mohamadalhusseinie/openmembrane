@@ -5,6 +5,7 @@ export * from "./DiagnosticsLogStore";
 export * from "./MemoryStore";
 export * from "./PendingCandidateStore";
 export * from "./RelationshipStore";
+export * from "./RepositoryBootstrapStore";
 export type { MasterIndex, TypeIndex, TypeIndexEntry } from "./indexTypes";
 export { emptyMasterIndex, emptyTypeIndex } from "./indexTypes";
 export {

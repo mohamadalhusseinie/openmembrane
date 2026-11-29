@@ -7,6 +7,7 @@ export interface Command {
   executable: string;
   args: readonly string[];
   cwd?: string;
+  timeoutMs?: number;
 }
 
 export interface CommandResult {
@@ -159,6 +160,7 @@ export class ExecFileCommandRunner implements CommandRunner {
         encoding: "utf8",
         shell: false,
         windowsHide: true,
+        ...(command.timeoutMs === undefined ? {} : { timeout: command.timeoutMs }),
       });
       return { exitCode: 0, stdout, stderr };
     } catch (error) {

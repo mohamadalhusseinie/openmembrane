@@ -1,4 +1,5 @@
 import { createId, nowIso } from "@openmembrane/shared";
+import { OpenMembraneError } from "../errors/OpenMembraneError";
 import {
   confidenceValues,
   memoryScopes,
@@ -28,6 +29,7 @@ function safeEnum<T extends string>(
 export interface ParseExtractionOptions {
   sessionId?: string | undefined;
   tool?: string | undefined;
+  repository?: boolean;
 }
 
 export function parseExtractionResponse(
@@ -39,19 +41,23 @@ export function parseExtractionResponse(
   try {
     parsed = JSON.parse(raw);
   } catch {
+    if (options?.repository) throw invalidRepositoryResponse();
     return [];
   }
 
   let items: unknown[];
 
   if (Array.isArray(parsed)) {
+    if (options?.repository) throw invalidRepositoryResponse();
     items = parsed;
   } else if (typeof parsed === "object" && parsed !== null) {
     const obj = parsed as Record<string, unknown>;
+    if (options?.repository && !Array.isArray(obj.memories)) throw invalidRepositoryResponse();
     const arrayKey = Object.keys(obj).find((k) => Array.isArray(obj[k]));
     if (arrayKey) {
       items = obj[arrayKey] as unknown[];
     } else {
+      if (options?.repository) throw invalidRepositoryResponse();
       return [];
     }
   } else {
@@ -74,6 +80,7 @@ export function parseExtractionResponse(
     if (options?.tool !== undefined) {
       source.tool = options.tool;
     }
+    if (options?.repository && typeof rec.excerpt === "string") source.excerpt = rec.excerpt;
 
     results.push({
       id: createId("cand"),
@@ -101,4 +108,11 @@ export function parseExtractionResponse(
   }
 
   return results;
+}
+
+function invalidRepositoryResponse(): OpenMembraneError {
+  return new OpenMembraneError({
+    code: "EXTRACTION_PROVIDER_ERROR",
+    message: "The repository extractor returned invalid JSON; retry with a compatible model.",
+  });
 }

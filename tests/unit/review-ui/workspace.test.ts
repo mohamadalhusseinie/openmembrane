@@ -48,6 +48,48 @@ async function setupWorkspace(captureEvents = false) {
 }
 
 describe("review workspace", () => {
+  it("refreshes the visible overview queue after a bootstrap completes", async () => {
+    const { context, api, element } = await setupWorkspace();
+    api.mockImplementation(async (path, options) => {
+      if (path === "/api/repository/bootstrap") return {
+        state: options ? "completed" : "consent_required", canScan: true, consentToken: "a".repeat(64),
+        extractionDestination: "Local model", message: "Repository scan", pendingCount: 1,
+      };
+      return path === "/api/candidates" ? [candidate()] : [];
+    });
+    await runInContext("loadRepositoryBootstrap();", context);
+    await runInContext("decideRepositoryBootstrap('accept')", context);
+    expect(element("overview-pending").innerHTML).toContain("1 proposal needs a decision");
+  });
+
+  it("shows the extraction destination and consent controls without starting a scan", async () => {
+    const { context, api, element } = await setupWorkspace();
+    api.mockResolvedValue({
+      state: "consent_required", consentToken: "a".repeat(64), canScan: true, snapshotCommit: "b".repeat(40),
+      extractionDestination: "http://localhost:11434/v1", message: "Scan existing code?",
+    });
+    await runInContext("loadRepositoryBootstrap()", context);
+    expect(element("repository-bootstrap").innerHTML).toContain("http://localhost:11434/v1");
+    expect(element("repository-bootstrap").innerHTML).toContain("Allow scan and extract proposals");
+    expect(element("repository-bootstrap").innerHTML).toContain("Do not scan");
+    expect(api.mock.calls).toEqual([["/api/repository/bootstrap"]]);
+  });
+
+  it("displays evidence as line history, escapes paths, and keeps missing PRs explicit", async () => {
+    const { context } = await setupWorkspace();
+    context.evidenceSource = { repository: {
+      filePath: "<script>.ts", startLine: 2, endLine: 3, snapshotCommit: "a".repeat(40),
+      observedAt: "2026-11-28T00:00:00Z", historyStatus: "shallow",
+      commits: [{ sha: "b".repeat(40), committedAt: "2020-01-02T00:00:00Z" }],
+      pullRequestStatus: "unavailable", pullRequests: [],
+    } };
+    const html = runInContext("repositoryEvidenceHtml(evidenceSource)", context) as string;
+    expect(html).toContain("&lt;script&gt;.ts:2-3");
+    expect(html).toContain("do not prove when");
+    expect(html).toContain("History is shallow");
+    expect(html).toContain("No PR was inferred");
+  });
+
   it.each([false, true])("refreshes visible overview after a background memory mutation (supersede: %s)", async supersede => {
     const { context, api, element } = await setupWorkspace();
     let finish!: (value: unknown) => void;

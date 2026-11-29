@@ -41,7 +41,8 @@ export interface HelpCommand {
 export type ManagementOperation = "listMemoryCandidates" | "approveMemoryCandidate" | "rejectMemoryCandidate"
   | "approveAllCandidates" | "rejectAllCandidates" | "updateMemory" | "supersedeMemory"
   | "reviewStaleMemories" | "exportStaticMemoryFiles" | "getDiagnostics" | "listAuditLog"
-  | "configureGitHubTeamMode" | "getCollaborationStatus";
+  | "configureGitHubTeamMode" | "getCollaborationStatus"
+  | "getRepositoryBootstrapStatus" | "decideRepositoryBootstrap";
 
 export interface ManagementCommand {
   readonly command: "manage";
@@ -155,7 +156,7 @@ export function parseArgs(argv: readonly string[]): ParseResult {
     };
   }
 
-  if (subcommand && ["candidates", "memory", "export", "diagnostics", "audit", "team"].includes(subcommand)) {
+  if (subcommand && ["candidates", "memory", "export", "diagnostics", "audit", "team", "bootstrap"].includes(subcommand)) {
     return parseManagement(args);
   }
   return { ok: false, error: `Unknown command: "${subcommand}". Use --help for available commands.` };
@@ -174,7 +175,7 @@ function isMemoryScope(value: string): value is MemoryScope {
 }
 
 function parseManagement(args: readonly string[]): ParseResult {
-  const grouped = args[0] === "candidates" || args[0] === "memory" || args[0] === "team";
+  const grouped = args[0] === "candidates" || args[0] === "memory" || args[0] === "team" || args[0] === "bootstrap";
   const key = grouped ? `${args[0]} ${args[1] ?? ""}` : args[0] ?? "";
   const operations: Record<string, { name: ManagementOperation; flags?: string[]; id?: "candidateId" | "memoryId" }> = {
     "candidates list": { name: "listMemoryCandidates", flags: ["limit"] },
@@ -190,12 +191,16 @@ function parseManagement(args: readonly string[]): ParseResult {
     audit: { name: "listAuditLog", flags: ["limit"] },
     "team configure": { name: "configureGitHubTeamMode", flags: ["host", "owner", "repo"] },
     "team status": { name: "getCollaborationStatus" },
+    "bootstrap status": { name: "getRepositoryBootstrapStatus" },
+    "bootstrap accept": { name: "decideRepositoryBootstrap", flags: ["consent-token", "lookup-pull-requests"] },
+    "bootstrap decline": { name: "decideRepositoryBootstrap" },
+    "bootstrap retry": { name: "decideRepositoryBootstrap", flags: ["consent-token", "lookup-pull-requests"] },
   };
   const operation = operations[key];
   if (!operation) return { ok: false, error: `Unknown command: "${key}". Use --help for available commands.` };
   const options: Record<string, { type: "string" | "boolean" }> = {};
   for (const flag of ["project", "output", "timeout-ms", ...(operation.flags ?? [])]) {
-    options[flag] = { type: flag === "preview" || flag === "include-confidential" ? "boolean" : "string" };
+    options[flag] = { type: flag === "preview" || flag === "include-confidential" || flag === "lookup-pull-requests" ? "boolean" : "string" };
   }
   try {
     const { values, positionals } = parseOptions({ args: args.slice(grouped ? 2 : 1), options, allowPositionals: true });
@@ -213,6 +218,7 @@ function parseManagement(args: readonly string[]): ParseResult {
     const fields: Record<string, string> = {
       "replacement-id": "replacementId", "stale-after-months": "staleAfterMonths",
       "output-dir": "outputDir", "include-confidential": "includeConfidential",
+      "consent-token": "consentToken", "lookup-pull-requests": "lookupPullRequests",
     };
     for (const flag of operation.flags ?? []) {
       const value = values[flag];
@@ -224,6 +230,7 @@ function parseManagement(args: readonly string[]): ParseResult {
     if (operation.name === "configureGitHubTeamMode") {
       input.repository = { host: values.host ?? "github.com", owner: values.owner, name: values.repo };
     }
+    if (operation.name === "decideRepositoryBootstrap") input.decision = args[1];
     if (operation.name === "updateMemory" && !["content", "type", "scope", "tags"].some((field) => field in input)) {
       return { ok: false, error: "memory update requires --content, --type, --scope, or --tags." };
     }
@@ -254,6 +261,10 @@ Commands:
   diagnostics               List local diagnostic events
   audit                     List recent audit events
   team configure | status   Configure or inspect GitHub Team mode
+  bootstrap status | accept | decline | retry
+                            Inspect or consent to the initial repository scan
+                            accept/retry require --consent-token from status
+                            --lookup-pull-requests opts in to GitHub metadata queries
 
 Ingest options:
   --file <path>             Path to session transcript file

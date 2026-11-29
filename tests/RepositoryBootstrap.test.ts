@@ -1,0 +1,172 @@
+import { execFile } from "node:child_process";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ExtractionConfig, MemoryCandidate, MemoryExtractor } from "@openmembrane/core";
+import { createOpenMembraneService, ExecFileCommandRunner } from "@openmembrane/service";
+import type { CommandRunner } from "@openmembrane/service";
+import type { Command } from "../packages/service/src/collaboration/GitHubCli";
+import { RepositoryBootstrapService } from "../packages/service/src/RepositoryBootstrapService";
+import { RepositoryScanner, repositoryScanLimits } from "../packages/service/src/RepositoryScanner";
+import { candidate } from "./unit/helpers";
+
+const exec = promisify(execFile);
+const cleanup: Array<() => Promise<void>> = [];
+afterEach(async () => {
+  for (const close of cleanup.splice(0).reverse()) await close();
+  vi.restoreAllMocks();
+});
+
+const config: ExtractionConfig = { provider: "llm", enabled: true, baseUrl: "http://localhost:11434/v1", model: "local-test" };
+
+async function fixture(backend: "json" | "sqlite" = "json") {
+  const root = await mkdtemp(join(tmpdir(), "om-bootstrap-"));
+  cleanup.push(() => rm(root, { recursive: true, force: true }));
+  const git = async (...args: string[]) => (await exec("git", args, { cwd: root, env: {
+    ...process.env, GIT_AUTHOR_DATE: "2020-01-02T03:04:05Z", GIT_COMMITTER_DATE: "2020-01-02T03:04:05Z",
+  } })).stdout.trim();
+  await git("init");
+  await git("config", "user.name", "Fixture");
+  await git("config", "user.email", "fixture@example.invalid");
+  await writeFile(join(root, "rules.ts"), "export const maxOrderQuantity = 10;\n");
+  await writeFile(join(root, ".env"), "PASSWORD=fixture-excluded-value\n");
+  await git("add", ".");
+  await git("-c", "commit.gpgSign=false", "commit", "-m", "Introduce quantity limit");
+  const sha = await git("rev-parse", "HEAD");
+  await git("remote", "add", "origin", "https://github.com/example/project.git");
+  // The scan must ignore both working-tree changes and untracked files.
+  await writeFile(join(root, "rules.ts"), "export const maxOrderQuantity = 999;\n");
+  await writeFile(join(root, "untracked.ts"), "export const untrackedSecret = 123;\n");
+  const service = createOpenMembraneService();
+  cleanup.push(() => service.close());
+  const state = await service.projectState({ projectRoot: root, projectId: "project-a", storageBackend: backend });
+  const extract = vi.fn(async (): Promise<MemoryCandidate[]> => [candidate({
+    type: "domain_knowledge", content: "An order's quantity limit is 10.", confidence: "high",
+    sensitivity: "confidential", source: { kind: "session", excerpt: "export const maxOrderQuantity = 10;" },
+  })]);
+  const realRunner = new ExecFileCommandRunner();
+  const run = vi.fn(async (command: Command) => command.executable === "gh"
+    ? { exitCode: 0, stdout: JSON.stringify([{ number: 7, html_url: "https://github.com/example/project/pull/7", merged_at: "2020-01-03T00:00:00Z" }]), stderr: "" }
+    : realRunner.run(command));
+  const bootstrap = new RepositoryBootstrapService(state, config, () => ({ extract }), { run });
+  return { root, git, sha, service, state, extract, run, bootstrap };
+}
+
+describe("repository bootstrapping", { timeout: 30_000 }, () => {
+  it.each(["json", "sqlite"] as const)("requires consent and preserves code/commit/PR evidence through %s approval", async backend => {
+    const { root, sha, state, extract, run, bootstrap } = await fixture(backend);
+    const status = await bootstrap.status();
+    expect(status).toMatchObject({ state: "consent_required", canScan: true, snapshotCommit: sha });
+    expect(extract).not.toHaveBeenCalled();
+    expect(run.mock.calls.some(([command]) => command.executable === "gh")).toBe(false);
+    await expect(bootstrap.decide({ decision: "accept", consentToken: "0".repeat(64) })).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+    expect(extract).not.toHaveBeenCalled();
+    const result = await bootstrap.decide({ decision: "accept", consentToken: status.consentToken, lookupPullRequests: true });
+    expect(result).toMatchObject({ state: "completed", pendingCount: 1, scannedFiles: 1, skippedFiles: 1 });
+    expect(extract).toHaveBeenCalledWith(expect.objectContaining({ transcript: "export const maxOrderQuantity = 10;\n" }));
+    expect(await readFile(join(root, "rules.ts"), "utf8")).toContain("999");
+    expect(await state.memoryStore.list("project-a")).toEqual([]);
+    const pending = (await state.pendingCandidateStore.list("project-a"))[0]!;
+    expect(pending.recommendedAction).toBe("ask_user");
+    expect(pending.source.excerpt).toBeUndefined();
+    expect(pending.source.repository).toMatchObject({
+      filePath: "rules.ts", startLine: 1, endLine: 1, snapshotCommit: sha, attribution: "line_history",
+      historyStatus: "available", commits: [{ sha, committedAt: "2020-01-02T03:04:05.000Z" }],
+      pullRequestStatus: "resolved", pullRequests: [{ number: 7, url: "https://github.com/example/project/pull/7" }],
+    });
+    const approved = await state.approvalService.approve("project-a", pending.id);
+    expect(approved.source.repository).toEqual(pending.source.repository);
+    await bootstrap.decide({ decision: "accept", consentToken: status.consentToken });
+    expect(extract).toHaveBeenCalledOnce();
+  });
+
+  it("persists a decline across service recreation and rejects stale snapshot consent", async () => {
+    const { state, bootstrap, extract, run, git } = await fixture();
+    const status = await bootstrap.status();
+    await bootstrap.decide({ decision: "decline" });
+    const reopened = new RepositoryBootstrapService(state, config, () => ({ extract }), { run });
+    expect((await reopened.status()).state).toBe("declined");
+    await git("add", "rules.ts");
+    await git("-c", "commit.gpgSign=false", "commit", "-m", "Change limit");
+    await expect(reopened.decide({ decision: "retry", consentToken: status.consentToken })).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+    expect(extract).not.toHaveBeenCalled();
+    const changedProvider = new RepositoryBootstrapService(state, { ...config, baseUrl: "https://another.example/v1" }, () => ({ extract }), { run });
+    await expect(changedProvider.decide({ decision: "retry", consentToken: (await reopened.status()).consentToken }))
+      .rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+  });
+
+  it("redacts multiline secrets without shifting evidence lines and never persists unsafe excerpts or metadata", async () => {
+    const { state, git, root, run } = await fixture();
+    await writeFile(join(root, "rules.ts"), "-----BEGIN PRIVATE KEY-----\nFAKE_FIXTURE_ONLY\n-----END PRIVATE KEY-----\nexport const maxOrderQuantity = 10;\n");
+    await git("add", "rules.ts");
+    await git("-c", "commit.gpgSign=false", "commit", "-m", "Fixture redaction");
+    const extract = vi.fn<MemoryExtractor["extract"]>(async input => {
+      expect(input.transcript).not.toContain("FAKE_FIXTURE_ONLY");
+      expect(input.transcript).not.toContain("BEGIN PRIVATE KEY");
+      return [
+        candidate({ content: "Orders have a maximum quantity of 10.", source: { kind: "session", excerpt: "export const maxOrderQuantity = 10;" } }),
+        candidate({ content: "Unsafe metadata should be discarded.", reason: "sk-proj-abcdefghijklmnopqrstuvwxyz123456", source: { kind: "session", excerpt: "export const maxOrderQuantity = 10;" } }),
+        candidate({ content: "An invented fact cannot be supported.", source: { kind: "session", excerpt: "invented source evidence" } }),
+      ];
+    });
+    const bootstrap = new RepositoryBootstrapService(state, config, () => ({ extract }), { run });
+    const result = await bootstrap.decide({ decision: "accept", consentToken: (await bootstrap.status()).consentToken });
+    expect(result).toMatchObject({ state: "completed", pendingCount: 1, rejectedCount: 2 });
+    const pending = await state.pendingCandidateStore.list("project-a");
+    expect(pending[0]?.source.repository?.startLine).toBe(4);
+    expect(JSON.stringify(pending)).not.toContain("sk-proj-");
+    expect(run.mock.calls.some(([command]) => command.executable === "gh")).toBe(false);
+  });
+
+  it("reports extraction failure and retries without reprocessing completed files", async () => {
+    const { state, root, git, run } = await fixture();
+    await writeFile(join(root, "other.ts"), "export const shippingDays = 3;\n");
+    await git("add", "other.ts");
+    await git("-c", "commit.gpgSign=false", "commit", "-m", "Add shipping limit");
+    let fail = true;
+    const extract = vi.fn<MemoryExtractor["extract"]>(async input => {
+      if (input.transcript?.includes("maxOrderQuantity") && fail) throw new Error("Provider unavailable");
+      return [candidate({
+        content: input.transcript?.includes("shippingDays") ? "Shipping takes three days." : "The maximum order quantity is 10.",
+        source: { kind: "session", excerpt: input.transcript!.trim() },
+      })];
+    });
+    const bootstrap = new RepositoryBootstrapService(state, config, () => ({ extract }), { run });
+    const status = await bootstrap.status();
+    await expect(bootstrap.decide({ decision: "accept", consentToken: status.consentToken })).rejects.toThrow("Provider unavailable");
+    expect(await bootstrap.status()).toMatchObject({ state: "failed", pendingCount: 1, scannedFiles: 1 });
+    expect((await state.diagnosticsLogStore.list("project-a")).some(event => event.code === "REPOSITORY_SCAN_FAILED")).toBe(true);
+    fail = false;
+    expect(await bootstrap.decide({ decision: "retry", consentToken: status.consentToken })).toMatchObject({ state: "completed", pendingCount: 2 });
+    expect(extract.mock.calls.filter(([input]) => input.transcript?.includes("shippingDays"))).toHaveLength(1);
+  });
+
+  it("keeps shallow or unavailable history explicit and never invents a PR", async () => {
+    const runner: CommandRunner = { run: async command => ({
+      exitCode: command.executable === "gh" ? 1 : 0, stderr: "",
+      stdout: command.args.includes("--is-shallow-repository") ? "true\n"
+        : command.args.includes("blame") ? `${"a".repeat(40)} 1 1 1\ncommitter-time 1577934245\n\tcode\n`
+          : command.args.includes("origin") ? "https://github.com/example/project.git" : "",
+    }) };
+    const scanner = new RepositoryScanner(process.cwd(), runner);
+    expect(await scanner.history("a".repeat(40), "rules.ts", 1, 1)).toMatchObject({ historyStatus: "shallow" });
+    expect(await scanner.pullRequests("a".repeat(40))).toEqual({ pullRequestStatus: "unavailable", pullRequests: [] });
+  });
+
+  it("enforces file count, per-file and total-byte caps and excludes tracked symlinks/generated files", async () => {
+    const rows = [
+      `120000 blob ${"a".repeat(40)} 10\tlink.ts`,
+      `100644 blob ${"a".repeat(40)} 10\tdist/generated.ts`,
+      `100644 blob ${"a".repeat(40)} ${repositoryScanLimits.fileBytes + 1}\tlarge.ts`,
+      ...Array.from({ length: 110 }, (_, i) => `100644 blob ${"a".repeat(40)} 1\tfile${i}.ts`),
+    ];
+    const runner: CommandRunner = { run: async () => ({ exitCode: 0, stdout: rows.join("\0"), stderr: "" }) };
+    expect(await new RepositoryScanner(process.cwd(), runner).files("a".repeat(40))).toMatchObject({ paths: expect.any(Array), skipped: 13 });
+    expect((await new RepositoryScanner(process.cwd(), runner).files("a".repeat(40))).paths).toHaveLength(100);
+    const bigRows = Array.from({ length: 100 }, (_, i) => `100644 blob ${"a".repeat(40)} ${repositoryScanLimits.fileBytes}\tfile${i}.ts`);
+    const bigRunner: CommandRunner = { run: async () => ({ exitCode: 0, stdout: bigRows.join("\0"), stderr: "" }) };
+    expect((await new RepositoryScanner(process.cwd(), bigRunner).files("a".repeat(40))).paths).toHaveLength(16);
+  });
+});

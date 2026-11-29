@@ -29,6 +29,7 @@ export * from "./policy/Policy";
 export * from "./policy/PolicyEngine";
 export * from "./ranking/RelevanceScorer";
 export * from "./types/MemoryCandidate";
+export * from "./types/RepositoryBootstrap";
 export * from "./types/MemoryEntry";
 export * from "./types/SessionInput";
 export * from "./types/Storage";

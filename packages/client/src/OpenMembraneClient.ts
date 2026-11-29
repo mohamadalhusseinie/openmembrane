@@ -53,7 +53,7 @@ export class OpenMembraneClient {
       ...(this.env.OPENMEMBRANE_PROJECT_ID ? { projectId: this.env.OPENMEMBRANE_PROJECT_ID } : {}),
       ...(this.env.OPENMEMBRANE_STORAGE_BACKEND ? { storageBackend: this.env.OPENMEMBRANE_STORAGE_BACKEND } : {}),
       ...input,
-      ...(name === "ingest" && (this.env.OPENMEMBRANE_EXTRACTION_ENABLED === "false" || this.env.OPENMEMBRANE_EXTRACTION_PROVIDER === "mock")
+      ...(["ingest", "getRepositoryBootstrapStatus", "decideRepositoryBootstrap"].includes(name) && (this.env.OPENMEMBRANE_EXTRACTION_ENABLED === "false" || this.env.OPENMEMBRANE_EXTRACTION_PROVIDER === "mock")
         ? { extractionEnabled: false } : {}),
     } : input);
     try {
@@ -143,6 +143,8 @@ export class OpenMembraneClient {
   }
 
   remember(input: ClientRequest<"remember">): Promise<EndpointResponse<"remember">> { return this.call("remember", input); }
+  getRepositoryBootstrapStatus(input: ClientRequest<"getRepositoryBootstrapStatus"> = {}): Promise<EndpointResponse<"getRepositoryBootstrapStatus">> { return this.call("getRepositoryBootstrapStatus", input); }
+  decideRepositoryBootstrap(input: ClientRequest<"decideRepositoryBootstrap">): Promise<EndpointResponse<"decideRepositoryBootstrap">> { return this.call("decideRepositoryBootstrap", input); }
   ingest(input: ClientRequest<"ingest">): Promise<EndpointResponse<"ingest">> { return this.call("ingest", input); }
   getProjectRules(input: ClientRequest<"getProjectRules"> = {}): Promise<EndpointResponse<"getProjectRules">> { return this.call("getProjectRules", input); }
   getRelevantContext(input: ClientRequest<"getRelevantContext">): Promise<EndpointResponse<"getRelevantContext">> { return this.call("getRelevantContext", input); }

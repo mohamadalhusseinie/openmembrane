@@ -52,6 +52,15 @@ describe("ingest timeout options", () => {
 });
 
 describe("parseArgs", () => {
+  it("requires snapshot/destination consent for bootstrap and makes PR lookup opt-in", () => {
+    expect(expectOk(parseArgs(argv("bootstrap", "status")))).toMatchObject({ operation: "getRepositoryBootstrapStatus" });
+    expect(expectError(parseArgs(argv("bootstrap", "accept")))).toContain("consent");
+    expect(expectOk(parseArgs(argv("bootstrap", "accept", "--consent-token", "a".repeat(64), "--lookup-pull-requests")))).toMatchObject({
+      operation: "decideRepositoryBootstrap", input: { decision: "accept", consentToken: "a".repeat(64), lookupPullRequests: true },
+    });
+    expect(expectOk(parseArgs(argv("bootstrap", "decline")))).toMatchObject({ input: { decision: "decline" } });
+  });
+
   describe("MCP and daemon lifecycle", () => {
     it("returns mcp when no args", () => {
       const cmd = expectOk(parseArgs(argv()));

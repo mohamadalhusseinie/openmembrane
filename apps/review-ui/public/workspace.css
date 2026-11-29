@@ -59,6 +59,16 @@ h2 { font-size: 18px; letter-spacing: -0.015em; line-height: 1.35; }
 .overview-intro p { color: var(--text-muted); max-width: 62ch; margin-bottom: 22px; }
 .attention-section { border-top: 1px solid var(--border); padding-top: 28px; }
 .attention-section h2 { margin-bottom: 12px; }
+.bootstrap-section { border-top: 1px solid var(--border); padding: 28px 0; }
+.bootstrap-section h2 { margin-bottom: 12px; }
+.bootstrap-section p, .repository-evidence p { max-width: 75ch; margin: 12px 0; }
+.bootstrap-section code, .repository-evidence code { overflow-wrap: anywhere; }
+.bootstrap-option { display: flex; align-items: flex-start; gap: 10px; max-width: 75ch; margin: 20px 0; }
+.bootstrap-option input { flex: none; margin-top: 4px; }
+.repository-evidence { border-top: 1px solid var(--border); padding: 16px 0; font-size: 14px; }
+.repository-evidence ul { padding-left: 22px; overflow-wrap: anywhere; }
+.repository-evidence li { margin: 6px 0; }
+.repository-evidence a { color: var(--accent); }
 .attention-row { display: flex; justify-content: space-between; align-items: center; gap: 24px; padding: 22px 0; border-bottom: 1px solid var(--border); }
 .attention-row h3 { font-size: 16px; font-weight: 600; }
 .attention-row p { margin-top: 4px; color: var(--text-muted); font-size: 14px; max-width: 65ch; }

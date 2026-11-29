@@ -1,0 +1,215 @@
+import { createHash } from "node:crypto";
+import { OpenMembraneError, SecretDetector } from "@openmembrane/core";
+import type {
+  ExtractionConfig, MemoryCandidate, MemoryExtractor, RepositoryBootstrapDecision,
+  RepositoryBootstrapRecord, RepositoryBootstrapStatus,
+} from "@openmembrane/core";
+import { RepositoryBootstrapStore } from "@openmembrane/storage";
+import { createId, nowIso } from "@openmembrane/shared";
+import type { ProjectState } from "./factory";
+import { RepositoryScanner } from "./RepositoryScanner";
+import type { CommandRunner } from "./collaboration/GitHubCli";
+
+export class RepositoryBootstrapService {
+  private readonly store: RepositoryBootstrapStore;
+  private readonly scanner: RepositoryScanner;
+  private active = false;
+
+  constructor(
+    private readonly project: Pick<ProjectState, "storageDir" | "projectRoot" | "defaultProjectId" | "pipeline" | "diagnosticsLogStore" | "relationshipService">,
+    private readonly config: ExtractionConfig,
+    private readonly extractor: () => MemoryExtractor,
+    runner: CommandRunner,
+  ) {
+    this.store = new RepositoryBootstrapStore(project.storageDir, project.defaultProjectId, project.projectRoot);
+    this.scanner = new RepositoryScanner(project.projectRoot, runner);
+  }
+
+  async status(): Promise<RepositoryBootstrapStatus> {
+    const snapshot = await this.scanner.snapshot();
+    let record = await this.store.read();
+    if (record?.state === "running" && !this.active) {
+      record = { ...record, state: "failed", updatedAt: nowIso() };
+      await this.store.save(record);
+      await this.diagnostic("warning", "REPOSITORY_SCAN_INTERRUPTED", "A repository scan was interrupted. Review its partial proposals and retry explicitly.");
+    }
+    const state = record?.state ?? "consent_required";
+    const enabled = this.config.enabled && this.config.provider !== "mock";
+    const destination = this.destination();
+    const token = createHash("sha256").update(JSON.stringify([
+      this.project.projectRoot, this.project.defaultProjectId, snapshot,
+      this.config.provider, this.config.baseUrl, this.config.model, enabled,
+    ])).digest("hex");
+    const messages = {
+      consent_required: "Scan committed code and documentation to propose existing facts? Nothing becomes active until approved.",
+      declined: "Repository scanning was declined. Session memory continues normally.",
+      running: "Extracting repository facts for review.",
+      completed: "Repository scan completed within its file and byte limits. Review the proposed facts before they become active.",
+      failed: "Repository scan failed or was interrupted. Partial proposals remain pending; retry explicitly.",
+    };
+    const reportedSnapshot = state === "completed" ? record?.snapshotCommit : snapshot;
+    return {
+      state, consentToken: token,
+      ...(reportedSnapshot ? { snapshotCommit: reportedSnapshot } : {}),
+      extractionDestination: destination, canScan: snapshot !== undefined && enabled,
+      message: state === "completed" || state === "declined" || state === "failed" ? messages[state]
+        : !snapshot ? "A committed Git repository root is required; no repository scan was performed."
+        : !enabled ? "Configure a local or explicitly authorized LLM extractor in the daemon, then return to approve the repository scan."
+          : messages[state],
+      scannedFiles: record?.scannedFiles ?? 0, skippedFiles: record?.skippedFiles ?? 0,
+      pendingCount: record?.pendingCount ?? 0, rejectedCount: record?.rejectedCount ?? 0,
+    };
+  }
+
+  async decide(input: RepositoryBootstrapDecision): Promise<RepositoryBootstrapStatus> {
+    const status = await this.status();
+    if (this.active) throw invalid("A repository scan is already running.");
+    if (input.decision === "decline") {
+      if (status.state === "completed") return status;
+      const previous = await this.store.read();
+      await this.store.save({
+        ...(previous ?? this.emptyRecord()), state: "declined", updatedAt: nowIso(),
+      });
+      return this.status();
+    }
+    if (input.consentToken !== status.consentToken) {
+      throw invalid("The repository snapshot or extraction destination changed. Read the scan status and confirm consent again.");
+    }
+    if (!status.canScan || !status.snapshotCommit) throw invalid(status.message);
+    if (status.state === "completed") return status;
+    if (status.state !== "consent_required" && input.decision !== "retry") {
+      throw invalid("Use an explicit retry to resume a failed or previously declined repository scan.");
+    }
+    const previous = await this.store.read();
+    const resume = previous?.consentToken === status.consentToken;
+    const record: RepositoryBootstrapRecord = {
+      ...(resume && previous ? previous : this.emptyRecord()),
+      state: "running", consentToken: status.consentToken, snapshotCommit: status.snapshotCommit,
+      lookupPullRequests: input.lookupPullRequests === true, updatedAt: nowIso(),
+    };
+    this.active = true;
+    try {
+      await this.store.save(record);
+      await this.scan(record);
+      record.state = "completed";
+      record.updatedAt = nowIso();
+      await this.store.save(record);
+    } catch (error) {
+      record.state = "failed";
+      record.updatedAt = nowIso();
+      await this.store.save(record);
+      await this.diagnostic("error", "REPOSITORY_SCAN_FAILED", "Repository extraction failed. Partial proposals remain pending; check the extractor and retry.");
+      throw error;
+    } finally {
+      this.active = false;
+    }
+    return this.status();
+  }
+
+  private async scan(record: RepositoryBootstrapRecord): Promise<void> {
+    const snapshot = record.snapshotCommit!;
+    const { paths, skipped } = await this.scanner.files(snapshot);
+    record.skippedFiles = skipped + record.processedFiles.length - record.scannedFiles;
+    const extractor = this.extractor();
+    const secretDetector = new SecretDetector();
+    const prCache = new Map<string, Awaited<ReturnType<RepositoryScanner["pullRequests"]>>>();
+    for (const path of paths) {
+      if (record.processedFiles.includes(path)) continue;
+      const raw = await this.scanner.read(snapshot, path);
+      if (raw === undefined) {
+        record.skippedFiles++;
+        record.processedFiles.push(path);
+        await this.store.save(record);
+        continue;
+      }
+      let text = raw.replace(/\r\n/g, "\n");
+      // Keep line coordinates stable even when a multiline private key is redacted.
+      for (const finding of secretDetector.scan(text).reverse()) {
+        const newlines = finding.match.match(/\n/g)?.length ?? 0;
+        text = text.slice(0, finding.start) + `[REDACTED:${finding.type}]` + "\n".repeat(newlines) + text.slice(finding.end);
+      }
+      const extracted = await extractor.extract({
+        projectId: this.project.defaultProjectId, transcript: text,
+        tool: "repository-bootstrap", metadata: { repositoryBootstrap: true },
+      });
+      const verified: MemoryCandidate[] = [];
+      for (const candidate of extracted) {
+        const excerpt = candidate.source.excerpt;
+        const offset = excerpt ? text.indexOf(excerpt) : -1;
+        if (!excerpt || excerpt.trim().length < 10 || excerpt.length > 280 || offset < 0 ||
+          text.indexOf(excerpt, offset + 1) !== -1 ||
+          secretDetector.containsSecretInAnyCase(JSON.stringify([candidate.content, candidate.reason, candidate.tags, excerpt]))) {
+          record.rejectedCount++;
+          await this.diagnostic("warning", "REPOSITORY_EVIDENCE_REJECTED", "An extracted proposal was discarded because its evidence was missing, ambiguous, or unsafe.");
+          continue;
+        }
+        const startLine = text.slice(0, offset).split("\n").length;
+        const endLine = startLine + excerpt.split("\n").length - 1;
+        const history = await this.scanner.history(snapshot, path, startLine, endLine);
+        const prs: NonNullable<MemoryCandidate["source"]["repository"]>["pullRequests"] = [];
+        let pullRequestStatus: "resolved" | "not_requested" | "unavailable" = record.lookupPullRequests ? "resolved" : "not_requested";
+        if (record.lookupPullRequests) {
+          if (history.commits.length === 0) pullRequestStatus = "unavailable";
+          for (const commit of history.commits) {
+            let lookup = prCache.get(commit.sha);
+            if (!lookup) {
+              lookup = await this.scanner.pullRequests(commit.sha);
+              prCache.set(commit.sha, lookup);
+            }
+            if (lookup.pullRequestStatus === "unavailable") pullRequestStatus = "unavailable";
+            for (const pr of lookup.pullRequests) if (!prs.some((existing) => existing.url === pr.url)) prs.push(pr);
+          }
+        }
+        if (history.historyStatus !== "available" || pullRequestStatus === "unavailable") {
+          await this.diagnostic("warning", "REPOSITORY_HISTORY_INCOMPLETE", "Repository evidence has incomplete Git history or unavailable PR attribution. No introduction date was inferred.");
+        }
+        verified.push({
+          ...candidate, id: createId("cand"), projectId: this.project.defaultProjectId,
+          recommendedAction: "ask_user",
+          source: {
+            kind: "import", tool: "repository-bootstrap",
+            repository: {
+              filePath: path, startLine, endLine, snapshotCommit: snapshot, observedAt: nowIso(),
+              attribution: "line_history", ...history, pullRequestStatus, pullRequests: prs,
+            },
+          },
+        });
+      }
+      const result = await this.project.pipeline.processStructured(this.project.defaultProjectId, verified, { requireReview: true });
+      record.pendingCount += result.pending.length;
+      record.rejectedCount += result.rejected.length;
+      record.scannedFiles++;
+      record.processedFiles.push(path);
+      record.updatedAt = nowIso();
+      await this.store.save(record);
+    }
+    await this.project.relationshipService.syncInferred(this.project.defaultProjectId);
+  }
+
+  private emptyRecord(): RepositoryBootstrapRecord {
+    return { state: "consent_required", updatedAt: nowIso(), processedFiles: [], scannedFiles: 0, skippedFiles: 0, pendingCount: 0, rejectedCount: 0 };
+  }
+
+  private destination(): string {
+    if (!this.config.enabled || this.config.provider === "mock") return "No repository extractor configured";
+    const base = this.config.provider === "anthropic" ? "https://api.anthropic.com"
+      : this.config.baseUrl ?? "https://api.openai.com/v1";
+    try {
+      const url = new URL(base);
+      return `${url.origin}${url.pathname} (${this.config.provider}, ${this.config.model ?? "provider default model"})`;
+    } catch {
+      return "Invalid extraction destination; correct the daemon configuration";
+    }
+  }
+
+  private diagnostic(severity: "warning" | "error", code: string, message: string): Promise<void> {
+    return this.project.diagnosticsLogStore.append({
+      id: createId("diag"), projectId: this.project.defaultProjectId, severity, code,
+      message, operation: "repository_bootstrap", source: "core", createdAt: nowIso(),
+    });
+  }
+}
+
+function invalid(message: string): OpenMembraneError {
+  return new OpenMembraneError({ code: "VALIDATION_ERROR", message });
+}

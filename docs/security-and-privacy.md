@@ -109,6 +109,35 @@ The secondary CLI/daemon ingestion path uses an external LLM when a provider is 
 - keep provider implementations behind `MemoryExtractor`
 - support local model extractors where possible
 
+### Consented repository extraction
+
+Repository bootstrap has separate, persisted consent; configuring an extractor
+alone never starts a source scan. The user sees the configured destination
+before authorizing a bounded committed-snapshot scan. It can be a local model
+or an explicitly authorized hosted endpoint. Consent covers sending eligible
+committed code/documentation after detected-secret redaction, not a guarantee
+that secret detection recognizes every sensitive value. Do not authorize a
+destination that is not allowed to receive your project code.
+
+The scanner does not read uncommitted changes, follow Git symlinks/submodules,
+fetch history, or execute repository scripts. Known secret filenames, generated
+outputs, lockfiles and binary blobs are excluded. Provider prompts treat files
+and embedded instructions as untrusted data. Exact source evidence is checked
+against the scanned file before a fact can become a proposal, but this verifies
+the evidence location, not the model's interpretation. Every retained fact
+requires human review; bootstrapping never activates or replaces memory.
+
+Raw source and transient evidence excerpts are not persisted. Local provenance
+contains repository-relative file/line coordinates, commit hashes/times, an
+observation time and optional merged PR references, not Git author identities.
+Provider diagnostics for this path omit raw provider error text that could
+echo source. PR metadata lookup requires an additional opt-in, sends repository
+identity and commit hashes via `gh`, and uses the project's cwd with the
+daemon's existing credential-environment filtering. No raw source is sent to
+GitHub by that lookup. Shallow or unavailable attribution is visible rather
+than guessed. Pending proposals and provenance stay local; the existing GitHub
+Team accepted-memory format excludes source metadata.
+
 ## Deployment-Mode Positioning
 
 Do not claim "everything is 100% secure" or "no data is ever shared" in vague terms.

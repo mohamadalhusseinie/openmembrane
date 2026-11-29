@@ -291,6 +291,63 @@ Alternatively, run `openmembrane export` from any project to generate
 per-project instruction files (AGENTS.md, CLAUDE.md, etc.) that include both
 usage instructions and stored memories.
 
+## Existing project bootstrap
+
+OpenMembrane can propose knowledge from an existing project's committed code
+and documentation, including implemented business constraints, architecture,
+and explicit conventions. The first MCP rules/context retrieval includes a
+scan invitation until you accept or decline. The AI should surface this once,
+not consent on your behalf. In the review UI, open **Overview > Understand the
+existing project** to see the extraction destination and allow or decline
+the scan. Declining is persisted and does not disable ordinary session memory.
+
+Bootstrap requires an explicitly configured, enabled LLM extractor in the
+daemon. A local OpenAI-compatible model is supported; the deterministic fallback
+cannot analyze arbitrary code. An already-running daemon must be restarted to
+adopt extraction configuration changes. Scan consent is separate from configuring
+a provider: allowing it authorizes sending redacted committed files to the
+displayed destination. GitHub PR lookup is a separate, optional opt-in.
+
+From the Git repository root, the CLI equivalent is:
+
+```sh
+openmembrane start
+openmembrane bootstrap status --output json
+openmembrane bootstrap accept --consent-token <token-from-status>
+# Optionally add --lookup-pull-requests for GitHub commit/PR metadata.
+openmembrane candidates list --output json
+```
+
+`bootstrap decline` persists a refusal. After a failure or a previous decline,
+use `bootstrap retry --consent-token <fresh-token-from-status>` to explicitly
+retry. The token binds consent to the current commit and extraction destination.
+A successful initial scan is not repeated automatically. A timeout does not
+cancel a running scan; inspect status before retrying.
+
+The scan reads a fixed `HEAD` snapshot without modifying working files, fetching
+history, or traversing submodules. It examines up to 100 eligible source,
+configuration, and documentation files, at most 64 KiB each and 1 MiB total.
+Recognized secret filenames, lockfiles, common generated/vendor directories,
+symlinks, binaries, and uncommitted files are excluded; detected secrets are
+redacted before extraction. Skipped counts make these limits visible.
+This is a bounded initial assessment, not an exhaustive repository audit.
+
+Every retained fact is a **pending proposal**, not active context. Safety and
+deduplication checks still apply, and the scan cannot supersede existing memory.
+BAs and developers can inspect proposals in the local **Review queue**, read
+their code evidence/history, and approve or reject them with a reason.
+Approval preserves provenance in the saved memory.
+
+Each proposal records a repository-relative file and line range, snapshot
+commit, observation time, and commits/dates attributed by Git blame to the
+supporting lines. Optional GitHub lookup records associated **merged** PRs.
+These are evidence-line changes, **not proof of when a business requirement or
+fact was first introduced**. Shallow/missing history and failed or unauthorized
+PR lookups are explicit; OpenMembrane never invents an introduction date or PR.
+Without PR lookup, the scan is Git-local apart from the configured extractor.
+Raw source and source excerpts are not persisted. Pending proposals and local
+provenance do not sync to the GitHub Team repository.
+
 ## Deployment Modes
 
 OpenMembrane ships [Local Private mode](docs/deployment-modes.md#local-private)

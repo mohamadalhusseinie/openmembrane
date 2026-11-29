@@ -27,6 +27,16 @@ const baseConfig: ExtractionConfig = {
 };
 
 describe("AnthropicMemoryExtractor", () => {
+  it("keeps repository evidence and fails explicitly for empty provider responses", async () => {
+    const client = createMockClient([JSON.stringify({ memories: [{
+      content: "Orders must have a positive quantity.", excerpt: "quantity <= 0", confidence: "high",
+    }] }), ""]);
+    const extractor = new AnthropicMemoryExtractor(baseConfig, { client });
+    const input = { projectId: "proj-1", transcript: "if (quantity <= 0) throw new Error();", metadata: { repositoryBootstrap: true } };
+    expect((await extractor.extract(input))[0]?.source.excerpt).toBe("quantity <= 0");
+    await expect(extractor.extract(input)).rejects.toMatchObject({ code: "EXTRACTION_PROVIDER_ERROR" });
+  });
+
   it("extracts candidates from a simple session transcript", async () => {
     const response = JSON.stringify({
       memories: [

@@ -8,8 +8,9 @@ import { StaticMemoryExportService } from "@openmembrane/exporters";
 import { createId, nowIso } from "@openmembrane/shared";
 import { JsonCollaborationStore } from "@openmembrane/storage";
 import type { StoreSet, StorageBackend } from "@openmembrane/storage";
-import { GitHubCli, type CommandRunner } from "./collaboration/GitHubCli";
+import { GitHubCli, ExecFileCommandRunner, type CommandRunner } from "./collaboration/GitHubCli";
 import { GitHubTeamService } from "./collaboration/GitHubTeamService";
+import { RepositoryBootstrapService } from "./RepositoryBootstrapService";
 
 export interface ProjectRef {
   projectRoot: string;
@@ -35,6 +36,7 @@ export interface ProjectState {
   relationshipService: RelationshipService;
   collaborationStore: CollaborationStore;
   githubTeamService: GitHubTeamService;
+  repositoryBootstrap: RepositoryBootstrapService;
 }
 
 export interface CreateServiceOptions {
@@ -95,8 +97,8 @@ export async function createProjectState(
     });
   }
 
-  const buildExtractor = (): MemoryExtractor => createExtractor(extractionConfig, {
-    onDiagnostics,
+  const buildExtractor = (diagnostics = onDiagnostics): MemoryExtractor => createExtractor(extractionConfig, {
+    onDiagnostics: diagnostics,
     providers: {
       llm: (config, opts) => new LlmMemoryExtractor(config, opts),
       anthropic: (config, opts) => new AnthropicMemoryExtractor(config, opts),
@@ -138,7 +140,7 @@ export async function createProjectState(
     refreshInferredRelationships: (projectId) => relationshipService.syncInferred(projectId),
   });
 
-  return {
+  const state = {
     defaultProjectId,
     projectRoot,
     storageDir,
@@ -156,4 +158,8 @@ export async function createProjectState(
     collaborationStore,
     githubTeamService,
   };
+  const repositoryBootstrap = new RepositoryBootstrapService(state, extractionConfig, () => buildExtractor((diagnostics) => onDiagnostics({
+    ...diagnostics, errors: diagnostics.errors.map((error) => ({ chunk: error.chunk, message: "Repository provider request failed." })),
+  })), options.githubRunner ?? new ExecFileCommandRunner());
+  return { ...state, repositoryBootstrap };
 }

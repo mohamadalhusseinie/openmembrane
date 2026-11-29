@@ -13,6 +13,7 @@ import {
   buildUserPrompt,
   chunkTranscript,
   parseExtractionResponse,
+  OpenMembraneError,
 } from "@openmembrane/core";
 
 export class LlmMemoryExtractor implements MemoryExtractor {
@@ -48,7 +49,8 @@ export class LlmMemoryExtractor implements MemoryExtractor {
     }
 
     const chunks = chunkTranscript(sessionText, this.maxChunkCharacters);
-    const systemPrompt = buildSystemPrompt();
+    const repository = input.metadata?.repositoryBootstrap === true;
+    const systemPrompt = buildSystemPrompt(repository);
     const allCandidates: MemoryCandidate[] = [];
     let totalPromptTokens = 0;
     let totalCompletionTokens = 0;
@@ -61,7 +63,7 @@ export class LlmMemoryExtractor implements MemoryExtractor {
           model: this.model,
           messages: [
             { role: "system", content: systemPrompt },
-            { role: "user", content: buildUserPrompt(chunk) },
+            { role: "user", content: buildUserPrompt(chunk, repository) },
           ],
           ...(this.jsonMode ? { response_format: { type: "json_object" as const } } : {}),
           temperature: 0.2,
@@ -71,10 +73,13 @@ export class LlmMemoryExtractor implements MemoryExtractor {
         const content = rawContent ? this.extractJson(rawContent) : undefined;
         if (content) {
           const candidates = parseExtractionResponse(content, input.projectId, {
+            repository,
             ...(input.sessionId !== undefined ? { sessionId: input.sessionId } : {}),
             ...(input.tool !== undefined ? { tool: input.tool } : {}),
           });
           allCandidates.push(...candidates);
+        } else if (repository) {
+          throw new Error("Empty repository extraction response.");
         }
 
         totalPromptTokens += response.usage?.prompt_tokens ?? 0;
@@ -104,6 +109,12 @@ export class LlmMemoryExtractor implements MemoryExtractor {
       errors,
     });
 
+    if (repository && errors.length > 0) {
+      throw new OpenMembraneError({
+        code: "EXTRACTION_PROVIDER_ERROR",
+        message: "Repository extraction failed. Check the configured provider and retry the scan.",
+      });
+    }
     return deduplicated;
   }
 

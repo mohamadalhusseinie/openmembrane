@@ -247,7 +247,11 @@ FORM: Familiar developer-tool conventions, explicitly selected by the user; no d
 </header>
 
 <section id="tab-overview" class="tab-content active" aria-label="Overview">
-  <div class="overview-intro"><h2>Keep useful knowledge.<br>Review what comes next.</h2><p>OpenMembrane extracts proposed memories from coding sessions. Review uncertain proposals here, and keep saved knowledge accurate as your project changes.</p><button class="btn btn-primary" type="button" onclick="switchTab('pending')">Open review queue <span aria-hidden="true">&rarr;</span></button></div>
+  <div class="overview-intro"><h2>Keep useful knowledge.<br>Review what comes next.</h2><p>OpenMembrane captures knowledge from coding sessions and can propose facts from existing code with your consent. Review proposals here, and keep saved knowledge accurate as your project changes.</p><button class="btn btn-primary" type="button" onclick="switchTab('pending')">Open review queue <span aria-hidden="true">&rarr;</span></button></div>
+  <section class="bootstrap-section" aria-label="Existing project knowledge">
+    <h2>Understand the existing project</h2>
+    <div id="repository-bootstrap" aria-live="polite">Loading repository scan status...</div>
+  </section>
   <section class="attention-section" aria-labelledby="attention-title">
     <h2 id="attention-title">Needs your attention</h2>
     <div id="overview-pending" class="attention-row" aria-live="polite">Loading review queue...</div>
@@ -487,7 +491,7 @@ async function loadOverview() {
       describe: items => items.length ? `${items.length} active ${items.length === 1 ? 'memory has' : 'memories have'} not been updated in 6 months. Check what still applies.` : 'No active memories older than 6 months. Age alone does not make knowledge incorrect.',
       action: 'Review older memories' },
   ];
-  await Promise.all(sections.map(async section => {
+  await Promise.all([loadRepositoryBootstrap(), ...sections.map(async section => {
     const target = document.getElementById(section.id);
     target.textContent = 'Loading ' + section.title.toLowerCase() + '...';
     try {
@@ -501,7 +505,81 @@ async function loadOverview() {
       if (section.tab === 'pending') updateQueueBadge(null, badgeRequest);
       target.innerHTML = errorHtml(error, 'loadOverview()');
     }
-  }));
+  })]);
+}
+
+let bootstrapStatus;
+let bootstrapRequest = 0;
+let bootstrapMutationPending = false;
+async function loadRepositoryBootstrap() {
+  if (bootstrapMutationPending) return;
+  const request = ++bootstrapRequest;
+  const target = document.getElementById('repository-bootstrap');
+  try {
+    const status = await apiRequest('/api/repository/bootstrap');
+    if (request !== bootstrapRequest) return;
+    bootstrapStatus = status;
+    const finished = status.state === 'completed';
+    const decision = status.state === 'consent_required' ? 'accept' : 'retry';
+    target.innerHTML = `<p>${escapeHtml(status.message)}</p>
+      ${status.state === 'declined' ? '' : `<p class="hint">Extraction destination: <strong>${escapeHtml(status.extractionDestination)}</strong><br>
+      Snapshot: <code>${escapeHtml(status.snapshotCommit || 'No committed snapshot')}</code></p>`}
+      ${finished || status.state === 'failed' ? `<p>${status.scannedFiles} files scanned; ${status.skippedFiles} files skipped. ${status.pendingCount} proposals queued; ${status.rejectedCount} extractions rejected. These are scan totals, not the current queue size.</p>` : ''}
+      ${!finished && status.state !== 'running' ? `<p class="hint">Allowing this scan sends committed code and documentation to the extraction destination above after detected secrets are redacted. Up to 100 eligible files, 64 KiB per file and 1 MiB total are examined. Known secret filenames, generated files, binaries, symlinks and uncommitted changes are excluded. Proposals require approval; existing memories are not replaced.</p>
+      <label class="bootstrap-option"><input id="bootstrap-pr-lookup" type="checkbox"> Look up associated merged PRs via GitHub (sends repository identity and commit hashes; requires gh access)</label>
+      <div class="card-actions"><button class="btn btn-primary" type="button" onclick="decideRepositoryBootstrap('${decision}')" ${status.canScan ? '' : 'disabled'}>${decision === 'retry' ? 'Allow scan retry' : 'Allow scan and extract proposals'}</button>
+      ${status.state === 'declined' ? '' : '<button class="btn" type="button" onclick="decideRepositoryBootstrap(\'decline\')">Do not scan</button>'}</div>` : ''}
+      ${finished ? '<button class="btn" type="button" onclick="switchTab(\'pending\')">Review extracted facts</button>' : ''}`;
+  } catch (error) {
+    if (request !== bootstrapRequest) return;
+    target.innerHTML = errorHtml(error, 'loadRepositoryBootstrap()');
+  }
+}
+
+async function decideRepositoryBootstrap(decision) {
+  if (!bootstrapStatus || bootstrapMutationPending) return;
+  const consentToken = bootstrapStatus.consentToken;
+  const lookupPullRequests = document.getElementById('bootstrap-pr-lookup')?.checked === true;
+  bootstrapMutationPending = true;
+  ++bootstrapRequest;
+  const target = document.getElementById('repository-bootstrap');
+  target.textContent = decision === 'decline' ? 'Saving your decision...' : 'Scanning the committed snapshot. Extracted facts will remain pending for review...';
+  try {
+    await apiRequest('/api/repository/bootstrap', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ decision, consentToken, lookupPullRequests }),
+    });
+    tabsLoaded.pending = false;
+    tabsLoaded.overview = false;
+    await loadCandidates();
+    if (currentTab === 'overview') await loadOverview();
+  } catch (error) {
+    showToast(error.message, 'error');
+  } finally {
+    bootstrapMutationPending = false;
+    await loadRepositoryBootstrap();
+  }
+}
+
+function repositoryEvidenceHtml(source) {
+  const evidence = source?.repository;
+  if (!evidence) return '';
+  const commits = evidence.commits.map(commit => `<li><code>${escapeHtml(commit.sha)}</code> &mdash; ${escapeHtml(formatDate(commit.committedAt))}</li>`).join('');
+  const prs = evidence.pullRequests.map(pr => {
+    const label = `PR #${pr.number}, merged ${formatDate(pr.mergedAt)}`;
+    return /^https:\/\/[^/]+\/[^/]+\/[^/]+\/pull\/\d+$/.test(pr.url)
+      ? `<li><a href="${escapeHtml(pr.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(label)}</a></li>`
+      : `<li>${escapeHtml(label)}</li>`;
+  }).join('');
+  return `<details class="repository-evidence" open><summary>Code evidence and history</summary>
+    <p><code>${escapeHtml(evidence.filePath)}:${evidence.startLine}-${evidence.endLine}</code><br>
+    Observed ${escapeHtml(formatDate(evidence.observedAt))} at snapshot <code>${escapeHtml(evidence.snapshotCommit)}</code>.</p>
+    <p>These commits last changed the supporting lines. They do not prove when the fact or business requirement was first introduced.</p>
+    ${commits ? `<ul>${commits}</ul>` : '<p>No line-history commits available.</p>'}
+    ${evidence.historyStatus === 'shallow' ? '<p>History is shallow; older origins may be missing.</p>' : evidence.historyStatus === 'unavailable' ? '<p>Git attribution was unavailable.</p>' : ''}
+    ${prs ? `<p>Associated merged pull requests:</p><ul>${prs}</ul>` : ''}
+    ${evidence.pullRequestStatus === 'not_requested' ? '<p>PR lookup was not authorized.</p>' : evidence.pullRequestStatus === 'unavailable' ? '<p>PR attribution is incomplete or unavailable. No PR was inferred.</p>' : !prs ? '<p>No associated merged PR was found.</p>' : ''}
+  </details>`;
 }
 
 function updateQueueBadge(count, request) {
@@ -538,7 +616,7 @@ async function apiRequest(path, options) {
 }
 
 function memoryReviewHtml(memory, view) {
-  return `<form class="review-form" data-memory-id="${escapeHtml(memory.id)}" data-view="${view}" oninput="this.dataset.dirty='true'" onsubmit="event.preventDefault(); updateMemory(this)">
+  return `${repositoryEvidenceHtml(memory.source)}<form class="review-form" data-memory-id="${escapeHtml(memory.id)}" data-view="${view}" oninput="this.dataset.dirty='true'" onsubmit="event.preventDefault(); updateMemory(this)">
     <span class="hint">ID: ${escapeHtml(memory.id)}</span>
     <label>Content<textarea name="content" required>${escapeHtml(memory.content)}</textarea></label>
     <label>Type<select name="type">${Array.from(document.getElementById('mem-type').options).filter(o => o.value).map(o =>
@@ -669,6 +747,7 @@ async function loadCandidates() {
         </div>
         <div class="card-content">${escapeHtml(c.content)}</div>
         <div class="candidate-reason"><strong>Why this was proposed</strong>${c.reason ? escapeHtml(c.reason) : 'No explanation was provided. Check that this is accurate and useful before approving.'}${c.recommendedAction ? `<p>Suggested action: ${escapeHtml(humanize(c.recommendedAction))}</p>` : ''}</div>
+        ${repositoryEvidenceHtml(c.source)}
         ${isSecret ? '<p class="candidate-blocked">Approval blocked: this proposal is classified as secret. Reject it rather than saving sensitive information.</p>' : ''}
         <div class="card-actions">
           <button class="btn btn-primary" data-id="${escapeHtml(c.id)}" onclick="approveCandidate(this.dataset.id)" ${isSecret || candidateMutationPending ? 'disabled' : ''}>Approve proposal</button>

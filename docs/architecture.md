@@ -170,7 +170,37 @@ Future implementations:
 
 The core must not hardwire a single LLM provider.
 
-Note: The extractor is only used by CLI/daemon ingestion. The primary `remember` tool bypasses extraction entirely — the AI tool does the extraction and provides structured content directly.
+The extractor is used by CLI/daemon transcript ingestion and consented
+repository bootstrapping. The primary `remember` tool bypasses extraction
+entirely — the AI tool provides structured content directly.
+
+### Repository bootstrap
+
+The daemon-owned `RepositoryBootstrapService` reads a bounded committed `HEAD`
+snapshot through `RepositoryScanner`. It reuses the configured `MemoryExtractor`
+with repository-specific prompts treating source as untrusted data and requiring
+an exact, small supporting excerpt. The service validates that excerpt against
+the redacted file, resolves line coordinates itself, obtains Git blame metadata,
+and optionally looks up associated merged PRs through `gh`. Provider-returned
+paths, commit IDs, dates and PR guesses are never trusted.
+
+Candidates pass through `MemoryPipeline.processStructured` with `requireReview`.
+This disables automatic saving and supersession without bypassing safety,
+confidence or deduplication rules. Raw source and the transient excerpt are not
+persisted. `source.repository` retains file/line coordinates, the scanned commit,
+observation time, evidence-line commits/dates, merged PR references and explicit
+history/lookup status. Approval copies this provenance into the memory entry.
+User-rejected repository evidence has a durable disposition fingerprint, so
+replaying the same snapshot/evidence/content does not resurrect it.
+
+The local bootstrap state is keyed by project ID and project root under
+`bootstrap/`, for both JSON and SQLite memory backends. It persists consent,
+snapshot, processed-file checkpoints and counts. The synchronous, bounded scan
+is serialized with other store operations by the daemon. A crash/interruption
+becomes a visible failed state requiring explicit retry, never an automatic
+rescan. Successful initial scans are not repeated; declined consent leaves
+session capture unchanged. Limits, setup and attribution caveats are documented
+in [Existing project bootstrap](../README.md#existing-project-bootstrap).
 
 ## Memory Candidate Schema
 

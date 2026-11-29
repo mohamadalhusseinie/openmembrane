@@ -1,6 +1,6 @@
 import { stat } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
-import { normalizeOpenMembraneError } from "@openmembrane/core";
+import { normalizeOpenMembraneError, OpenMembraneError } from "@openmembrane/core";
 import { endpoints } from "@openmembrane/protocol";
 import type { EndpointName, EndpointRequest } from "@openmembrane/protocol";
 import type { OpenMembraneService, ProjectRef, ProjectService } from "@openmembrane/service";
@@ -14,6 +14,21 @@ type ProjectEndpoint = Exclude<EndpointName, "health">;
 type Handlers = { [K in ProjectEndpoint]: (project: ProjectService, input: EndpointRequest<K>, logger: DaemonLogger) => Promise<unknown> };
 
 const handlers: Handlers = {
+  getRepositoryBootstrapStatus: async (project, input) => {
+    const status = await project.getRepositoryBootstrapStatus();
+    return input.extractionEnabled === false
+      ? { ...status, canScan: false, message: "Repository extraction is disabled by this caller's configuration." } : status;
+  },
+  decideRepositoryBootstrap: (project, input) => {
+    if (input.extractionEnabled === false && input.decision !== "decline") {
+      throw new OpenMembraneError({ code: "VALIDATION_ERROR", message: "Repository extraction is disabled by this caller's configuration." });
+    }
+    return project.decideRepositoryBootstrap({
+      decision: input.decision,
+      ...(input.consentToken === undefined ? {} : { consentToken: input.consentToken }),
+      ...(input.lookupPullRequests === undefined ? {} : { lookupPullRequests: input.lookupPullRequests }),
+    });
+  },
   remember: (project, input) => project.remember(input),
   ingest: (project, input) => project.proposeMemoryFromSession(input),
   getProjectRules: (project, input) => project.getProjectRules(input),
@@ -180,7 +195,15 @@ export function createDaemonRouter(service: OpenMembraneService, logger: DaemonL
               const unavailable = await project.checkCollaborationAvailability();
               if (unavailable) return safeError(logger, 503, unavailable.code, unavailable.message, { project, operation: name });
             }
-            const result = await handlers[name](project, input as EndpointRequest<K>, logger);
+            let result = await handlers[name](project, input as EndpointRequest<K>, logger);
+            if (name === "getProjectRules" || name === "getRelevantContext") {
+              const bootstrap = await project.getRepositoryBootstrapStatus();
+              if (bootstrap.state === "consent_required" && bootstrap.snapshotCommit) {
+                const context = name === "getProjectRules"
+                  ? endpoints.getProjectRules.response.parse(result) : endpoints.getRelevantContext.response.parse(result);
+                result = { ...context, repositoryBootstrap: bootstrap };
+              }
+            }
             if (name === "configureGitHubTeamMode") {
               const configured = endpoints.configureGitHubTeamMode.response.parse(result);
               if (configured.kind === "rejected") return safeError(logger, 422, configured.code, configured.message, { project, operation: name });

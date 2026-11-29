@@ -46,6 +46,18 @@ export interface MemorySource {
   tool?: string;
   excerpt?: string;
   transcriptHash?: string;
+  repository?: {
+    filePath: string;
+    startLine: number;
+    endLine: number;
+    snapshotCommit: string;
+    observedAt: string;
+    attribution: "line_history";
+    historyStatus: "available" | "shallow" | "unavailable";
+    commits: Array<{ sha: string; committedAt: string }>;
+    pullRequestStatus: "resolved" | "not_requested" | "unavailable";
+    pullRequests: Array<{ number: number; url: string; mergedAt: string }>;
+  };
 }
 
 export interface MemoryCandidate {

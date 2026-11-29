@@ -74,6 +74,56 @@ async function seed(projectRoot: string) {
 }
 
 describe("daemon HTTP protocol", { timeout: process.platform === "win32" ? 15_000 : 5000 }, () => {
+  it("invites bootstrap on first retrieval and runs a consented scan through the real provider/client boundary", async () => {
+    let providerCalls = 0;
+    const provider = createServer((req, res) => {
+      req.resume();
+      providerCalls++;
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ memories: [{
+        content: "Orders have a maximum quantity of ten.", type: "domain_knowledge", confidence: "high",
+        excerpt: "export const maxOrderQuantity = 10;",
+      }] }) } }] }));
+    });
+    await new Promise<void>(resolve => provider.listen(0, "127.0.0.1", resolve));
+    try {
+      const address = provider.address();
+      if (!address || typeof address === "string") throw new Error("Expected TCP provider.");
+      vi.stubEnv("OPENMEMBRANE_EXTRACTION_PROVIDER", "llm");
+      vi.stubEnv("OPENMEMBRANE_EXTRACTION_ENABLED", "true");
+      vi.stubEnv("OPENMEMBRANE_EXTRACTION_API_KEY", "fixture-only");
+      vi.stubEnv("OPENMEMBRANE_EXTRACTION_BASE_URL", `http://127.0.0.1:${address.port}/v1`);
+      const { alpha, client } = await setup();
+      const git = promisify(execFile);
+      for (const args of [
+        ["init"], ["config", "user.name", "Fixture"], ["config", "user.email", "fixture@example.invalid"],
+      ]) await git("git", args, { cwd: alpha });
+      await writeFile(join(alpha, "rules.ts"), "export const maxOrderQuantity = 10;\n");
+      await git("git", ["add", "rules.ts"], { cwd: alpha });
+      await git("git", ["-c", "commit.gpgSign=false", "commit", "-m", "Initial rule"], { cwd: alpha });
+      const api = client();
+      const invitation = (await api.getProjectRules()).repositoryBootstrap!;
+      expect(invitation).toMatchObject({ state: "consent_required", canScan: true });
+      expect(providerCalls).toBe(0);
+      const optedOut = client(alpha, { OPENMEMBRANE_EXTRACTION_ENABLED: "false" });
+      expect((await optedOut.getRepositoryBootstrapStatus()).canScan).toBe(false);
+      await expect(optedOut.decideRepositoryBootstrap({ decision: "accept", consentToken: invitation.consentToken }))
+        .rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+      expect(providerCalls).toBe(0);
+      const result = await api.decideRepositoryBootstrap({ decision: "accept", consentToken: invitation.consentToken });
+      expect(result).toMatchObject({ state: "completed", scannedFiles: 1, pendingCount: 1 });
+      expect(providerCalls).toBe(1);
+      expect((await api.getProjectRules()).repositoryBootstrap).toBeUndefined();
+      expect(await api.listMemories()).toEqual([]);
+      expect((await api.listMemoryCandidates())[0]?.source.repository).toMatchObject({
+        filePath: "rules.ts", startLine: 1, endLine: 1, pullRequestStatus: "not_requested",
+      });
+    } finally {
+      provider.closeAllConnections();
+      await new Promise<void>((resolve, reject) => provider.close(error => error ? reject(error) : resolve()));
+    }
+  });
+
   it("serves every project endpoint with schema-valid results", async () => {
     const { alpha, client } = await setup();
     await seed(alpha);
@@ -88,6 +138,8 @@ describe("daemon HTTP protocol", { timeout: process.platform === "win32" ? 15_00
       return value;
     }
     expect(await call("health", {})).toEqual({});
+    expect(await call("getRepositoryBootstrapStatus", {})).toMatchObject({ state: "consent_required", canScan: false });
+    expect(await call("decideRepositoryBootstrap", { decision: "decline" })).toMatchObject({ state: "declined" });
     const saved = await call("remember", {
       content: "Use dedicated integration fixtures for the alpha subsystem.", type: "testing_rule", confidence: "high",
     });
