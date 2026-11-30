@@ -118,7 +118,7 @@ describe("daemon HTTP protocol", { timeout: process.platform === "win32" ? 15_00
         decision: "accept", consentToken: optedOutStatus.consentToken,
         selectionToken: plan.selectionToken, selectedPaths: ["rules.ts"],
       }))
-        .rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+        .rejects.toMatchObject({ code: "BOOTSTRAP_PREREQUISITE" });
       expect(providerCalls).toBe(0);
       const scan = api.decideRepositoryBootstrap({
         decision: "accept", consentToken: invitation.consentToken,

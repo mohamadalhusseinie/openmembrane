@@ -36,7 +36,7 @@ const handlers: Handlers = {
   updateMemoryCandidate: (project, input) => project.updateMemoryCandidate(input),
   decideRepositoryBootstrap: (project, input, _logger, serialize) => {
     if (input.extractionEnabled === false && input.decision !== "decline") {
-      throw new OpenMembraneError({ code: "VALIDATION_ERROR", message: "Repository extraction is disabled by this caller's configuration." });
+      throw new OpenMembraneError({ code: "BOOTSTRAP_PREREQUISITE", message: "Repository extraction is disabled by this caller's configuration." });
     }
     return project.decideRepositoryBootstrap({
       decision: input.decision,

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { bootstrapRunStates, classifyExtractionFailure, OpenMembraneError, SecretDetector } from "@openmembrane/core";
 import type {
   BootstrapOutcome, BootstrapRunState, ExtractionConfig, ExtractionDiagnostics, ExtractionFailureKind, MemoryCandidate, MemoryExtractor,
-  RepositoryBootstrapDecision, RepositoryBootstrapHistory, RepositoryBootstrapPlan,
+  OpenMembraneErrorCode, RepositoryBootstrapDecision, RepositoryBootstrapHistory, RepositoryBootstrapPlan,
   RepositoryBootstrapRecord, RepositoryBootstrapRunSummary, RepositoryBootstrapStatus,
 } from "@openmembrane/core";
 import { RepositoryBootstrapStore } from "@openmembrane/storage";
@@ -148,11 +148,11 @@ export class RepositoryBootstrapService {
     source?: "snapshot" | "working_tree";
   }): Promise<RepositoryBootstrapPlan> {
     const snapshotCommit = await this.scanner.snapshot();
-    if (!snapshotCommit) throw invalid("A committed Git repository root is required before planning a scan.");
+    if (!snapshotCommit) throw invalid("A committed Git repository root is required before planning a scan.", "BOOTSTRAP_PREREQUISITE");
     const budget = input.budget ?? "standard";
     const source = input.source ?? "snapshot";
     if (budget === "expanded" && input.confirmExpandedBudget !== true) {
-      throw invalid("Confirm the expanded scan budget explicitly before planning this selection.");
+      throw invalid("Confirm the expanded scan budget explicitly before planning this selection.", "BOOTSTRAP_CONSENT_REQUIRED");
     }
     const caps = budget === "expanded" ? expandedCaps : repositoryScanLimits;
     if (!Array.isArray(input.selectedPaths) || input.selectedPaths.length === 0 ||
@@ -187,7 +187,7 @@ export class RepositoryBootstrapService {
     let plan: RepositoryBootstrapPlan | undefined;
     if (input.decision !== "decline") {
       if (!input.selectionToken || !input.selectedPaths) {
-        throw invalid("Preview and confirm a selected file scope before scanning the repository.");
+        throw invalid("Preview and confirm a selected file scope before scanning the repository.", "BOOTSTRAP_CONSENT_REQUIRED");
       }
       plan = await this.plan({
         selectedPaths: input.selectedPaths,
@@ -196,7 +196,7 @@ export class RepositoryBootstrapService {
         ...(input.source === undefined ? {} : { source: input.source }),
       });
       if (plan.snapshotCommit !== currentSnapshot || plan.selectionToken !== input.selectionToken) {
-        throw invalid("Selected file contents or scope changed. Review the refreshed preview and confirm again.", "changed_files");
+        throw invalid("Selected file contents or scope changed. Review the refreshed preview and confirm again.", "BOOTSTRAP_CONSENT_REQUIRED", "changed_files");
       }
     }
     const admitted = await serialize(() => this.admit(input, status, plan));
@@ -282,9 +282,9 @@ export class RepositoryBootstrapService {
       return { status: await this.status() };
     }
     if (input.consentToken !== status.consentToken) {
-      throw invalid("The repository snapshot or extraction destination changed. Read the scan status and confirm consent again.");
+      throw invalid("The repository snapshot or extraction destination changed. Read the scan status and confirm consent again.", "BOOTSTRAP_CONSENT_REQUIRED");
     }
-    if (!status.canScan || !plan) throw invalid(status.message, status.outcome);
+    if (!status.canScan || !plan) throw invalid(status.message, "BOOTSTRAP_PREREQUISITE", status.outcome);
     if (status.state === "completed" && input.decision !== "retry") return { status };
     if (status.state !== "consent_required" && input.decision !== "retry") {
       throw invalid("Use an explicit retry to start a new repository scan after the initial decision.");
@@ -339,7 +339,7 @@ export class RepositoryBootstrapService {
         record.skippedFiles++;
         increment(record.skipReasons ??= {}, "changed");
         record.outcome = "changed_files";
-        throw invalid("A selected file changed after preview. No updated source was submitted; refresh the scope and confirm again.", "changed_files");
+        throw invalid("A selected file changed after preview. No updated source was submitted; refresh the scope and confirm again.", "BOOTSTRAP_CONSENT_REQUIRED", "changed_files");
       }
       if (raw === undefined) {
         await serialize(async () => {
@@ -593,6 +593,6 @@ function increment(counts: Record<string, number>, key: string): void {
   counts[key] = (counts[key] ?? 0) + 1;
 }
 
-function invalid(message: string, outcome?: BootstrapOutcome): OpenMembraneError {
-  return new OpenMembraneError({ code: "VALIDATION_ERROR", message, ...(outcome ? { details: { outcome } } : {}) });
+function invalid(message: string, code: OpenMembraneErrorCode = "VALIDATION_ERROR", outcome?: BootstrapOutcome): OpenMembraneError {
+  return new OpenMembraneError({ code, message, ...(outcome ? { details: { outcome } } : {}) });
 }

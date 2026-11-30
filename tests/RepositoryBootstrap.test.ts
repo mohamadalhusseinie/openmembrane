@@ -153,7 +153,7 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
     await expect(bootstrap.decide({
       decision: "accept", consentToken: status.consentToken, selectionToken: plan.selectionToken,
       selectedPaths, source: "working_tree",
-    })).rejects.toMatchObject({ code: "VALIDATION_ERROR", details: { outcome: "changed_files" } });
+    })).rejects.toMatchObject({ code: "BOOTSTRAP_CONSENT_REQUIRED", details: { outcome: "changed_files" } });
     expect(extract).not.toHaveBeenCalled();
     expect((await bootstrap.listRuns()).runs).toEqual([]);
   });
@@ -182,7 +182,7 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
       });
       const stateName = outcome === "partial" ? "completed" : "failed";
       if (outcome === "changed_files") {
-        await expect(decision).rejects.toMatchObject({ details: { outcome, runId: expect.any(String) } });
+        await expect(decision).rejects.toMatchObject({ code: "BOOTSTRAP_CONSENT_REQUIRED", details: { outcome, runId: expect.any(String) } });
       } else {
         await expect(decision).resolves.toMatchObject({ state: stateName, outcome });
       }
@@ -457,7 +457,7 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
     expect(status).toMatchObject({ state: "consent_required", canScan: true, snapshotCommit: sha });
     expect(extract).not.toHaveBeenCalled();
     expect(run.mock.calls.some(([command]) => command.executable === "gh")).toBe(false);
-    await expect(bootstrap.decide({ decision: "accept", consentToken: "0".repeat(64) })).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+    await expect(bootstrap.decide({ decision: "accept", consentToken: "0".repeat(64) })).rejects.toMatchObject({ code: "BOOTSTRAP_CONSENT_REQUIRED" });
     expect(extract).not.toHaveBeenCalled();
     const result = await bootstrap.decide({ decision: "accept", consentToken: status.consentToken, lookupPullRequests: true });
     expect(result).toMatchObject({ state: "completed", pendingCount: 1, scannedFiles: 1, skippedFiles: 0 });
@@ -487,11 +487,11 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
     expect((await reopened.status()).state).toBe("declined");
     await git("add", "rules.ts");
     await git("-c", "commit.gpgSign=false", "commit", "-m", "Change limit");
-    await expect(reopened.decide({ decision: "retry", consentToken: status.consentToken })).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+    await expect(reopened.decide({ decision: "retry", consentToken: status.consentToken })).rejects.toMatchObject({ code: "BOOTSTRAP_CONSENT_REQUIRED" });
     expect(extract).not.toHaveBeenCalled();
     const changedProvider = scopedBootstrap(new RepositoryBootstrapService(state, { ...config, baseUrl: "https://another.example/v1" }, () => ({ extract }), { run }));
     await expect(changedProvider.decide({ decision: "retry", consentToken: (await reopened.status()).consentToken }))
-      .rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+      .rejects.toMatchObject({ code: "BOOTSTRAP_CONSENT_REQUIRED" });
   });
 
   it.each([false, true])("does not attribute a terminating excerpt newline to the following line (following line: %s)", async followingLine => {
@@ -811,8 +811,10 @@ describe("repository bootstrap run history and outcomes", { timeout: 30_000 }, (
     const missing = scopedBootstrap(new RepositoryBootstrapService(unconfigured.state, { ...config, enabled: false }, () => ({ extract }), { run }));
     const missingStatus = await missing.status();
     expect(missingStatus.outcome).toBe("missing_provider");
-    await expect(missing.decide({ decision: "accept", consentToken: missingStatus.consentToken, selectedPaths: ["rules.ts"], selectionToken: "a".repeat(64) }))
-      .rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+    const selectedPaths = ["rules.ts"];
+    const { selectionToken } = await missing.plan({ selectedPaths });
+    await expect(missing.decide({ decision: "accept", consentToken: missingStatus.consentToken, selectedPaths, selectionToken }))
+      .rejects.toMatchObject({ code: "BOOTSTRAP_PREREQUISITE", details: { outcome: "missing_provider" } });
 
     const empty = await fixture();
     await empty.git("rm", "-q", "--cached", "rules.ts");
