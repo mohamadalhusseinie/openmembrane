@@ -1,0 +1,259 @@
+import { createHash } from "node:crypto";
+import type { MemoryScope } from "../types/MemoryCandidate";
+import { type ChangedFile, type ChangedFileStatus, type ChangeSetIssue, validateChangeSet } from "./ChangeSet";
+import type { KnowledgeGateBaseline, KnowledgeGateLevel, KnowledgeGateRule, KnowledgeGateRuleType } from "./KnowledgeGate";
+import { matchesAnyPathPattern } from "./pathPattern";
+import { defaultKnowledgeGateEvaluators, type KnowledgeGateRuleEvaluator, type RuleEvaluatorOutcome } from "./RuleEvaluator";
+
+export const knowledgeGateEvaluationStates = ["passed", "findings", "unable_to_evaluate"] as const;
+export type KnowledgeGateEvaluationState = (typeof knowledgeGateEvaluationStates)[number];
+
+export const fileCoverages = ["text", "no_text_changes", "binary", "generated", "oversized"] as const;
+export type FileCoverage = (typeof fileCoverages)[number];
+
+export interface KnowledgeGateEvaluationLimits {
+  maxFiles: number;
+  maxChangedLinesPerFile: number;
+  maxLineLength: number;
+}
+
+export const defaultKnowledgeGateEvaluationLimits: KnowledgeGateEvaluationLimits = {
+  maxFiles: 1000,
+  maxChangedLinesPerFile: 5000,
+  maxLineLength: 2000
+};
+
+export interface EvaluateKnowledgeGateInput {
+  /** Snapshot loaded from the change's base revision. */
+  baseline: KnowledgeGateBaseline;
+  /** Revision the baseline was loaded from; normally the change set's base revision. */
+  baselineRevision: string;
+  /** Untrusted change set; validated before evaluation. */
+  changeSet: unknown;
+  evaluators?: readonly KnowledgeGateRuleEvaluator[];
+  /** Restricts scoped rules to these scopes; `global` and `unknown` rules always apply. */
+  scopes?: readonly MemoryScope[];
+  limits?: Partial<KnowledgeGateEvaluationLimits>;
+}
+
+export type FindingLocation =
+  | { kind: "line"; path: string; line: number }
+  | { kind: "file"; path: string }
+  | { kind: "change_set" };
+
+export interface KnowledgeGateFinding {
+  id: string;
+  ruleId: string;
+  ruleRevision: number;
+  sourceMemoryId: string;
+  ruleType: KnowledgeGateRuleType;
+  level: KnowledgeGateLevel;
+  /** `error` only for enforceable rules judged by a deterministic evaluator; otherwise `warning`. */
+  severity: "error" | "warning";
+  evaluator: string;
+  location: FindingLocation;
+  evidence: string;
+  rationale: string;
+  remediation: string;
+}
+
+export const ruleSkipReasons = ["scope_excluded", "no_matching_files", "generated_files_only", "no_content_changes"] as const;
+export type RuleSkipReason = (typeof ruleSkipReasons)[number];
+
+export type RuleApplicability =
+  | { status: "applicable"; paths: string[] }
+  | { status: "skipped"; reason: RuleSkipReason };
+
+export interface KnowledgeGateRuleResult {
+  ruleId: string;
+  ruleRevision: number;
+  sourceMemoryId: string;
+  level: KnowledgeGateLevel;
+  applicability: RuleApplicability;
+  outcome: "skipped" | "compliant" | "violations" | "unable_to_evaluate";
+  reason?: string;
+  evaluator?: string;
+  /** Applicable files whose content could not be read (binary or oversized). */
+  unevaluatedPaths?: string[];
+}
+
+export interface KnowledgeGateFileCoverage {
+  path: string;
+  previousPath?: string;
+  status: ChangedFileStatus;
+  coverage: FileCoverage;
+}
+
+export interface KnowledgeGateEvaluation {
+  state: KnowledgeGateEvaluationState;
+  /** Set when the whole change set could not be evaluated. */
+  reason?: "baseline_absent" | "baseline_invalid" | "unsupported_input" | "too_many_files";
+  issues?: ChangeSetIssue[];
+  baselineRevision: string;
+  baseRevision?: string;
+  headRevision?: string;
+  findings: KnowledgeGateFinding[];
+  rules: KnowledgeGateRuleResult[];
+  files: KnowledgeGateFileCoverage[];
+}
+
+const defaultRemediation = "Change the code to follow the approved rule, or propose a reviewed revision of the rule.";
+
+/**
+ * Read-only evaluation of a change set against an approved baseline. It never writes to storage,
+ * never mutates its inputs, and never treats the change itself as approved knowledge.
+ */
+export async function evaluateKnowledgeGate(input: EvaluateKnowledgeGateInput): Promise<KnowledgeGateEvaluation> {
+  const empty = { baselineRevision: input.baselineRevision, findings: [], rules: [], files: [] };
+  if (input.baseline.status === "absent") return { state: "unable_to_evaluate", reason: "baseline_absent", ...empty };
+  if (input.baseline.status === "invalid") return { state: "unable_to_evaluate", reason: "baseline_invalid", ...empty };
+
+  const validated = validateChangeSet(input.changeSet);
+  if (!validated.ok) return { state: "unable_to_evaluate", reason: "unsupported_input", issues: validated.issues, ...empty };
+  const changeSet = deepFreeze(structuredClone(validated.changeSet));
+  const revisions = { baseRevision: changeSet.baseRevision, headRevision: changeSet.headRevision };
+  const limits = { ...defaultKnowledgeGateEvaluationLimits, ...input.limits };
+  if (changeSet.files.length > limits.maxFiles) {
+    return { state: "unable_to_evaluate", reason: "too_many_files", ...empty, ...revisions };
+  }
+
+  const coverage = new Map(changeSet.files.map((file) => [file, classifyFile(file, limits)]));
+  const files = changeSet.files.map((file) => fileCoverageEntry(file, coverage.get(file) ?? "text"));
+  const evaluators = input.evaluators ?? defaultKnowledgeGateEvaluators;
+  const findings: KnowledgeGateFinding[] = [];
+  const rules: KnowledgeGateRuleResult[] = [];
+  for (const rule of [...input.baseline.activeRules].sort((left, right) => compare(left.id, right.id))) {
+    const result = await evaluateRule(rule, changeSet.files, coverage, evaluators, input.scopes, findings);
+    rules.push(result);
+  }
+
+  const state: KnowledgeGateEvaluationState = findings.length > 0
+    ? "findings"
+    : rules.some((rule) => rule.outcome === "unable_to_evaluate") ? "unable_to_evaluate" : "passed";
+  return { state, baselineRevision: input.baselineRevision, ...revisions, findings, rules, files };
+}
+
+async function evaluateRule(
+  rule: KnowledgeGateRule,
+  files: readonly ChangedFile[],
+  coverage: ReadonlyMap<ChangedFile, FileCoverage>,
+  evaluators: readonly KnowledgeGateRuleEvaluator[],
+  scopes: readonly MemoryScope[] | undefined,
+  findings: KnowledgeGateFinding[]
+): Promise<KnowledgeGateRuleResult> {
+  const base = { ruleId: rule.id, ruleRevision: rule.revision, sourceMemoryId: rule.sourceMemoryId, level: rule.level };
+  const skip = (reason: RuleSkipReason): KnowledgeGateRuleResult =>
+    ({ ...base, applicability: { status: "skipped", reason }, outcome: "skipped" });
+
+  if (scopes && rule.scope !== "global" && rule.scope !== "unknown" && !scopes.includes(rule.scope)) return skip("scope_excluded");
+  const matched = files.filter((file) => matchesAnyPathPattern(file.path, rule.paths)
+    || (file.previousPath !== undefined && matchesAnyPathPattern(file.previousPath, rule.paths)));
+  const relevant = matched.filter((file) => coverage.get(file) !== "generated" && !isModeOnly(file, coverage.get(file)));
+  if (matched.length === 0) return skip("no_matching_files");
+  if (relevant.length === 0) return skip(matched.every((file) => coverage.get(file) === "generated") ? "generated_files_only" : "no_content_changes");
+
+  const readable = relevant.filter((file) => isReadable(coverage.get(file)));
+  const unreadable = relevant.filter((file) => !isReadable(coverage.get(file))).map((file) => file.path);
+  const applicable = {
+    ...base,
+    applicability: { status: "applicable", paths: relevant.map((file) => file.path) } as RuleApplicability,
+    ...(unreadable.length > 0 ? { unevaluatedPaths: unreadable } : {})
+  };
+  const evaluator = evaluators.find((candidate) => candidate.supports(rule));
+  if (!evaluator) return { ...applicable, outcome: "unable_to_evaluate", reason: "no_evaluator" };
+
+  const withEvaluator = { ...applicable, evaluator: evaluator.id };
+  if (readable.length === 0) return { ...withEvaluator, outcome: "unable_to_evaluate", reason: "unreadable_files" };
+  let outcome: RuleEvaluatorOutcome;
+  try {
+    outcome = await evaluator.evaluate(rule, readable);
+  } catch {
+    return { ...withEvaluator, outcome: "unable_to_evaluate", reason: "evaluator_error" };
+  }
+
+  switch (outcome.outcome) {
+    case "violations": {
+      if (outcome.evidence.length === 0) return { ...withEvaluator, outcome: "unable_to_evaluate", reason: "violation_without_evidence" };
+      for (const evidence of outcome.evidence) {
+        findings.push(toFinding(rule, evaluator, locate(evidence.path, evidence.line, readable), evidence.detail, outcome.remediation));
+      }
+      return { ...withEvaluator, outcome: "violations" };
+    }
+    case "unable_to_evaluate":
+      return { ...withEvaluator, outcome: "unable_to_evaluate", reason: outcome.reason };
+    case "compliant":
+    case "not_applicable":
+      if (unreadable.length > 0) return { ...withEvaluator, outcome: "unable_to_evaluate", reason: "unreadable_files" };
+      return outcome.outcome === "compliant"
+        ? { ...withEvaluator, outcome: "compliant" }
+        : { ...withEvaluator, outcome: "skipped", reason: outcome.reason };
+  }
+}
+
+/** Keeps exact coordinates only when they point at an added line of an evaluated file. */
+function locate(path: string | undefined, line: number | undefined, files: readonly ChangedFile[]): FindingLocation {
+  const file = path === undefined ? undefined : files.find((candidate) => candidate.path === path);
+  if (!file) return { kind: "change_set" };
+  const added = line !== undefined && file.hunks.some((hunk) => hunk.lines.some((item) => item.kind === "added" && item.newLine === line));
+  return added && line !== undefined ? { kind: "line", path: file.path, line } : { kind: "file", path: file.path };
+}
+
+function toFinding(
+  rule: KnowledgeGateRule,
+  evaluator: KnowledgeGateRuleEvaluator,
+  location: FindingLocation,
+  evidence: string,
+  remediation: string | undefined
+): KnowledgeGateFinding {
+  const where = location.kind === "line" ? `${location.path}:${location.line}` : location.kind === "file" ? location.path : "";
+  const id = createHash("sha256").update([rule.id, rule.revision, evaluator.id, where, evidence].join("\u0000")).digest("hex").slice(0, 16);
+  return {
+    id: `finding_${id}`,
+    ruleId: rule.id,
+    ruleRevision: rule.revision,
+    sourceMemoryId: rule.sourceMemoryId,
+    ruleType: rule.type,
+    level: rule.level,
+    severity: rule.level === "enforceable" && evaluator.deterministic ? "error" : "warning",
+    evaluator: evaluator.id,
+    location,
+    evidence,
+    rationale: rule.content,
+    remediation: remediation ?? defaultRemediation
+  };
+}
+
+function classifyFile(file: ChangedFile, limits: KnowledgeGateEvaluationLimits): FileCoverage {
+  if (file.binary) return "binary";
+  if (file.generated) return "generated";
+  const changed = file.hunks.flatMap((hunk) => hunk.lines).filter((line) => line.kind !== "context");
+  if (changed.length === 0) return "no_text_changes";
+  if (changed.length > limits.maxChangedLinesPerFile) return "oversized";
+  if (file.hunks.some((hunk) => hunk.lines.some((line) => line.content.length > limits.maxLineLength))) return "oversized";
+  return "text";
+}
+
+function isReadable(coverage: FileCoverage | undefined): boolean {
+  return coverage === "text" || coverage === "no_text_changes";
+}
+
+/** A modified file without text changes only changed its mode. */
+function isModeOnly(file: ChangedFile, coverage: FileCoverage | undefined): boolean {
+  return file.status === "modified" && coverage === "no_text_changes";
+}
+
+function fileCoverageEntry(file: ChangedFile, coverage: FileCoverage): KnowledgeGateFileCoverage {
+  return { path: file.path, ...(file.previousPath !== undefined ? { previousPath: file.previousPath } : {}), status: file.status, coverage };
+}
+
+function deepFreeze<T>(value: T): T {
+  if (typeof value === "object" && value !== null) {
+    for (const item of Object.values(value)) deepFreeze(item);
+    Object.freeze(value);
+  }
+  return value;
+}
+
+function compare(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
+}

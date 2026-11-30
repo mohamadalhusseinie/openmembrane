@@ -1,0 +1,19 @@
+diff --git a/docs/guide.md b/docs/guide.md
+index 1111111..2222222 100644
+--- a/docs/guide.md
++++ b/docs/guide.md
+@@ -1 +1,2 @@
+ # Guide
++Call console.log( only in scripts.
+diff --git a/src/legacy.ts b/lib/legacy.ts
+similarity index 100%
+rename from src/legacy.ts
+rename to lib/legacy.ts
+diff --git a/src/debug.ts b/src/debug.ts
+deleted file mode 100644
+index 5555555..0000000
+--- a/src/debug.ts
++++ /dev/null
+@@ -1,2 +0,0 @@
+-console.log("debug");
+-export {};
