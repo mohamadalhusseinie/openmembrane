@@ -54,7 +54,7 @@ export function createReviewServer(ctx: ReviewUiContext): Server {
 
   router.get("/api/project", async () => ({ status: 200, body: { projectId: ctx.projectId } }));
   router.get("/api/repository/bootstrap", async ({ query }) => {
-    const source = query.get("source") === "working_tree" ? "working_tree" : "snapshot";
+    const source = query.get("source") === "snapshot" ? "snapshot" : "working_tree";
     return { status: 200, body: await ctx.project.getRepositoryBootstrapStatus({ source }) };
   });
   router.get("/api/repository/bootstrap/runs", async ({ query }) => {

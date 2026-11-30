@@ -98,6 +98,8 @@ export interface RepositoryBootstrapStatus {
   snapshotCommit?: string;
   extractionDestination: string;
   canScan: boolean;
+  /** Set when no scan is possible because the project root is not in a Git repository or has no commits. */
+  prerequisite?: "git_repository" | "initial_commit";
   message: string;
   scannedFiles: number;
   skippedFiles: number;

@@ -177,8 +177,14 @@ entirely — the AI tool provides structured content directly.
 ### Repository bootstrap
 
 The daemon-owned `RepositoryBootstrapService` previews a bounded set of eligible
-files from committed `HEAD` or the current working tree through
-`RepositoryScanner`. The selected OpenMembrane project may be a repository root
+files from the current working tree (the default) or, when explicitly chosen,
+committed `HEAD` through `RepositoryScanner`. Working-tree discovery uses
+`git ls-files` for tracked files and `--others --exclude-standard` for
+untracked files, so nested `.gitignore`, `.git/info/exclude` and global
+excludes apply; deleted or unreadable files are omitted. Non-Git folders and
+repositories without commits are reported as a `prerequisite` with guidance
+and are never scanned. Evidence from modified or untracked files is marked
+`uncommitted` with a content hash and no blame or PR attribution. The selected OpenMembrane project may be a repository root
 or a nested monorepo component; Git snapshot paths are translated from the
 component-relative preview paths without expanding the selected project scope.
 Each plan binds the selected project-relative paths,

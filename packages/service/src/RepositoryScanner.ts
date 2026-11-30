@@ -48,10 +48,20 @@ export class RepositoryScanner {
     return head.exitCode === 0 && shaPattern.test(head.stdout.trim()) ? head.stdout.trim() : undefined;
   }
 
+  /** Explains why {@link snapshot} found no scannable Git repository for the project root. */
+  async prerequisite(): Promise<"git_repository" | "initial_commit"> {
+    const top = await this.run("git", ["rev-parse", "--show-toplevel"]);
+    if (top.exitCode !== 0) return "git_repository";
+    const [gitRoot, projectRoot] = await Promise.all([realpath(resolve(top.stdout.trim())), realpath(resolve(this.root))]);
+    const rootRelative = relative(gitRoot, projectRoot);
+    if (rootRelative === ".." || rootRelative.startsWith(`..${sep}`) || isAbsolute(rootRelative)) return "git_repository";
+    return "initial_commit";
+  }
+
   async previewFiles(
     snapshot: string,
     maxFileBytes = repositoryScanLimits.fileBytes,
-    source: "snapshot" | "working_tree" = "snapshot",
+    source: "snapshot" | "working_tree" = "working_tree",
   ): Promise<{ files: RepositoryPreviewFile[]; omitted: number }> {
     const top = await this.run("git", ["rev-parse", "--show-toplevel"]);
     if (top.exitCode !== 0) throw scanError();
@@ -290,5 +300,5 @@ function fileCategory(path: string): string {
 }
 
 function scanError(): OpenMembraneError {
-  return new OpenMembraneError({ code: "VALIDATION_ERROR", message: "Could not read the committed repository snapshot. Verify Git access and retry." });
+  return new OpenMembraneError({ code: "VALIDATION_ERROR", message: "Could not read the repository files through Git. Verify Git access and retry." });
 }

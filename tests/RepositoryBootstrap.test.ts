@@ -31,11 +31,11 @@ function scopedBootstrap(service: RepositoryBootstrapService): RepositoryBootstr
       if (property === "decide") {
         return async (input: Parameters<RepositoryBootstrapService["decide"]>[0], serialize?: Parameters<RepositoryBootstrapService["decide"]>[1]) => {
           if (input.decision === "decline" || input.selectedPaths) return target.decide(input, serialize);
-          const source = input.source ?? "snapshot";
-          const status = await target.status(source);
-          const plan = await target.plan({ selectedPaths: status.availableFiles.map(file => file.path), source });
+          const status = await target.status(input.source);
+          const selectedPaths = status.availableFiles.filter(file => file.tracked).map(file => file.path);
+          const plan = await target.plan({ selectedPaths, ...(input.source ? { source: input.source } : {}) });
           return target.decide({
-            ...input, source, selectedPaths: plan.files.map(file => file.path), selectionToken: plan.selectionToken,
+            ...input, selectedPaths: plan.files.map(file => file.path), selectionToken: plan.selectionToken,
           }, serialize);
         };
       }
@@ -60,8 +60,7 @@ async function fixture(backend: "json" | "sqlite" = "json") {
   await git("-c", "commit.gpgSign=false", "commit", "-m", "Introduce quantity limit");
   const sha = await git("rev-parse", "HEAD");
   await git("remote", "add", "origin", "https://github.com/example/project.git");
-  // The scan must ignore both working-tree changes and untracked files.
-  await writeFile(join(root, "rules.ts"), "export const maxOrderQuantity = 999;\n");
+  // Untracked files are listed for explicit selection but never selected by default.
   await writeFile(join(root, "untracked.ts"), "export const untrackedSecret = 123;\n");
   const service = createOpenMembraneService();
   cleanup.push(() => service.close());
@@ -122,18 +121,24 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
     expect(updatedMemory).toMatchObject({ evidenceFreshness: "missing", source: { repository: { userEditedAt: updatedMemory.updatedAt } } });
   });
 
-  it("plans and scans only the explicitly selected working-tree files", async () => {
+  it("defaults to working-tree contents and scans only the explicitly selected files", async () => {
     const { state, root, extract, run } = await fixture();
+    await writeFile(join(root, "rules.ts"), "export const maxOrderQuantity = 999;\n");
     extract.mockResolvedValue([]);
     const bootstrap = new RepositoryBootstrapService(state, config, () => ({ extract }), { run });
-    const status = await bootstrap.status("working_tree");
-    const selectedPaths = status.availableFiles.map(file => file.path).filter(path => ["rules.ts", "untracked.ts"].includes(path));
-    const plan = await bootstrap.plan({ selectedPaths, source: "working_tree" });
+    const status = await bootstrap.status();
+    expect(status.source).toBe("working_tree");
+    expect(status.availableFiles).toEqual(expect.arrayContaining([
+      expect.objectContaining({ path: "rules.ts", tracked: true, modified: true }),
+      expect.objectContaining({ path: "untracked.ts", tracked: false, modified: true }),
+    ]));
+    expect(status.availableFiles.map(file => file.path)).not.toContain(".env");
+    const selectedPaths = ["rules.ts", "untracked.ts"];
+    const plan = await bootstrap.plan({ selectedPaths });
     expect(plan.files.map(file => file.path)).toEqual(["rules.ts", "untracked.ts"]);
     expect(plan.source).toBe("working_tree");
     const result = await bootstrap.decide({
-      decision: "accept", consentToken: status.consentToken, selectionToken: plan.selectionToken,
-      selectedPaths, source: "working_tree",
+      decision: "accept", consentToken: status.consentToken, selectionToken: plan.selectionToken, selectedPaths,
     });
     expect(result).toMatchObject({ state: "completed", scannedFiles: 2, runId: expect.any(String) });
     expect(extract.mock.calls.map(([input]) => input.transcript)).toEqual(expect.arrayContaining([
@@ -146,13 +151,12 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
   it("refuses a selected working-tree file changed after scope preview", async () => {
     const { state, root, run, extract } = await fixture();
     const bootstrap = new RepositoryBootstrapService(state, config, () => ({ extract }), { run });
-    const status = await bootstrap.status("working_tree");
+    const status = await bootstrap.status();
     const selectedPaths = ["rules.ts"];
-    const plan = await bootstrap.plan({ selectedPaths, source: "working_tree" });
+    const plan = await bootstrap.plan({ selectedPaths });
     await writeFile(join(root, "rules.ts"), "export const maxOrderQuantity = 777;\n");
     await expect(bootstrap.decide({
-      decision: "accept", consentToken: status.consentToken, selectionToken: plan.selectionToken,
-      selectedPaths, source: "working_tree",
+      decision: "accept", consentToken: status.consentToken, selectionToken: plan.selectionToken, selectedPaths,
     })).rejects.toMatchObject({ code: "BOOTSTRAP_CONSENT_REQUIRED", details: { outcome: "changed_files" } });
     expect(extract).not.toHaveBeenCalled();
     expect((await bootstrap.listRuns()).runs).toEqual([]);
@@ -201,11 +205,12 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
     run.mockImplementation(async command => admitted && command.args[0] === "show"
       ? { exitCode: 128, stdout: "", stderr: "Blob unavailable" }
       : runCommand(command));
-    const status = await bootstrap.status();
+    const source = "snapshot";
+    const status = await bootstrap.status(source);
     const selectedPaths = ["rules.ts"];
-    const plan = await bootstrap.plan({ selectedPaths });
+    const plan = await bootstrap.plan({ selectedPaths, source });
     await expect(bootstrap.decide({
-      decision: "accept", consentToken: status.consentToken, selectionToken: plan.selectionToken, selectedPaths,
+      decision: "accept", consentToken: status.consentToken, selectionToken: plan.selectionToken, selectedPaths, source,
     }, async operation => {
       const result = await operation();
       admitted = true;
@@ -216,6 +221,122 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
       state: "failed", outcome: "unreadable_files", partialCoverage: true,
       coverage: { planned: 1, analysed: 0, skipped: 1, skipReasons: { unreadable: 1 } },
     });
+  });
+
+  it("applies nested ignore rules to untracked files and omits deleted tracked files from discovery", async () => {
+    const { state, root, git, run, extract } = await fixture();
+    await mkdir(join(root, "docs"));
+    await writeFile(join(root, "docs", "kept.md"), "# Kept\n");
+    await writeFile(join(root, "docs", "draft.md"), "# Draft\n");
+    await writeFile(join(root, "docs", ".gitignore"), "draft.md\n");
+    await writeFile(join(root, "removed.ts"), "export const removed = true;\n");
+    await git("add", "removed.ts");
+    await git("-c", "commit.gpgSign=false", "commit", "-m", "Add file to remove");
+    await unlink(join(root, "removed.ts"));
+    const bootstrap = new RepositoryBootstrapService(state, config, () => ({ extract }), { run });
+    const paths = (await bootstrap.status()).availableFiles.map(file => file.path);
+    expect(paths).toEqual(expect.arrayContaining(["rules.ts", "untracked.ts", "docs/kept.md"]));
+    expect(paths).not.toContain("docs/draft.md");
+    expect(paths).not.toContain("removed.ts");
+    await expect(bootstrap.plan({ selectedPaths: ["docs/draft.md"] })).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+  });
+
+  it("analyses committed content only when the snapshot source is chosen explicitly", async () => {
+    const { state, root, run, extract } = await fixture();
+    await writeFile(join(root, "rules.ts"), "export const maxOrderQuantity = 999;\n");
+    extract.mockResolvedValue([]);
+    const bootstrap = new RepositoryBootstrapService(state, config, () => ({ extract }), { run });
+    const workingStatus = await bootstrap.status();
+    const status = await bootstrap.status("snapshot");
+    expect(status.source).toBe("snapshot");
+    expect(status.consentToken).not.toBe(workingStatus.consentToken);
+    expect(status.availableFiles.map(file => file.path)).toEqual(["rules.ts"]);
+    const plan = await bootstrap.plan({ selectedPaths: ["rules.ts"], source: "snapshot" });
+    expect(plan.selectionToken).not.toBe((await bootstrap.plan({ selectedPaths: ["rules.ts"] })).selectionToken);
+    await expect(bootstrap.decide({
+      decision: "accept", consentToken: workingStatus.consentToken, selectionToken: plan.selectionToken,
+      selectedPaths: ["rules.ts"], source: "snapshot",
+    })).rejects.toMatchObject({ code: "BOOTSTRAP_CONSENT_REQUIRED" });
+    expect(await bootstrap.decide({
+      decision: "accept", consentToken: status.consentToken, selectionToken: plan.selectionToken,
+      selectedPaths: ["rules.ts"], source: "snapshot",
+    })).toMatchObject({ state: "completed", scannedFiles: 1 });
+    expect(extract).toHaveBeenCalledWith(expect.objectContaining({ transcript: "export const maxOrderQuantity = 10;\n" }));
+  });
+
+  it("marks modified and untracked working-tree evidence as uncommitted without Git attribution", async () => {
+    const { state, root, run, extract } = await fixture();
+    await writeFile(join(root, "rules.ts"), "export const maxOrderQuantity = 10;\nexport const minOrderQuantity = 1;\n");
+    extract.mockImplementation(async input => [candidate({
+      content: input.transcript!.includes("untracked") ? "Untracked value is 123." : "An order's quantity limit is 10.",
+      source: {
+        kind: "session", evidenceClassification: "observed_implementation",
+        excerpt: input.transcript!.includes("untracked") ? "export const untrackedSecret = 123;" : "export const maxOrderQuantity = 10;",
+      },
+    })]);
+    const bootstrap = new RepositoryBootstrapService(state, config, () => ({ extract }), { run });
+    const status = await bootstrap.status();
+    const selectedPaths = ["rules.ts", "untracked.ts"];
+    const plan = await bootstrap.plan({ selectedPaths });
+    expect(await bootstrap.decide({
+      decision: "accept", consentToken: status.consentToken, selectionToken: plan.selectionToken,
+      selectedPaths, lookupPullRequests: true,
+    })).toMatchObject({ state: "completed", pendingCount: 2 });
+    const evidence = (await state.pendingCandidateStore.list("project-a")).map(item => item.source.repository);
+    for (const path of selectedPaths) {
+      expect(evidence.find(item => item?.filePath === path)).toMatchObject({
+        workingTree: true, uncommitted: true, contentHash: expect.stringMatching(/^[a-f0-9]{64}$/),
+        historyStatus: "unavailable", commits: [], pullRequests: [],
+      });
+    }
+    expect(run.mock.calls.some(([command]) => command.args[0] === "blame" || command.executable === "gh")).toBe(false);
+  });
+
+  it("does not attribute assume-unchanged edits that differ from the snapshot blob", async () => {
+    const { state, root, git, run, extract } = await fixture();
+    await git("update-index", "--assume-unchanged", "rules.ts");
+    await writeFile(join(root, "rules.ts"), "export const maxOrderQuantity = 77;\n");
+    extract.mockImplementation(async () => [candidate({
+      content: "An order's quantity limit is 77.",
+      source: { kind: "session", evidenceClassification: "observed_implementation", excerpt: "export const maxOrderQuantity = 77;" },
+    })]);
+    const bootstrap = new RepositoryBootstrapService(state, config, () => ({ extract }), { run });
+    const status = await bootstrap.status();
+    expect(status.availableFiles.find(file => file.path === "rules.ts")).toMatchObject({ tracked: true, modified: false });
+    const plan = await bootstrap.plan({ selectedPaths: ["rules.ts"] });
+    await bootstrap.decide({
+      decision: "accept", consentToken: status.consentToken, selectionToken: plan.selectionToken,
+      selectedPaths: ["rules.ts"], lookupPullRequests: true,
+    });
+    const [pending] = await state.pendingCandidateStore.list("project-a");
+    expect(pending?.source.repository).toMatchObject({ uncommitted: true, historyStatus: "unavailable", commits: [], pullRequests: [] });
+    expect(run.mock.calls.some(([command]) => command.args[0] === "blame" || command.executable === "gh")).toBe(false);
+  });
+
+  it.each([
+    ["git_repository", false],
+    ["initial_commit", true],
+  ] as const)("gives %s prerequisite guidance without scanning a folder lacking a Git snapshot", async (prerequisite, initGit) => {
+    const root = await mkdtemp(join(tmpdir(), "om-bootstrap-plain-"));
+    cleanup.push(() => rm(root, { recursive: true, force: true }));
+    if (initGit) await exec("git", ["init"], { cwd: root });
+    await writeFile(join(root, "README.md"), "# Plain folder\n");
+    await writeFile(join(root, ".env"), "PASSWORD=fixture-excluded-value\n");
+    const service = createOpenMembraneService();
+    cleanup.push(() => service.close());
+    const state = await service.projectState({ projectRoot: root, projectId: "plain", storageBackend: "json" });
+    const extract = vi.fn<MemoryExtractor["extract"]>(async () => []);
+    const realRunner = new ExecFileCommandRunner();
+    const run = vi.fn((command: Command) => realRunner.run(command));
+    const bootstrap = new RepositoryBootstrapService(state, config, () => ({ extract }), { run });
+    const status = await bootstrap.status();
+    expect(status).toMatchObject({ canScan: false, prerequisite, availableFiles: [], omittedFiles: 0 });
+    expect(status.message).toMatch(prerequisite === "git_repository" ? /not inside a Git repository.*never scans every file/ : /no commits yet/);
+    await expect(bootstrap.plan({ selectedPaths: ["README.md"] })).rejects.toMatchObject({
+      code: "BOOTSTRAP_PREREQUISITE", safeMessage: status.message,
+    });
+    expect(run.mock.calls.some(([command]) => ["ls-files", "ls-tree", "show"].includes(command.args[0] ?? ""))).toBe(false);
+    expect(extract).not.toHaveBeenCalled();
   });
 
   it("cancels the provider request and discards its late result", async () => {
@@ -462,11 +583,11 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
     const result = await bootstrap.decide({ decision: "accept", consentToken: status.consentToken, lookupPullRequests: true });
     expect(result).toMatchObject({ state: "completed", pendingCount: 1, scannedFiles: 1, skippedFiles: 0 });
     expect(extract).toHaveBeenCalledWith(expect.objectContaining({ transcript: "export const maxOrderQuantity = 10;\n" }));
-    expect(await readFile(join(root, "rules.ts"), "utf8")).toContain("999");
     expect(await state.memoryStore.list("project-a")).toEqual([]);
     const pending = (await state.pendingCandidateStore.list("project-a"))[0]!;
     expect(pending.recommendedAction).toBe("ask_user");
     expect(pending.source.excerpt).toBeUndefined();
+    expect(pending.source.repository?.uncommitted).toBeUndefined();
     expect(pending.source.repository).toMatchObject({
       filePath: "rules.ts", startLine: 1, endLine: 1, snapshotCommit: sha, attribution: "line_history",
       evidenceClassification: "observed_implementation",
@@ -480,11 +601,12 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
   });
 
   it("persists a decline across service recreation and rejects stale snapshot consent", async () => {
-    const { state, bootstrap, extract, run, git } = await fixture();
+    const { root, state, bootstrap, extract, run, git } = await fixture();
     const status = await bootstrap.status();
     await bootstrap.decide({ decision: "decline" });
     const reopened = scopedBootstrap(new RepositoryBootstrapService(state, config, () => ({ extract }), { run }));
     expect((await reopened.status()).state).toBe("declined");
+    await writeFile(join(root, "rules.ts"), "export const maxOrderQuantity = 999;\n");
     await git("add", "rules.ts");
     await git("-c", "commit.gpgSign=false", "commit", "-m", "Change limit");
     await expect(reopened.decide({ decision: "retry", consentToken: status.consentToken })).rejects.toMatchObject({ code: "BOOTSTRAP_CONSENT_REQUIRED" });
@@ -519,8 +641,9 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
   });
 
   it("reports the fixed scan snapshot when HEAD changes during extraction", async () => {
-    const { state, sha, bootstrap, extract, git } = await fixture();
+    const { root, state, sha, bootstrap, extract, git } = await fixture();
     extract.mockImplementationOnce(async () => {
+      await writeFile(join(root, "rules.ts"), "export const maxOrderQuantity = 999;\n");
       await git("add", "rules.ts");
       await git("-c", "commit.gpgSign=false", "commit", "-m", "Change HEAD during extraction");
       expect(await git("rev-parse", "HEAD")).not.toBe(sha);
@@ -744,7 +867,7 @@ describe("repository bootstrap run history and outcomes", { timeout: 30_000 }, (
     expect(result).toMatchObject({ state: "completed", outcome: "findings", history: { runCount: 1, pendingBaselineCandidates: 1, activeBaselineMemories: 0 } });
     const [run] = (await bootstrap.listRuns()).runs;
     expect(run).toMatchObject({
-      runId: result.runId, state: "completed", outcome: "findings", source: "snapshot", budget: "standard",
+      runId: result.runId, state: "completed", outcome: "findings", source: "working_tree", budget: "standard",
       startedAt: expect.any(String), endedAt: expect.any(String), partialCoverage: false, retryCount: 0,
       limits: { maxFiles: repositoryScanLimits.files, maxCandidates: 400, maxDurationSeconds: 300 },
       coverage: { planned: 1, analysed: 1, skipped: 0, failed: 0 },
@@ -819,7 +942,7 @@ describe("repository bootstrap run history and outcomes", { timeout: 30_000 }, (
     const empty = await fixture();
     await empty.git("rm", "-q", "--cached", "rules.ts");
     await empty.git("-c", "commit.gpgSign=false", "commit", "-m", "Remove rules");
-    expect(await empty.bootstrap.status()).toMatchObject({ state: "consent_required", outcome: "no_eligible_files" });
+    expect(await empty.bootstrap.status("snapshot")).toMatchObject({ state: "consent_required", outcome: "no_eligible_files" });
     expect(git).toBeTruthy();
   });
 

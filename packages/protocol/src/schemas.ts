@@ -40,7 +40,7 @@ export const memorySourceSchema = z.object({
     snapshotCommit: z.string().regex(/^[a-f0-9]{40,64}$/), observedAt: z.iso.datetime(),
     contentHash: z.string().regex(/^[a-f0-9]{64}$/).optional(),
     evidenceHash: z.string().regex(/^[a-f0-9]{64}$/).optional(), workingTree: z.boolean().optional(),
-    userEditedAt: z.iso.datetime().optional(),
+    uncommitted: z.boolean().optional(), userEditedAt: z.iso.datetime().optional(),
     attribution: z.literal("line_history"), historyStatus: z.enum(["available", "shallow", "unavailable"]),
     commits: z.array(z.object({ sha: z.string().regex(/^[a-f0-9]{40,64}$/), committedAt: z.iso.datetime() })),
     pullRequestStatus: z.enum(["resolved", "not_requested", "unavailable"]),
@@ -70,6 +70,7 @@ export const repositoryBootstrapStatusSchema = z.object({
   state: z.enum(bootstrapStates), runId: text.optional(), source: z.enum(["snapshot", "working_tree"]).optional(), consentToken: z.string().regex(/^[a-f0-9]{64}$/),
   snapshotCommit: z.string().regex(/^[a-f0-9]{40,64}$/).optional(),
   extractionDestination: text, canScan: z.boolean(), message: text,
+  prerequisite: z.enum(["git_repository", "initial_commit"]).optional(),
   scannedFiles: count, skippedFiles: count, pendingCount: count, rejectedCount: count,
   availableFiles: z.array(z.object({
     path: text, size: count, contentHash: z.string().regex(/^[a-f0-9]{64}$/),

@@ -306,25 +306,38 @@ daemon. A local OpenAI-compatible model is supported; the deterministic fallback
 cannot analyze arbitrary code. An already-running daemon must be restarted to
 adopt extraction configuration changes. Scan consent is separate from configuring
 a provider: allowing it authorizes sending selected, redacted files to the
-displayed destination. Choose either committed `HEAD` content or the working
-tree; the latter can include tracked modifications and non-ignored untracked
-files. A content-bound preview shows the paths and size/token estimate before
-scanning. GitHub PR lookup is a separate, optional opt-in.
+displayed destination. Scans read the current working tree by default: eligible
+tracked files with any uncommitted edits, plus non-ignored untracked files that
+are listed but only scanned when you explicitly select them. Committed `HEAD`
+content is an explicit opt-in (`--source snapshot`). A content-bound preview
+shows the paths and size/token estimate before scanning. GitHub PR lookup is a
+separate, optional opt-in.
+
+Bootstrap requires the project folder to be inside a Git repository with at
+least one commit, because Git applies the ignore rules. For a non-Git folder or
+a repository without commits, status reports `canScan: false`, a `prerequisite`
+(`git_repository` or `initial_commit`) and guidance such as running `git init`
+and committing the files to analyse; nothing is discovered or scanned, and
+OpenMembrane never falls back to scanning every file in the folder.
 
 Run the CLI from the Git repository root or from a component subdirectory in a
 monorepo; selection and file previews stay relative to that project directory:
 
 ```sh
 openmembrane start
-openmembrane bootstrap status --source snapshot --output json
-openmembrane bootstrap plan --files README.md,src/rules.ts --source snapshot
+openmembrane bootstrap status --output json
+openmembrane bootstrap plan --files README.md,src/rules.ts
 openmembrane bootstrap accept --consent-token <token-from-status> --selection-token <token-from-plan> --files README.md,src/rules.ts
 # Optionally add --lookup-pull-requests for GitHub commit/PR metadata.
 openmembrane candidates list --output json
 ```
 
-Use `--source working_tree` on both `plan` and `accept` to include selected
-working-tree contents. The standard budget is 100 files, 64 KiB per file and
+Add `--source snapshot` to `status`, `plan` and `accept` to analyse committed
+`HEAD` instead; consent and selection tokens are bound to the chosen source.
+Evidence from modified or untracked working-tree files is marked as
+uncommitted and identified by its SHA-256 content hash; no Git blame, commit or
+PR attribution is claimed for it. Unmodified tracked files keep their Git
+history. The standard budget is 100 files, 64 KiB per file and
 1 MiB total, up to 400 candidate outputs and 5 minutes per attempt;
 `--budget expanded --confirm-expanded-budget` opts into limits of 200 files,
 128 KiB per file, 4 MiB total, 800 candidate outputs and 10 minutes per attempt.
@@ -386,7 +399,10 @@ run status with `runId` and `state`. Errors are written to stderr as
 
 Snapshot scans read a fixed `HEAD` without modifying working files, fetching
 history, or traversing submodules. Working-tree scans include only selected
-tracked or non-ignored untracked files. The standard budget examines up to 100
+tracked or non-ignored untracked files; deleted tracked files are omitted.
+Untracked files are filtered with Git's standard exclusions (`.gitignore` files
+at every directory level, `.git/info/exclude` and the configured global
+`core.excludesFile`). The standard budget examines up to 100
 eligible source, configuration, and documentation files, at most 64 KiB each
 and 1 MiB total, 400 candidate outputs and 5 minutes per attempt. Expanded
 limits require explicit confirmation and allow 200 files, 128 KiB each,
