@@ -13,6 +13,12 @@ export const ingestion: IngestionResult = {
   superseded: [{ id: "mem_old", supersededBy: "mem_1" }],
 };
 const { source: _source, ...sharedMemory } = entry();
+const repositorySource = { kind: "import" as const, tool: "repository-bootstrap", repository: {
+  runId: "run_1", evidenceClassification: "observed_implementation" as const, filePath: "src/rules.ts", startLine: 1, endLine: 2,
+  snapshotCommit: "a".repeat(40), observedAt: "2026-05-08T00:00:00.000Z", evidenceHash: "d".repeat(64),
+  userEditedAt: "2026-05-09T00:00:00.000Z", attribution: "line_history" as const, historyStatus: "available" as const,
+  commits: [], pullRequestStatus: "not_requested" as const, pullRequests: [],
+} };
 export const proposal: CollaborationProposal = {
   projectId: "project-a", memory: sharedMemory, state: "proposed", operation: "upsert", removalMemoryIds: ["mem_old"],
   review: { provider: "github", id: "123", url: "https://github.com/example/memory/pull/123", branch: "proposal", mergedAt: "2026-05-08", mergedCommit: "abc", closedAt: "2026-05-09", closedBy: "owner" },
@@ -43,9 +49,9 @@ export const protocolFixtures: { [K in EndpointName]: { request: EndpointRequest
   getRelevantContext: { request: { ...project, query: "Angular", scope: "frontend", limit: 10 }, response: { memories: [{ ...entry(), conflicts: [{ memoryId: "mem_2", kind: "alternative" }] }], pendingCandidateCount: 1 } },
   searchMemory: { request: { ...project, query: "Angular", types: ["coding_rule"], scopes: ["frontend"], tags: ["angular"], limit: 20 }, response: [entry()] },
   listMemories: { request: { ...project, query: "Angular", types: ["coding_rule"], scopes: ["frontend"], limit: 20 }, response: [entry()] },
-  getMemory: { request: { ...project, memoryId: "mem_1" }, response: entry() },
+  getMemory: { request: { ...project, memoryId: "mem_1" }, response: { ...entry({ source: repositorySource }), evidenceFreshness: "missing" } },
   getCliContext: { request: { ...project, query: "Angular", type: "coding_rule", scope: "frontend" }, response: { memories: [entry()], pendingCandidateCount: 1 } },
-  listMemoryCandidates: { request: { ...project, limit: 30 }, response: [candidate({ rejectionReason: "test", duplicateOf: "mem_old", conflictWith: ["mem_old"] })] },
+  listMemoryCandidates: { request: { ...project, limit: 30 }, response: [candidate({ rejectionReason: "test", duplicateOf: "mem_old", conflictWith: ["mem_old"] }), { ...candidate({ source: repositorySource }), evidenceFreshness: "changed" }] },
   approveMemoryCandidate: { request: { ...project, candidateId: "cand_1" }, response: { ...entry(), kind: "published", proposal } },
   rejectMemoryCandidate: { request: { ...project, candidateId: "cand_1", reason: "Obsolete" }, response: { projectId: "project-a", candidateId: "cand_1", rejected: true } },
   approveAllCandidates: { request: project, response: { projectId: "project-a", approved: [entry(), { ...entry(), kind: "retry_deferred", nextAttemptAt: "2026-05-09" }], skipped: [{ candidateId: "cand_2", reason: "Secret" }] } },

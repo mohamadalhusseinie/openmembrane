@@ -385,6 +385,15 @@ Without PR lookup, the scan is Git-local apart from the configured extractor.
 Raw source and source excerpts are not persisted. Pending proposals and local
 provenance do not sync to the GitHub Team repository.
 
+Proposals also keep a fingerprint of their redacted evidence lines. The review
+UI, CLI (`candidates list`, `candidates approve`, `memory update`,
+`memory stale`) and daemon responses show **evidence freshness** against the
+current working tree: `unchanged`, `changed`, `missing` (file deleted), or
+`unavailable` (older proposals without a fingerprint, or a file that cannot be
+read safely inside the project). Changed or missing evidence is labelled as
+unverified, including on approved memories, and proposals or memories edited
+by a user are marked as edited.
+
 ## Deployment Modes
 
 OpenMembrane ships [Local Private mode](docs/deployment-modes.md#local-private)
