@@ -183,7 +183,7 @@ export class RepositoryBootstrapService {
         const offset = excerpt ? text.indexOf(excerpt) : -1;
         if (!excerpt || excerpt.trim().length < 10 || excerpt.length > 280 || offset < 0 ||
           text.indexOf(excerpt, offset + 1) !== -1 ||
-          secretDetector.containsSecretInAnyCase(JSON.stringify([candidate.content, candidate.reason, candidate.tags, excerpt]))) {
+          [candidate.content, candidate.reason, ...candidate.tags, excerpt].some(value => secretDetector.containsSecretInAnyCase(value))) {
           record.rejectedCount++;
           await serialize(() => this.diagnostic("warning", "REPOSITORY_EVIDENCE_REJECTED", "An extracted proposal was discarded because its evidence was missing, ambiguous, or unsafe."));
           continue;

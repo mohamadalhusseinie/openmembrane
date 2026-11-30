@@ -247,6 +247,7 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
         candidate({ content: "An invented fact cannot be supported.", source: { kind: "session", excerpt: "invented source evidence" } }),
       ];
     });
+
     const bootstrap = new RepositoryBootstrapService(state, config, () => ({ extract }), { run });
     const result = await bootstrap.decide({ decision: "accept", consentToken: (await bootstrap.status()).consentToken });
     expect(result).toMatchObject({ state: "completed", pendingCount: 1, rejectedCount: 2 });
@@ -254,6 +255,23 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
     expect(pending[0]?.source.repository?.startLine).toBe(4);
     expect(JSON.stringify(pending)).not.toContain("sk-proj-");
     expect(run.mock.calls.some(([command]) => command.executable === "gh")).toBe(false);
+  });
+
+  it.each(["reason", "tags"] as const)("rejects quoted credentials in provider %s before serialization obscures detection", async field => {
+    const { state, bootstrap, extract } = await fixture();
+    const secret = 'password = "fixture-only-password"';
+    extract.mockResolvedValueOnce([candidate({
+      content: "An order's quantity limit is 10.",
+      source: { kind: "session", excerpt: "export const maxOrderQuantity = 10;" },
+      ...(field === "reason" ? { reason: secret } : { tags: [secret] }),
+    })]);
+    expect(await bootstrap.decide({ decision: "accept", consentToken: (await bootstrap.status()).consentToken }))
+      .toMatchObject({ state: "completed", pendingCount: 0, rejectedCount: 1 });
+    expect(await state.pendingCandidateStore.list("project-a")).toEqual([]);
+    expect(await state.memoryStore.list("project-a")).toEqual([]);
+    expect(JSON.stringify([
+      await state.auditLogStore.list("project-a"), await state.diagnosticsLogStore.list("project-a"),
+    ])).not.toContain("fixture-only-password");
   });
 
   it("reports extraction failure and retries without reprocessing completed files", async () => {

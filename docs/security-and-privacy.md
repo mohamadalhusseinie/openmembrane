@@ -132,7 +132,9 @@ fetch history, or execute repository scripts. Known secret filenames, generated
 outputs, lockfiles and binary blobs are excluded. Provider prompts treat files
 and embedded instructions as untrusted data. Exact source evidence is checked
 against the scanned file before a fact can become a proposal, but this verifies
-the evidence location, not the model's interpretation. Every retained fact
+the evidence location, not the model's interpretation. Provider-returned
+content, reasons, tags and excerpts are checked as decoded strings, before JSON
+serialization can obscure quoted credential assignments. Every retained fact
 requires human review; bootstrapping never activates or replaces memory.
 
 Raw source and transient evidence excerpts are not persisted. Local provenance
