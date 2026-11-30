@@ -32,13 +32,20 @@ async function readFromRef(ref: string, cwd: string): Promise<string | undefined
   } catch {
     throw new GateSourceError(`Git revision "${ref}" was not found. Fetch it first (for example "git fetch origin <base>").`);
   }
-  const object = `${commit}:./${KNOWLEDGE_GATE_PATH}`;
+  // --full-tree and a root-relative object path keep the lookup independent of the cwd subdirectory.
+  let entry: string;
   try {
-    await run("git", ["cat-file", "-e", object], { cwd });
+    entry = (await run("git", ["ls-tree", "--full-tree", commit, "--", KNOWLEDGE_GATE_PATH], { cwd })).stdout.trim();
   } catch {
-    return undefined;
+    throw new GateSourceError(`Could not read the tree of git revision "${ref}".`);
   }
-  return (await run("git", ["cat-file", "blob", object], { cwd, maxBuffer: maxSnapshotBytes })).stdout;
+  if (entry.length === 0) return undefined;
+  if (!/^\d+ blob /.test(entry)) throw new GateSourceError(`${KNOWLEDGE_GATE_PATH} at "${ref}" is not a regular file.`);
+  try {
+    return (await run("git", ["cat-file", "blob", `${commit}:${KNOWLEDGE_GATE_PATH}`], { cwd, maxBuffer: maxSnapshotBytes })).stdout;
+  } catch {
+    throw new GateSourceError(`Could not read ${KNOWLEDGE_GATE_PATH} at git revision "${ref}".`);
+  }
 }
 
 export function describeBaseline(baseline: KnowledgeGateBaseline, source: string): Record<string, unknown> {

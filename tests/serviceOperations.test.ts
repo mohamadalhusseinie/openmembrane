@@ -1509,4 +1509,18 @@ describe("knowledge gate snapshot operations", () => {
     });
     expect(await readFile(gatePath, "utf8")).toBe("{\"schemaVersion\":99,\"rules\":[]}\n");
   });
+
+  it("serializes concurrent mutations so no approved rule is lost", async () => {
+    const { context, handlers, projectRoot } = await createHandlers();
+    const ids = ["mem_a", "mem_b", "mem_c", "mem_d"];
+    for (const [index, id] of ids.entries()) {
+      await context.memoryStore.save(entry({ id, content: `Gate rule number ${index} must hold.` }));
+    }
+    const results = await Promise.all(ids.map((memoryId) => handlers.approveKnowledgeGateRule({ memoryId })));
+    expect(results.every((result) => result.written)).toBe(true);
+    const saved = JSON.parse(await readFile(join(projectRoot, "openmembrane", "knowledge-gate.json"), "utf8")) as {
+      rules: { sourceMemoryId: string }[];
+    };
+    expect(saved.rules.map((rule) => rule.sourceMemoryId).sort()).toEqual(ids);
+  });
 });

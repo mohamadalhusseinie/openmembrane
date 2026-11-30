@@ -49,6 +49,17 @@ describe("gate validate", () => {
     expect(await runGateValidate({ command: "gate-validate", output: "json" }, root)).toBe(GATE_EXIT_CODES.invalid);
   });
 
+  it("resolves the pinned snapshot from the repository root when run in a subdirectory", async () => {
+    const root = await repository();
+    await mkdir(join(root, "nested", "dir"), { recursive: true });
+    silence();
+
+    const nested = join(root, "nested", "dir");
+    expect(JSON.parse((await readGateSnapshot({ ref: "base" }, nested)) ?? "null")).toEqual(JSON.parse(await readFile(fixture, "utf8")));
+    expect(await runGateValidate({ command: "gate-validate", ref: "base", output: "json" }, nested)).toBe(GATE_EXIT_CODES.loaded);
+    expect(await readGateSnapshot({ ref: "no-gate" }, nested)).toBeUndefined();
+  });
+
   it("reports an absent snapshot and an unknown revision distinctly", async () => {
     const root = await repository();
     silence();

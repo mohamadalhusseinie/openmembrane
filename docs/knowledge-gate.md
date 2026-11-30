@@ -17,8 +17,13 @@ the PR knowledge gate epic and is not implemented yet.
   endpoints) write it. `remember`, candidate approval, ingestion, GitHub Team
   sync, and `openmembrane export` never create or modify it.
 - Every write is local: the daemon writes the file in the project directory
-  and does not commit, push, or contact any provider. Commit the change
-  yourself so it is reviewed like any other change.
+  and never commits or pushes it. Commit the change yourself so it is
+  reviewed like any other change. In Local Private mode no provider is
+  contacted. In [GitHub Team mode](deployment-modes.md#github-team),
+  `gate approve` first refreshes shared memory from the team repository (the
+  same pre-read refresh as retrieval) so it approves the current memory; it
+  never writes the snapshot to that repository. `revoke`, `supersede`, and
+  `gate validate` never contact a provider.
 - A gate must load the snapshot from the pull request's **base revision**, not
   from the pull request head, so a change cannot approve the rules that judge
   it. Snapshot edits take effect only after they merge into the base branch.
@@ -119,9 +124,15 @@ openmembrane gate validate                                    # working tree fil
 openmembrane gate validate --file path/to/knowledge-gate.json
 ```
 
-`--ref` reads `openmembrane/knowledge-gate.json` from that commit with
-`git cat-file`, ignoring working-tree and pull-request-head edits. In CI, pass
-the pull request base SHA and make sure that commit is fetched.
+`--ref` reads `openmembrane/knowledge-gate.json` from that commit's tree,
+resolved from the repository root whatever the current subdirectory, and
+ignores working-tree and pull-request-head edits. In CI, pass the pull request
+base SHA and make sure that commit is fetched.
+
+This release provides the base-revision loader only. No OpenMembrane CI
+workflow or GitHub check calls it yet: pull-request evaluation and the
+opt-in GitHub Actions integration are later stories of the PR knowledge gate
+epic. Until then, a repository can run the command above in its own workflow.
 
 | Exit code | Status | Meaning |
 | --- | --- | --- |

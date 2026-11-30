@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
   approveKnowledgeGateRule, formatKnowledgeGateIssues, KNOWLEDGE_GATE_PATH, OpenMembraneError, parseKnowledgeGateSnapshot,
@@ -77,11 +77,32 @@ async function applyMutation(
   mutate: (snapshot: KnowledgeGateSnapshot | undefined) => KnowledgeGateMutation,
 ): Promise<KnowledgeGateUpdateResult> {
   const path = join(context.projectRoot, KNOWLEDGE_GATE_PATH);
-  const mutation = mutate(await readSnapshot(path));
-  const content = serializeKnowledgeGateSnapshot(mutation.snapshot);
-  const written = preview !== true && mutation.change !== "unchanged";
-  if (written) await writeAtomically(path, content);
-  return { path: KNOWLEDGE_GATE_PATH, change: mutation.change, written, rule: mutation.rule, content };
+  return withSnapshotLock(await realpath(context.projectRoot), async () => {
+    const mutation = mutate(await readSnapshot(path));
+    const content = serializeKnowledgeGateSnapshot(mutation.snapshot);
+    const written = preview !== true && mutation.change !== "unchanged";
+    if (written) await writeAtomically(path, content);
+    return { path: KNOWLEDGE_GATE_PATH, change: mutation.change, written, rule: mutation.rule, content };
+  });
+}
+
+// Keyed by project root rather than storage directory: projects sharing a root share one snapshot file.
+const snapshotQueues = new Map<string, Promise<void>>();
+
+async function withSnapshotLock<T>(root: string, operation: () => Promise<T>): Promise<T> {
+  const key = process.platform === "win32" ? root.toLowerCase() : root;
+  const previous = snapshotQueues.get(key) ?? Promise.resolve();
+  let release: () => void = () => undefined;
+  const completion = new Promise<void>((resolve) => { release = resolve; });
+  const tail = previous.then(() => completion);
+  snapshotQueues.set(key, tail);
+  await previous;
+  try {
+    return await operation();
+  } finally {
+    release();
+    if (snapshotQueues.get(key) === tail) snapshotQueues.delete(key);
+  }
 }
 
 async function readSnapshot(path: string): Promise<KnowledgeGateSnapshot | undefined> {
