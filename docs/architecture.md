@@ -262,7 +262,10 @@ if history still shows it as running. Runs without a terminal record become
 `interrupted` and require explicit retry, never an automatic rescan.
 Successful initial scans are not repeated; declined consent leaves
 session capture unchanged. Limits, setup and attribution caveats are documented
-in [Existing project bootstrap](../README.md#existing-project-bootstrap).
+in [Existing project bootstrap](../README.md#existing-project-bootstrap); the
+end-to-end user workflow is in [Onboarding an Existing Project](repository-bootstrap.md).
+In GitHub Team mode, `sharedMemory` drops the `source` provenance before
+publication, so bootstrap evidence and run state remain in the local store.
 
 ## Memory Candidate Schema
 

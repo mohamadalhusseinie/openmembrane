@@ -293,6 +293,11 @@ usage instructions and stored memories.
 
 ## Existing project bootstrap
 
+For a step-by-step walkthrough of the full onboarding workflow, including
+GitHub Team boundaries and Review UI accessibility, see
+[Onboarding an Existing Project](docs/repository-bootstrap.md). This section is
+the reference for setup, flags, outcomes and exit codes.
+
 OpenMembrane can propose knowledge from an existing project's committed code
 and documentation, including implemented business constraints, architecture,
 and explicit conventions. The first MCP rules/context retrieval includes a
@@ -579,6 +584,7 @@ npm run build
 
 - [Setup guides](docs/setup/) — per-tool installation for OpenCode, Claude Code, Codex, VS Code/Copilot and Cursor
 - [Daemon Protocol](docs/daemon-protocol.md) — transport, authentication and lifecycle
+- [Onboarding an Existing Project](docs/repository-bootstrap.md) — complete repository bootstrap workflow, limits and Team boundaries
 - [Architecture](docs/architecture.md) — pipeline design, type schemas, MCP tool surface, package dependencies
 - [Security and Privacy](docs/security-and-privacy.md) — secret handling, data storage rules, LLM usage policy
 - [Product Vision](docs/product-vision.md) — product thesis, UX workflow, memory quality criteria

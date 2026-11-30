@@ -1,5 +1,5 @@
 import type { OpenMembraneClient } from "@openmembrane/client";
-import { approveAllRequestSchema, rejectAllRequestSchema, updateMemoryCandidateRequestSchema } from "@openmembrane/protocol";
+import { approveAllRequestSchema, rejectAllRequestSchema, updateMemoryCandidateInputSchema } from "@openmembrane/protocol";
 import type { RouteContext, RouteResponse } from "../router";
 import { projectFields, bodyObject } from "./validation";
 
@@ -7,15 +7,14 @@ export function createCandidateRoutes(client: Pick<OpenMembraneClient, "listMemo
   function rejectionInput(ctx: RouteContext) {
     return rejectAllRequestSchema.omit(projectFields).parse(bodyObject(ctx.body));
   }
-  const updateCandidateRequestSchema = updateMemoryCandidateRequestSchema;
   return {
     async listCandidates(ctx: RouteContext): Promise<RouteResponse> {
       const runId = ctx.query.get("runId");
       return { status: 200, body: await client.listMemoryCandidates({ limit: null, ...(runId === null ? {} : { runId }) }) };
     },
     async updateCandidate(ctx: RouteContext): Promise<RouteResponse> {
-      const input = updateCandidateRequestSchema.omit({ ...projectFields, candidateId: true }).parse(bodyObject(ctx.body));
-      const candidate = await client.updateMemoryCandidate({ ...input, candidateId: ctx.params.id! });
+      const input = updateMemoryCandidateInputSchema.parse({ ...bodyObject(ctx.body), candidateId: ctx.params.id! });
+      const candidate = await client.updateMemoryCandidate(input);
       return { status: 200, body: candidate };
     },
     async approveCandidate(ctx: RouteContext): Promise<RouteResponse> {

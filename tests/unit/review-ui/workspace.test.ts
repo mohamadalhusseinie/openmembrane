@@ -42,10 +42,94 @@ async function setupWorkspace(captureEvents = false) {
   await runInContext("loadMemories()", context);
   const api = vi.fn<(path: string, options?: unknown) => Promise<unknown>>(async () => []);
   context.apiRequest = api;
+  const realShowToast = context.showToast as (message: string, type: string) => void;
   context.showToast = vi.fn();
   context.window = window;
-  return { context, element, api, queueButtons, nav, listeners };
+  return { context, element, api, queueButtons, nav, listeners, realShowToast, html };
 }
+
+describe("review workspace bootstrap accessibility", () => {
+  const runningStatus = {
+    state: "running", runId: "run-1", canScan: false, plannedFileCount: 2, processedFileCount: 1,
+    extractionDestination: "http://localhost:11434/v1", message: "Scanning.",
+  };
+  const completedStatus = {
+    ...runningStatus, state: "completed", outcome: "completed", pendingCount: 3, scannedFiles: 2, skippedFiles: 0,
+    rejectedCount: 0, message: "Scan complete.",
+  };
+
+  function serve(api: ReturnType<typeof vi.fn>, status: () => unknown, runs: unknown[] = []): void {
+    api.mockImplementation(async (path: string) => path.startsWith("/api/repository/bootstrap/runs") ? { runs } : status());
+  }
+
+  it("labels the section by its heading and announces state transitions through a single status region", async () => {
+    const { context, api, element, html } = await setupWorkspace();
+    expect(html).toContain('<section class="bootstrap-section" aria-labelledby="bootstrap-title">');
+    expect(html).toMatch(/<div id="repository-bootstrap">/);
+    expect(html).toMatch(/id="repository-bootstrap-status" class="sr-only" role="status"/);
+    let status: unknown = runningStatus;
+    serve(api, () => status);
+    await runInContext("loadRepositoryBootstrap()", context);
+    expect(element("repository-bootstrap-status").textContent).toBe("");
+    expect(element("repository-bootstrap").innerHTML).not.toContain('role="status"');
+    await runInContext("loadRepositoryBootstrap()", context);
+    expect(element("repository-bootstrap-status").textContent).toBe("");
+    status = completedStatus;
+    await runInContext("loadRepositoryBootstrap()", context);
+    expect(element("repository-bootstrap-status").textContent).toBe("Repository scan finished. 3 proposals queued for review.");
+  });
+
+  it("restores keyboard focus to the same control after a poll re-render and falls back to the heading", async () => {
+    const { context, api, element } = await setupWorkspace();
+    serve(api, () => runningStatus);
+    const target = element("repository-bootstrap") as ReturnType<typeof element> & { contains?: () => boolean };
+    target.contains = () => true;
+    const cancel = Object.assign(element("bootstrap-cancel"), { id: "bootstrap-cancel", dataset: {} });
+    context.document.activeElement = cancel;
+    await runInContext("loadRepositoryBootstrap()", context);
+    expect(element("repository-bootstrap").innerHTML).toContain('id="bootstrap-cancel"');
+    expect(cancel.focus).toHaveBeenCalledTimes(1);
+    cancel.disabled = true;
+    await runInContext("loadRepositoryBootstrap()", context);
+    expect(element("bootstrap-title").focus).toHaveBeenCalledTimes(1);
+  });
+
+  it("groups file choices in a fieldset, keeps the PR lookup choice and separates history entries readably", async () => {
+    const { context, api, element } = await setupWorkspace();
+    const file = { path: "rules.ts", size: 20, contentHash: "a".repeat(64), tracked: true, modified: false, category: "source" };
+    serve(api, () => ({
+      state: "consent_required", canScan: true, consentToken: "a".repeat(64), availableFiles: [file],
+      extractionDestination: "Local model", message: "Repository scan",
+      history: { runCount: 1, activeBaselineMemories: 0, pendingBaselineCandidates: 1 },
+    }), [{
+      runId: "run-1", state: "completed", outcome: "completed", source: "working_tree", budget: "standard",
+      startedAt: "2026-01-01T00:00:00.000Z", endedAt: "2026-01-01T00:01:00.000Z", partialCoverage: false,
+      coverage: { planned: 1, analysed: 1, skipped: 0, failed: 0, excluded: 0, reasons: {} },
+      candidates: { extracted: 1, pending: 1, rejected: 0, conflicts: 0, duplicates: 0, filtered: 0, reasons: {} },
+    }]);
+    (element("bootstrap-pr-lookup") as ReturnType<typeof element> & { checked?: boolean }).checked = true;
+    await runInContext("loadRepositoryBootstrap()", context);
+    const html = element("repository-bootstrap").innerHTML;
+    expect(html).toContain('<fieldset class="bootstrap-files"><legend>Repository files to scan</legend>');
+    expect(html).toMatch(/<input id="bootstrap-pr-lookup" type="checkbox" checked>/);
+    expect(html).toContain("</strong> &mdash; ");
+    expect(html).not.toContain("</strong> ? ");
+  });
+
+  it("routes error toasts to an alert region and other notices to a polite status region", async () => {
+    const { context, element, realShowToast, html } = await setupWorkspace();
+    expect(html).toContain('<div id="toast-alerts" class="toast-stack" role="alert"></div>');
+    expect(html).toContain('<div id="toast-messages" class="toast-stack" role="status" aria-live="polite"></div>');
+    context.document.createElement = () => ({ appendChild: vi.fn(), remove: vi.fn() });
+    context.setTimeout = vi.fn();
+    const alerts = Object.assign(element("toast-alerts"), { appendChild: vi.fn() });
+    const messages = Object.assign(element("toast-messages"), { appendChild: vi.fn() });
+    realShowToast("Could not save", "error");
+    realShowToast("Saved", "success");
+    expect(alerts.appendChild).toHaveBeenCalledTimes(1);
+    expect(messages.appendChild).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe("review workspace", () => {
   it("refreshes the visible overview queue after a bootstrap completes", async () => {

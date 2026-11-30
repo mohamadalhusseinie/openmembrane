@@ -262,6 +262,7 @@ existing response shapes:
 | `PATCH /api/memories/:id` | Update content, type, scope, tags |
 | `POST /api/memories/:id/supersede` | Supersede with optional reason/replacement ID |
 | `GET /api/candidates` | Complete pending list |
+| `PATCH /api/candidates/:id` | Edit a pending proposal: `runId` and `expectedUpdatedAt` plus at least one of `content`, `type`, `scope`, `reason`, `tags`; project fields are bound by the server |
 | `POST /api/candidates/:id/approve` / `reject` | Individual review |
 | `POST /api/candidates/approve-all` / `reject-all` | Bulk review; approval includes skipped IDs/reasons and per-memory publication outcomes |
 | `GET /api/audit` | Newest-appended audit entries, optional `limit` |
