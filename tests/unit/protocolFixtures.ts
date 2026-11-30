@@ -39,6 +39,17 @@ export const protocolFixtures: { [K in EndpointName]: { request: EndpointRequest
     request: { ...project, runId: "run_1" },
     response: { state: "cancelled", runId: "run_1", consentToken: "a".repeat(64), extractionDestination: "http://localhost:11434/v1", canScan: true, message: "Scan cancelled", scannedFiles: 0, skippedFiles: 0, pendingCount: 0, rejectedCount: 0, availableFiles: [], omittedFiles: 0 },
   },
+  listRepositoryBootstrapRuns: {
+    request: { ...project, limit: 5 },
+    response: { runs: [{
+      runId: "run_1", state: "completed", outcome: "partial", startedAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:01:00.000Z", endedAt: "2026-01-01T00:01:00.000Z",
+      source: "snapshot", snapshotCommit: "b".repeat(40), selectionFingerprint: "c".repeat(64), budget: "standard",
+      limits: { maxFiles: 50, maxFileBytes: 65536, maxTotalBytes: 524288, maxCandidates: 50, maxDurationSeconds: 300 },
+      coverage: { planned: 3, analysed: 2, skipped: 1, failed: 0, excluded: 4, skipReasons: { unreadable: 1 }, excludedReasons: { not_selected: 4 } },
+      candidates: { extracted: 2, pending: 1, conflicts: 0, duplicates: 1, filtered: 0 },
+      partialCoverage: true, retryCount: 0,
+    }] },
+  },
   decideRepositoryBootstrap: {
     request: { ...project, decision: "decline" },
     response: { state: "declined", consentToken: "a".repeat(64), extractionDestination: "http://localhost:11434/v1", canScan: true, message: "Scan declined", scannedFiles: 0, skippedFiles: 0, pendingCount: 0, rejectedCount: 0, availableFiles: [], omittedFiles: 0 },

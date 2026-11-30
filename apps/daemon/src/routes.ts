@@ -20,13 +20,17 @@ const handlers: Handlers = {
       input.source === undefined ? {} : { source: input.source },
     );
     return input.extractionEnabled === false
-      ? { ...status, canScan: false, message: "Repository extraction is disabled by this caller's configuration." } : status;
+      ? { ...status, canScan: false, message: "Repository extraction is disabled by this caller's configuration.", outcome: status.outcome ?? "missing_provider" } : status;
   },
   planRepositoryBootstrap: (project, input) => project.planRepositoryBootstrap({
     selectedPaths: input.selectedPaths,
     ...(input.budget === undefined ? {} : { budget: input.budget }),
     ...(input.confirmExpandedBudget === undefined ? {} : { confirmExpandedBudget: input.confirmExpandedBudget }),
     ...(input.source === undefined ? {} : { source: input.source }),
+  }),
+  listRepositoryBootstrapRuns: (project, input) => project.listRepositoryBootstrapRuns({
+    ...(input.limit === undefined ? {} : { limit: input.limit }),
+    ...(input.runId === undefined ? {} : { runId: input.runId }),
   }),
   cancelRepositoryBootstrap: (project, input, _logger, serialize) => project.cancelRepositoryBootstrap(input.runId, serialize),
   updateMemoryCandidate: (project, input) => project.updateMemoryCandidate(input),

@@ -5,6 +5,7 @@ export const endpoints = {
   getRepositoryBootstrapStatus: { method: "GET", path: "/v1/repository/bootstrap", projectScoped: true, request: s.repositoryBootstrapStatusRequestSchema, response: s.repositoryBootstrapStatusSchema },
   planRepositoryBootstrap: { method: "POST", path: "/v1/repository/bootstrap/plan", projectScoped: true, request: s.repositoryBootstrapPlanRequestSchema, response: s.repositoryBootstrapPlanSchema },
   cancelRepositoryBootstrap: { method: "POST", path: "/v1/repository/bootstrap/cancel", projectScoped: true, request: s.repositoryBootstrapCancelRequestSchema, response: s.repositoryBootstrapStatusSchema },
+  listRepositoryBootstrapRuns: { method: "GET", path: "/v1/repository/bootstrap/runs", projectScoped: true, request: s.repositoryBootstrapRunsRequestSchema, response: s.repositoryBootstrapRunsResponseSchema },
   decideRepositoryBootstrap: { method: "POST", path: "/v1/repository/bootstrap", projectScoped: true, request: s.repositoryBootstrapRequestSchema, response: s.repositoryBootstrapStatusSchema },
   remember: { method: "POST", path: "/v1/remember", projectScoped: true, request: s.rememberRequestSchema, response: s.ingestionResponseSchema },
   ingest: { method: "POST", path: "/v1/ingest", projectScoped: true, request: s.ingestRequestSchema, response: s.ingestionResponseSchema },

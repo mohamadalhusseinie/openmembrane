@@ -43,6 +43,7 @@ export type ManagementOperation = "listMemoryCandidates" | "approveMemoryCandida
   | "reviewStaleMemories" | "exportStaticMemoryFiles" | "getDiagnostics" | "listAuditLog"
   | "configureGitHubTeamMode" | "getCollaborationStatus"
   | "getRepositoryBootstrapStatus" | "planRepositoryBootstrap" | "cancelRepositoryBootstrap" | "decideRepositoryBootstrap"
+  | "listRepositoryBootstrapRuns"
   | "updateMemoryCandidate";
 
 export interface ManagementCommand {
@@ -214,6 +215,7 @@ function parseManagement(args: readonly string[]): ParseResult {
     "team status": { name: "getCollaborationStatus" },
     "bootstrap status": { name: "getRepositoryBootstrapStatus", flags: ["source"] },
     "bootstrap plan": { name: "planRepositoryBootstrap", flags: ["files", "budget", "source", "confirm-expanded-budget"] },
+    "bootstrap runs": { name: "listRepositoryBootstrapRuns", flags: ["limit", "run-id"] },
     "bootstrap cancel": { name: "cancelRepositoryBootstrap", flags: ["run-id"] },
     "bootstrap accept": { name: "decideRepositoryBootstrap", flags: ["consent-token", "selection-token", "files", "budget", "source", "confirm-expanded-budget", "lookup-pull-requests"] },
     "bootstrap decline": { name: "decideRepositoryBootstrap" },
@@ -305,12 +307,13 @@ Commands:
   diagnostics               List local diagnostic events
   audit                     List recent audit events
   team configure | status   Configure or inspect GitHub Team mode
-  bootstrap status | plan | accept | decline | retry | cancel
+  bootstrap status | plan | accept | decline | retry | cancel | runs
                             Inspect, plan selected files and consent to a repository scan
                             plan requires --files (comma-separated project-relative paths)
                             --source working_tree|snapshot reads current files (default) or HEAD
                             accept/retry require tokens from status and plan
                             cancel requires --run-id from status
+                            runs lists bounded run history (--limit 1-50, --run-id)
                             --lookup-pull-requests opts in to GitHub metadata queries
 
 Ingest options:

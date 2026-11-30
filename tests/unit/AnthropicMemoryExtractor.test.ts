@@ -321,7 +321,7 @@ describe("AnthropicMemoryExtractor", () => {
       expect.objectContaining({
         chunks: 1,
         candidatesExtracted: 0,
-        errors: [{ chunk: 0, message: "Connection timeout" }],
+        errors: [{ chunk: 0, message: "Connection timeout", kind: "provider_error" }],
       }),
     );
   });

@@ -83,6 +83,7 @@ audit before retrying a mutation.
 | `bootstrap accept` / `retry --consent-token <token> --selection-token <token> --files <paths>` | `decideRepositoryBootstrap` |
 | `bootstrap decline` | `decideRepositoryBootstrap` |
 | `bootstrap cancel --run-id <id>` | `cancelRepositoryBootstrap` |
+| `bootstrap runs [--limit <n>] [--run-id <id>]` | `listRepositoryBootstrapRuns` |
 
 `GET /v1/repository/bootstrap` accepts project routing fields and optional
 `source: working_tree|snapshot` (default `working_tree`; the plan and decision
@@ -115,6 +116,30 @@ active run by ID; late provider output is discarded. Failed or cancelled scans
 preserve partial proposals and require an explicit retry, which creates a new
 run over the confirmed scope rather than resuming execution checkpoints.
 Declining, cancellation and completion are persisted.
+Status also includes optional `outcome` and `history` (`runCount`,
+`latestRun`, `activeBaselineMemories`, `pendingBaselineCandidates`).
+`outcome` is one of `findings`, `no_findings`, `all_filtered`, `partial`,
+`missing_provider`, `unsupported_capability`, `consent_refused`,
+`no_eligible_files`, `unreadable_files`, `changed_files`,
+`invalid_provider_output`, `rate_limited`, `timeout`, `provider_error`,
+`budget_exhausted`, `cancelled` or `interrupted`; failed decision errors
+carry the same value in `details.outcome` with the `runId` when a run exists.
+A scan with no readable selected files returns a `failed` status with
+`unreadable_files`; a scan that otherwise completes with both analysed and
+unreadable files returns `completed` with `partial`. A confirmed working-tree
+content hash mismatch aborts the scan with `changed_files`.
+`GET /v1/repository/bootstrap/runs` accepts project routing fields, optional
+`limit` (1?50; defaults to all retained runs) and `runId`, and returns `{ runs }` newest first.
+Each run summary contains `runId`, `state`, optional `outcome`, `budgetLimit`,
+`endedAt` and `diagnosticId`, `startedAt`, `updatedAt`, `source`,
+`snapshotCommit`, a selection fingerprint, `budget`, `limits`,
+`coverage` (`planned`, `analysed`, `skipped`, `failed`, `excluded` and
+bounded reason counts), `candidates` (`extracted`, `pending`, `conflicts`,
+`duplicates`, `filtered`), `partialCoverage` and `retryCount`. Summaries
+never contain file paths, source, prompts or provider responses. After a daemon
+crash, a terminal current record repairs its stale history entry. An ownerless
+run still left `running` is reported as `failed` with outcome `interrupted`;
+its pending proposals are kept.
 Status includes processed/selected file counts, extracted output count, attempt
 limits, retry usage, and whether the output or time limit was reached. Standard
 and expanded scans cap provider responses at 2,048 output tokens and allow
@@ -159,9 +184,10 @@ directory no longer exists; `unavailable` means no fingerprint was recorded
 link or junction in the path, traversal, absolute, ineligible, binary,
 oversized (>1 MiB), or concurrently changing file.
 The review UI proxies status and
-decisions at `/api/repository/bootstrap` using its bound project and displays
-this evidence, its freshness and any user edit in the queue and saved-memory
-editor; changed, missing or unavailable evidence is labelled as unverified.
+decisions at `/api/repository/bootstrap`, run history at
+`/api/repository/bootstrap/runs`, using its bound project. It displays this
+evidence, its freshness and any user edit in the queue and saved-memory editor;
+changed, missing or unavailable evidence is labelled as unverified.
 Approving a repository proposal that conflicts with active memory fails with
 `REPOSITORY_CONFLICT` (HTTP 422) until the conflict is resolved. Whole-queue
 bulk approval skips those proposals and reports the reason.

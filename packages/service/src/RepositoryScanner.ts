@@ -154,9 +154,8 @@ export class RepositoryScanner {
     try {
       return await this.readContainedFile(path, root, fullPath, within, maxFileBytes, trackedHint, modifiedHint);
     } catch (error) {
-      // Deleted tracked files and removed parent directories are ineligible, not fatal.
       const code = (error as NodeJS.ErrnoException).code;
-      if (code === "ENOENT" || code === "ENOTDIR") return undefined;
+      if (code === "ENOENT" || code === "ENOTDIR" || code === "EACCES" || code === "EPERM" || code === "EIO") return undefined;
       throw error;
     }
   }
@@ -239,8 +238,7 @@ export class RepositoryScanner {
     const projectPath = relative(gitRoot, projectRoot).split(sep).filter(Boolean).join("/");
     const repositoryPath = projectPath ? `${projectPath}/${path}` : path;
     const result = await this.run("git", ["show", `${snapshot}:${repositoryPath}`]);
-    if (result.exitCode !== 0) throw scanError();
-    return result.stdout.includes("\0") ? undefined : result.stdout;
+    return result.exitCode !== 0 || result.stdout.includes("\0") ? undefined : result.stdout;
   }
 
   async history(snapshot: string, path: string, start: number, end: number): Promise<Pick<Evidence, "historyStatus" | "commits">> {

@@ -19,6 +19,7 @@ export type ProjectService = ReturnType<typeof createProjectOperations> & {
   getRepositoryBootstrapInvitation: ProjectState["repositoryBootstrap"]["invitation"];
   planRepositoryBootstrap: ProjectState["repositoryBootstrap"]["plan"];
   cancelRepositoryBootstrap: ProjectState["repositoryBootstrap"]["cancel"];
+  listRepositoryBootstrapRuns: ProjectState["repositoryBootstrap"]["listRuns"];
   decideRepositoryBootstrap: ProjectState["repositoryBootstrap"]["decide"];
   listMemories: (options?: { query?: string; types?: MemoryType[]; scopes?: MemoryScope[]; limit?: number }) => Promise<Array<MemoryEntry & { evidenceFreshness?: EvidenceFreshness }>>;
   getMemory: (id: string) => Promise<(MemoryEntry & { evidenceFreshness?: EvidenceFreshness }) | undefined>;
@@ -108,6 +109,7 @@ export class OpenMembraneService {
           getRepositoryBootstrapInvitation: () => state.repositoryBootstrap.invitation(),
           planRepositoryBootstrap: (input) => state.repositoryBootstrap.plan(input),
           cancelRepositoryBootstrap: (runId, serialize) => state.repositoryBootstrap.cancel(runId, serialize),
+          listRepositoryBootstrapRuns: (input) => state.repositoryBootstrap.listRuns(input),
           decideRepositoryBootstrap: (input, serialize) => state.repositoryBootstrap.decide(input, serialize),
           async listMemories(options = {}) {
             await state.githubTeamService.refreshBeforeRetrieval(resolved.projectId);

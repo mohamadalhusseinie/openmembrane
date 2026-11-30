@@ -245,15 +245,22 @@ consent and checkpoints; Windows path identities are case-normalized. JSON and
 SQLite databases have separate scan lifecycles, so switching backends cannot
 reuse another database's checkpoints or interrupt its scan. It persists consent,
 snapshot, selected source and paths, content hashes, budget, processed-file
-checkpoints and counts. The request awaits the bounded
+checkpoints and counts. Bounded run summaries (outcome, coverage and candidate
+counts, limits, timestamps and a selection fingerprint, but no paths, source,
+prompts or responses) are kept per project root in
+`bootstrap/runs/<scope-hash>.json` for JSON or the `bootstrap_runs` table for
+SQLite, pruned to the newest 50 runs. Provider failures are classified into
+distinct outcomes (rate limit, timeout, unsupported capability, invalid output,
+provider error) from sanitized error metadata. The request awaits the bounded
 scan, but provider calls and the scan's Git reads run outside the daemon store queue.
 Admission, candidate persistence, diagnostics and checkpoints are serialized
 with other store operations so retrieval, status and review remain available
 during extraction. Sanitized provider diagnostics are buffered and flushed
 through that queue before successful or failed extraction returns.
-A crash/interruption
-becomes a visible failed state requiring explicit retry, never an automatic
-rescan. Successful initial scans are not repeated; declined consent leaves
+After a crash, bootstrap restores the terminal outcome from the current record
+if history still shows it as running. Runs without a terminal record become
+`interrupted` and require explicit retry, never an automatic rescan.
+Successful initial scans are not repeated; declined consent leaves
 session capture unchanged. Limits, setup and attribution caveats are documented
 in [Existing project bootstrap](../README.md#existing-project-bootstrap).
 
