@@ -116,6 +116,74 @@ The secondary CLI/daemon ingestion path uses an external LLM when a provider is 
 - keep provider implementations behind `MemoryExtractor`
 - support local model extractors where possible
 
+### Consented repository extraction
+
+Repository bootstrap has separate, persisted consent; configuring an extractor
+alone never starts a source scan. The user sees the configured destination and
+previews the selected files before authorizing a bounded scan. Selected
+working-tree files are the default, so uncommitted edits can be sent;
+non-ignored untracked files are only sent when explicitly selected. Committed
+`HEAD` is an explicit alternative. Non-Git folders and repositories without
+commits are never scanned; OpenMembrane shows guidance instead of falling back
+to an unfiltered folder walk. The destination can be a local model or an explicitly
+authorized hosted endpoint. Consent covers sending the selected eligible
+code/documentation after detected-secret redaction, not a guarantee
+that secret detection recognizes every sensitive value. Do not authorize a
+destination that is not allowed to receive your project code.
+The review UI keeps the current extraction destination and snapshot visible
+when offering initial acceptance or an explicit retry after decline/failure,
+so a changed destination can be reviewed before consent is renewed.
+Bootstrap pins the extractor's base URL to the displayed, consent-bound
+OpenMembrane configuration (or its explicit provider default). SDK-only
+`OPENAI_BASE_URL` and `ANTHROPIC_BASE_URL` variables cannot silently override
+that endpoint. Configure custom endpoints through
+`OPENMEMBRANE_EXTRACTION_BASE_URL`, including for Anthropic.
+
+Persisted bootstrap run history is limited to outcomes, counts, limits,
+timestamps, the snapshot commit and a selection fingerprint. It never contains
+file paths, source, prompts or provider responses, and only the newest 50
+runs per project root and database are retained.
+
+The scanner does not follow Git symlinks/submodules, fetch history, or execute
+repository scripts. Working-tree selections are confined to the canonical
+project root, exclude ignored files, and are content-hash checked again before
+provider egress. A selection that changed after preview is rejected. Known
+secret filenames, generated outputs, lockfiles and binary blobs are excluded.
+Detected secret values are redacted, including common credentials assigned
+through quoted JSON keys.
+Provider prompts treat files
+and embedded instructions as untrusted data. Exact source evidence is checked
+against the scanned file before a fact can become a proposal, but this verifies
+the evidence location, not the model's interpretation. Provider-returned
+content, reasons, tags and excerpts are checked as decoded strings, before JSON
+serialization can obscure quoted credential assignments. Every retained fact
+requires human review; bootstrapping never activates or replaces memory.
+The model's documented-intent/observed-implementation/inference label describes
+its evidence interpretation, not verified stakeholder intent or approval.
+Conflicting repository proposals cannot be approved while the conflict remains
+active, including through the existing whole-queue bulk approval action.
+
+Repository provenance stores only a SHA-256 fingerprint of the supporting
+lines, computed after secret redaction, so neither source text nor a
+comparison oracle for detected secrets is persisted. Freshness checks for
+proposals and memories re-read only the recorded file inside the canonical
+project root; links, junctions, traversal, absolute or ineligible paths,
+binary, oversized and concurrently changing files are reported as
+`unavailable` instead of being read. Changed or missing evidence is shown as
+unverified, and user edits are marked so reviewers do not mistake edited
+wording for what the original evidence supported.
+
+Raw source and transient evidence excerpts are not persisted. Local provenance
+contains repository-relative file/line coordinates, commit hashes/times, an
+observation time and optional merged PR references, not Git author identities.
+Provider diagnostics for this path omit raw provider error text that could
+echo source. PR metadata lookup requires an additional opt-in, sends repository
+identity and commit hashes via `gh`, and uses the project's cwd with the
+daemon's existing credential-environment filtering. No raw source is sent to
+GitHub by that lookup. Shallow or unavailable attribution is visible rather
+than guessed. Pending proposals and provenance stay local; the existing GitHub
+Team accepted-memory format excludes source metadata.
+
 ## Deployment-Mode Positioning
 
 Do not claim "everything is 100% secure" or "no data is ever shared" in vague terms.

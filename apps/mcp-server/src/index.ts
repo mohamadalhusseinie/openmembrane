@@ -1,11 +1,22 @@
 import { argv } from "node:process";
 import { parseArgs, USAGE } from "./cli/parseArgs";
+import { EXIT_CODES, exitCodeForError } from "./cli/exitCodes";
+import type { ExitCode } from "./cli/exitCodes";
+
+function writeError(code: string, message: string, exitCode: ExitCode, json: boolean, diagnosticId?: string): void {
+  process.stderr.write(json
+    ? `${JSON.stringify({ error: { code, message, ...(diagnosticId ? { diagnosticId } : {}), exitCode } })}\n`
+    : `Error [${code}]: ${message}${diagnosticId ? ` (diagnostic: ${diagnosticId})` : ""}\n`);
+}
 
 const result = parseArgs(argv);
 
 if (!result.ok) {
-  process.stderr.write(`Error: ${result.error}\n\n${USAGE}`);
-  process.exitCode = 1;
+  const exitCode = result.consentRequired ? EXIT_CODES.consentRequired : EXIT_CODES.invalid;
+  if (result.output === "json") writeError(result.consentRequired ? "BOOTSTRAP_CONSENT_REQUIRED" : "VALIDATION_ERROR", result.error, exitCode, true);
+  else if (result.consentRequired) process.stderr.write(`Error: ${result.error}\n`);
+  else process.stderr.write(`Error: ${result.error}\n\n${USAGE}`);
+  process.exitCode = exitCode;
 } else {
   const cmd = result.value;
 
@@ -66,7 +77,8 @@ if (!result.ok) {
   } catch (error) {
     const { OpenMembraneClientError } = await import("@openmembrane/client");
     if (!(error instanceof OpenMembraneClientError)) throw error;
-    process.stderr.write(`Error [${error.code}]: ${error.message}${error.diagnosticId ? ` (diagnostic: ${error.diagnosticId})` : ""}\n`);
-    process.exitCode = 1;
+    const exitCode = exitCodeForError(error.code);
+    writeError(error.code, error.message, exitCode, "output" in cmd && cmd.output === "json", error.diagnosticId);
+    process.exitCode = exitCode;
   }
 }

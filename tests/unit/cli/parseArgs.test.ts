@@ -52,6 +52,33 @@ describe("ingest timeout options", () => {
 });
 
 describe("parseArgs", () => {
+  it("requires snapshot, destination, and selected-scope consent for bootstrap and makes PR lookup opt-in", () => {
+    expect(expectOk(parseArgs(argv("bootstrap", "status")))).toMatchObject({ operation: "getRepositoryBootstrapStatus" });
+    expect(expectError(parseArgs(argv("bootstrap", "accept")))).toContain("consent");
+    expect(expectOk(parseArgs(argv("bootstrap", "accept", "--consent-token", "a".repeat(64), "--selection-token", "b".repeat(64), "--files", "README.md", "--lookup-pull-requests")))).toMatchObject({
+      operation: "decideRepositoryBootstrap", input: { decision: "accept", consentToken: "a".repeat(64), selectionToken: "b".repeat(64), selectedPaths: ["README.md"], lookupPullRequests: true },
+    });
+    expect(expectOk(parseArgs(argv("bootstrap", "decline")))).toMatchObject({ input: { decision: "decline" } });
+    expect(expectOk(parseArgs(argv("bootstrap", "runs", "--limit", "5", "--run-id", "run_1")))).toMatchObject({
+      operation: "listRepositoryBootstrapRuns", input: { limit: 5, runId: "run_1" },
+    });
+    expect(expectError(parseArgs(argv("bootstrap", "runs", "--limit", "51")))).toBeTruthy();
+  });
+
+  it("flags missing bootstrap consent and unconfirmed expanded budgets as consent failures", () => {
+    const token = "a".repeat(64);
+    expect(parseArgs(argv("bootstrap", "accept", "--files", "a.ts", "--selection-token", token, "--output", "json")))
+      .toMatchObject({ ok: false, consentRequired: true, output: "json", error: expect.stringContaining("bootstrap status --output json") });
+    expect(parseArgs(argv("bootstrap", "retry", "--consent-token", token)))
+      .toMatchObject({ ok: false, consentRequired: true, error: expect.stringContaining("bootstrap plan --files") });
+    expect(parseArgs(argv("bootstrap", "plan", "--files", "a.ts", "--budget", "expanded")))
+      .toMatchObject({ ok: false, consentRequired: true, error: expect.stringContaining("--confirm-expanded-budget") });
+    expect(expectOk(parseArgs(argv("bootstrap", "plan", "--files", "a.ts", "--budget", "expanded", "--confirm-expanded-budget")))).toMatchObject({ operation: "planRepositoryBootstrap" });
+    expect(parseArgs(argv("bootstrap", "status", "--bogus"))).not.toHaveProperty("consentRequired");
+    expect(parseArgs(argv("bootstrap", "status", "--bogus", "--output", "json"))).toMatchObject({ ok: false, output: "json" });
+    expect(parseArgs(argv("bootstrap", "cancel", "--output=json"))).toMatchObject({ ok: false, output: "json" });
+  });
+
   describe("MCP and daemon lifecycle", () => {
     it("returns mcp when no args", () => {
       const cmd = expectOk(parseArgs(argv()));

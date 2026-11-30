@@ -1,15 +1,16 @@
 import { basename, resolve } from "node:path";
 import { env } from "node:process";
 import { IngestionService, RelationshipService, MemoryApprovalService, MemoryPipeline, MemoryUpdateService, MockMemoryExtractor, createExtractor, loadExtractionConfig } from "@openmembrane/core";
-import type { AuditLogStore, CollaborationStore, DiagnosticsLogStore, ExtractionDiagnostics, MemoryExtractor, MemoryStore, PendingCandidateStore } from "@openmembrane/core";
+import type { AuditLogStore, CollaborationStore, DiagnosticsLogStore, ExtractionDiagnostics, MemoryExtractor, MemoryStore, PendingCandidateStore, RepositoryBootstrapRunStore } from "@openmembrane/core";
 import { LlmMemoryExtractor } from "@openmembrane/extractor-llm";
 import { AnthropicMemoryExtractor } from "@openmembrane/extractor-anthropic";
 import { StaticMemoryExportService } from "@openmembrane/exporters";
 import { createId, nowIso } from "@openmembrane/shared";
 import { JsonCollaborationStore } from "@openmembrane/storage";
 import type { StoreSet, StorageBackend } from "@openmembrane/storage";
-import { GitHubCli, type CommandRunner } from "./collaboration/GitHubCli";
+import { GitHubCli, ExecFileCommandRunner, type CommandRunner } from "./collaboration/GitHubCli";
 import { GitHubTeamService } from "./collaboration/GitHubTeamService";
+import { RepositoryBootstrapService } from "./RepositoryBootstrapService";
 
 export interface ProjectRef {
   projectRoot: string;
@@ -22,10 +23,12 @@ export interface ProjectState {
   defaultProjectId: string;
   projectRoot: string;
   storageDir: string;
+  storageBackend: StorageBackend;
   memoryStore: MemoryStore;
   pendingCandidateStore: PendingCandidateStore;
   auditLogStore: AuditLogStore;
   diagnosticsLogStore: DiagnosticsLogStore;
+  repositoryBootstrapRunStore: RepositoryBootstrapRunStore;
   pipeline: MemoryPipeline;
   approvalService: MemoryApprovalService;
   updateService: MemoryUpdateService;
@@ -35,6 +38,7 @@ export interface ProjectState {
   relationshipService: RelationshipService;
   collaborationStore: CollaborationStore;
   githubTeamService: GitHubTeamService;
+  repositoryBootstrap: RepositoryBootstrapService;
 }
 
 export interface CreateServiceOptions {
@@ -57,7 +61,8 @@ export async function createProjectState(
   stores: StoreSet,
 ): Promise<ProjectState> {
   const { projectRoot, storageDir, projectId: defaultProjectId } = resolveProjectRef(ref);
-  const { memoryStore, pendingCandidateStore, auditLogStore, diagnosticsLogStore, relationshipStore } = stores;
+  const storageBackend: StorageBackend = ref.storageBackend ?? (env.OPENMEMBRANE_STORAGE_BACKEND === "sqlite" ? "sqlite" : "json");
+  const { memoryStore, pendingCandidateStore, auditLogStore, diagnosticsLogStore, relationshipStore, repositoryBootstrapRunStore } = stores;
 
   const onDiagnostics = (diagnostics: ExtractionDiagnostics): void => {
     const severity = diagnostics.errors.length > 0 ? "warning" as const : "info" as const;
@@ -95,8 +100,13 @@ export async function createProjectState(
     });
   }
 
-  const buildExtractor = (): MemoryExtractor => createExtractor(extractionConfig, {
-    onDiagnostics,
+  const bootstrapConfig = {
+    ...extractionConfig,
+    baseUrl: extractionConfig.baseUrl ?? (extractionConfig.provider === "anthropic"
+      ? "https://api.anthropic.com" : "https://api.openai.com/v1"),
+  };
+  const buildExtractor = (diagnostics = onDiagnostics, config = extractionConfig): MemoryExtractor => createExtractor(config, {
+    onDiagnostics: diagnostics,
     providers: {
       llm: (config, opts) => new LlmMemoryExtractor(config, opts),
       anthropic: (config, opts) => new AnthropicMemoryExtractor(config, opts),
@@ -138,14 +148,16 @@ export async function createProjectState(
     refreshInferredRelationships: (projectId) => relationshipService.syncInferred(projectId),
   });
 
-  return {
+  const state = {
     defaultProjectId,
     projectRoot,
     storageDir,
+    storageBackend,
     memoryStore,
     pendingCandidateStore,
     auditLogStore,
     diagnosticsLogStore,
+    repositoryBootstrapRunStore,
     pipeline,
     approvalService,
     updateService,
@@ -156,4 +168,8 @@ export async function createProjectState(
     collaborationStore,
     githubTeamService,
   };
+  const repositoryBootstrap = new RepositoryBootstrapService(
+    state, bootstrapConfig, (diagnostics) => buildExtractor(diagnostics, bootstrapConfig), options.githubRunner ?? new ExecFileCommandRunner(),
+  );
+  return { ...state, repositoryBootstrap };
 }

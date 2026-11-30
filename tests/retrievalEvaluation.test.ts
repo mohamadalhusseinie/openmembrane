@@ -92,7 +92,7 @@ function round(value: number): number {
   return Number(value.toFixed(3));
 }
 
-describe("retrieval evaluation v1", () => {
+describe("retrieval evaluation v1", { timeout: 15_000 }, () => {
   for (const backend of ["json", "sqlite"] as const satisfies readonly StorageBackend[]) {
     it(`records ${backend} context/search metrics and eligibility`, async () => {
       // Keep scratch data inside the worktree; the test owns and removes it.

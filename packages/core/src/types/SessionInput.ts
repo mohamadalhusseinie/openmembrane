@@ -6,6 +6,7 @@ export interface SessionInput {
   sessionId?: string;
   metadata?: Record<string, string | number | boolean>;
   createdAt?: string;
+  signal?: AbortSignal;
 }
 
 export function getSessionText(input: SessionInput): string {

@@ -30,7 +30,7 @@ const secretPatterns: Array<{ type: string; pattern: RegExp }> = [
   {
     type: "env_secret",
     pattern:
-      /\b(?:api[_-]?key|secret|token|password|passwd|pwd|client[_-]?secret|access[_-]?token)\b\s*[:=]\s*["']?[^"'\s]{8,}/gi
+      /\b(?:api[_-]?key|secret|token|password|passwd|pwd|client[_-]?secret|access[_-]?token)\b["']?\s*[:=]\s*["']?[^"'\s]{8,}/gi
   }
 ];
 

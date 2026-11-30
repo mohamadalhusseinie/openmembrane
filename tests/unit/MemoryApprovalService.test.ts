@@ -8,6 +8,16 @@ import { JsonAuditLogStore, JsonMemoryStore, JsonPendingCandidateStore } from "@
 import { candidate, entry } from "./helpers";
 
 const tempDirs: string[] = [];
+const repositorySource = {
+  kind: "import" as const,
+  tool: "repository-bootstrap",
+  repository: {
+    filePath: "src/rules.ts", startLine: 1, endLine: 1, snapshotCommit: "a".repeat(40),
+    observedAt: "2026-11-28T00:00:00.000Z", attribution: "line_history" as const,
+    historyStatus: "available" as const, commits: [],
+    pullRequestStatus: "not_requested" as const, pullRequests: [],
+  },
+};
 
 afterEach(async () => {
   vi.restoreAllMocks();
@@ -26,6 +36,42 @@ async function createService() {
 
 describe("MemoryApprovalService", () => {
   describe("approve", () => {
+    it.each([false, true])("blocks repository conflicts, including conflicts detected after extraction (recorded: %s)", async recorded => {
+      const { service, memoryStore, pendingCandidateStore } = await createService();
+      await memoryStore.save(entry({ id: "mem_old", content: "Use React for the frontend UI framework." }));
+      await pendingCandidateStore.save(candidate({
+        id: "cand_bootstrap", content: "Use Angular for the frontend UI framework.",
+        source: repositorySource, ...(recorded ? { conflictWith: ["mem_old"] } : {}),
+      }));
+
+      await expect(service.approve("project-a", "cand_bootstrap")).rejects.toMatchObject({ code: "REPOSITORY_CONFLICT" });
+      await expect(memoryStore.findById("project-a", "mem_old")).resolves.toMatchObject({ status: "active" });
+      await expect(pendingCandidateStore.findById("project-a", "cand_bootstrap")).resolves.toBeDefined();
+
+      await memoryStore.supersede("project-a", "mem_old");
+      await expect(service.approve("project-a", "cand_bootstrap")).resolves.toMatchObject({ status: "active" });
+    });
+
+    it("recomputes recorded conflicts when a repository proposal is edited", async () => {
+      const { service, memoryStore, pendingCandidateStore } = await createService();
+      await memoryStore.save(entry({ id: "mem_old", content: "Use React for the frontend UI framework." }));
+      const saved = candidate({
+        id: "cand_bootstrap", content: "Use Angular for the frontend UI framework.",
+        source: { ...repositorySource, repository: { ...repositorySource.repository, runId: "run_1" } },
+        conflictWith: ["mem_old"],
+      });
+      await pendingCandidateStore.save(saved);
+
+      const edited = await service.updateRepositoryCandidate("project-a", {
+        candidateId: "cand_bootstrap", runId: "run_1", expectedUpdatedAt: saved.updatedAt,
+        content: "Orders allow at most ten items.",
+      });
+
+      expect(edited.conflictWith).toBeUndefined();
+      await expect(service.approve("project-a", "cand_bootstrap")).resolves.toMatchObject({ content: "Orders allow at most ten items." });
+      await expect(memoryStore.findById("project-a", "mem_old")).resolves.toMatchObject({ status: "active" });
+    });
+
     it("throws CANDIDATE_NOT_FOUND when candidate does not exist", async () => {
       const { service } = await createService();
       await expect(service.approve("project-a", "cand_nonexistent")).rejects.toThrow(OpenMembraneError);
@@ -262,6 +308,22 @@ describe("MemoryApprovalService", () => {
   });
 
   describe("approveAll", () => {
+    it("skips conflicting repository proposals without superseding active memory", async () => {
+      const { service, memoryStore, pendingCandidateStore } = await createService();
+      await memoryStore.save(entry({ id: "mem_old", content: "Use React for the frontend UI framework." }));
+      await pendingCandidateStore.save(candidate({
+        id: "cand_bootstrap", content: "Use Angular for the frontend UI framework.",
+        source: repositorySource, conflictWith: ["mem_old"],
+      }));
+      await pendingCandidateStore.save(candidate({ id: "cand_other", content: "Use Vitest for integration tests.", scope: "testing" }));
+
+      const result = await service.approveAll("project-a");
+      expect(result.approved).toHaveLength(1);
+      expect(result.skipped).toEqual([{ candidateId: "cand_bootstrap", reason: expect.stringContaining("conflicts") }]);
+      await expect(memoryStore.findById("project-a", "mem_old")).resolves.toMatchObject({ status: "active" });
+      await expect(pendingCandidateStore.findById("project-a", "cand_bootstrap")).resolves.toBeDefined();
+    });
+
     it("approves multiple pending candidates", async () => {
       const { service, memoryStore, pendingCandidateStore } = await createService();
       await pendingCandidateStore.save(candidate({ id: "cand_1", content: "Rule one" }));

@@ -11,6 +11,7 @@ import { createDiagnosticsRoutes } from "./routes/diagnostics.js";
 import { createGraphRoutes } from "./routes/graph.js";
 import { createExportRoutes } from "./routes/export.js";
 import { serveStatic } from "./static.js";
+import { repositoryBootstrapCancelInputSchema, repositoryBootstrapDecisionSchema, repositoryBootstrapPlanInputSchema } from "@openmembrane/protocol";
 import type { ReviewUiContext } from "./context.js";
 
 function parseBody(req: IncomingMessage): Promise<unknown> {
@@ -52,12 +53,38 @@ export function createReviewServer(ctx: ReviewUiContext): Server {
   const exportRoutes = createExportRoutes(ctx.project);
 
   router.get("/api/project", async () => ({ status: 200, body: { projectId: ctx.projectId } }));
+  router.get("/api/repository/bootstrap", async ({ query }) => {
+    const source = query.get("source") === "snapshot" ? "snapshot" : "working_tree";
+    return { status: 200, body: await ctx.project.getRepositoryBootstrapStatus({ source }) };
+  });
+  router.get("/api/repository/bootstrap/runs", async ({ query }) => {
+    const rawLimit = query.get("limit");
+    const limit = rawLimit === null ? undefined : Number(rawLimit);
+    const runId = query.get("runId") ?? undefined;
+    return { status: 200, body: await ctx.project.listRepositoryBootstrapRuns({
+      ...(limit !== undefined && Number.isSafeInteger(limit) && limit > 0 ? { limit: Math.min(limit, 50) } : {}),
+      ...(runId ? { runId } : {}),
+    }) };
+  });
+  router.post("/api/repository/bootstrap/plan", async ({ body }) => {
+    const input = repositoryBootstrapPlanInputSchema.parse(body);
+    return { status: 200, body: await ctx.project.planRepositoryBootstrap(input) };
+  });
+  router.post("/api/repository/bootstrap/cancel", async ({ body }) => {
+    const input = repositoryBootstrapCancelInputSchema.parse(body);
+    return { status: 200, body: await ctx.project.cancelRepositoryBootstrap({ runId: input.runId }) };
+  });
+  router.post("/api/repository/bootstrap", async ({ body }) => {
+    const input = repositoryBootstrapDecisionSchema.parse(body);
+    return { status: 200, body: await ctx.project.decideRepositoryBootstrap(input) };
+  });
   router.get("/api/memories", memoryRoutes.listMemories);
   router.get("/api/memories/stale", memoryRoutes.staleMemories);
   router.get("/api/memories/:id", memoryRoutes.getMemory);
   router.register("PATCH", "/api/memories/:id", memoryRoutes.updateMemory);
   router.post("/api/memories/:id/supersede", memoryRoutes.supersedeMemory);
   router.get("/api/candidates", candidateRoutes.listCandidates);
+  router.register("PATCH", "/api/candidates/:id", candidateRoutes.updateCandidate);
   // Register literal paths before parameterized to avoid conflicts
   router.post("/api/candidates/approve-all", candidateRoutes.approveAll);
   router.post("/api/candidates/reject-all", candidateRoutes.rejectAll);

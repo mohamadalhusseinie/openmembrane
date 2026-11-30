@@ -2,6 +2,11 @@ import type { z } from "zod";
 import * as s from "./schemas";
 
 export const endpoints = {
+  getRepositoryBootstrapStatus: { method: "GET", path: "/v1/repository/bootstrap", projectScoped: true, request: s.repositoryBootstrapStatusRequestSchema, response: s.repositoryBootstrapStatusSchema },
+  planRepositoryBootstrap: { method: "POST", path: "/v1/repository/bootstrap/plan", projectScoped: true, request: s.repositoryBootstrapPlanRequestSchema, response: s.repositoryBootstrapPlanSchema },
+  cancelRepositoryBootstrap: { method: "POST", path: "/v1/repository/bootstrap/cancel", projectScoped: true, request: s.repositoryBootstrapCancelRequestSchema, response: s.repositoryBootstrapStatusSchema },
+  listRepositoryBootstrapRuns: { method: "GET", path: "/v1/repository/bootstrap/runs", projectScoped: true, request: s.repositoryBootstrapRunsRequestSchema, response: s.repositoryBootstrapRunsResponseSchema },
+  decideRepositoryBootstrap: { method: "POST", path: "/v1/repository/bootstrap", projectScoped: true, request: s.repositoryBootstrapRequestSchema, response: s.repositoryBootstrapStatusSchema },
   remember: { method: "POST", path: "/v1/remember", projectScoped: true, request: s.rememberRequestSchema, response: s.ingestionResponseSchema },
   ingest: { method: "POST", path: "/v1/ingest", projectScoped: true, request: s.ingestRequestSchema, response: s.ingestionResponseSchema },
   getProjectRules: { method: "POST", path: "/v1/context/rules", projectScoped: true, request: s.rulesRequestSchema, response: s.rulesResponseSchema },
@@ -13,6 +18,7 @@ export const endpoints = {
   approveMemoryCandidate: { method: "POST", path: "/v1/candidates/:id/approve", idField: "candidateId", projectScoped: true, request: s.approveCandidateRequestSchema, response: s.approveCandidateResponseSchema },
   rejectMemoryCandidate: { method: "POST", path: "/v1/candidates/:id/reject", idField: "candidateId", projectScoped: true, request: s.rejectCandidateRequestSchema, response: s.rejectCandidateResponseSchema },
   approveAllCandidates: { method: "POST", path: "/v1/candidates/approve-all", projectScoped: true, request: s.approveAllRequestSchema, response: s.approveAllResponseSchema },
+  updateMemoryCandidate: { method: "PATCH", path: "/v1/candidates/:id", idField: "candidateId", projectScoped: true, request: s.updateMemoryCandidateRequestSchema, response: s.memoryCandidateSchema },
   rejectAllCandidates: { method: "POST", path: "/v1/candidates/reject-all", projectScoped: true, request: s.rejectAllRequestSchema, response: s.rejectAllResponseSchema },
   updateMemory: { method: "PATCH", path: "/v1/memory/:id", idField: "memoryId", projectScoped: true, request: s.updateMemoryRequestSchema, response: s.updateMemoryResponseSchema },
   supersedeMemory: { method: "POST", path: "/v1/memory/:id/supersede", idField: "memoryId", projectScoped: true, request: s.supersedeMemoryRequestSchema, response: s.supersedeMemoryResponseSchema },

@@ -48,6 +48,118 @@ async function setupWorkspace(captureEvents = false) {
 }
 
 describe("review workspace", () => {
+  it("refreshes the visible overview queue after a bootstrap completes", async () => {
+    const { context, api, element } = await setupWorkspace();
+    const file = { path: "rules.ts", size: 20, contentHash: "a".repeat(64), tracked: true, modified: false, category: "source" };
+    context.document.querySelectorAll = (selector: string) => selector === 'input[name="bootstrap-file"]:checked'
+      ? [{ dataset: { path: "rules.ts" } }] : [];
+    api.mockImplementation(async (path, options) => {
+      if (path.startsWith("/api/repository/bootstrap?")) return {
+        state: "consent_required", canScan: true, consentToken: "a".repeat(64), availableFiles: [file],
+        extractionDestination: "Local model", message: "Repository scan",
+      };
+      if (path === "/api/repository/bootstrap/plan") return {
+        selectionToken: "b".repeat(64), files: [file], inputBytes: 20, estimatedTokens: 5, omittedFiles: 0,
+      };
+      if (path === "/api/repository/bootstrap" && options) return { state: "completed", pendingCount: 1 };
+      return path === "/api/candidates" ? [candidate()] : [];
+    });
+    await runInContext("loadRepositoryBootstrap();", context);
+    await runInContext("planRepositoryBootstrap()", context);
+    await runInContext("decideRepositoryBootstrap('accept')", context);
+    expect(element("overview-pending").innerHTML).toContain("1 proposal needs a decision");
+  });
+
+  it.each(["consent_required", "declined", "failed"])("shows the current destination, snapshot and consent controls in %s without starting a scan", async state => {
+    const { context, api, element } = await setupWorkspace();
+    const destination = state === "declined" ? "https://changed-provider.example/v1" : "http://localhost:11434/v1";
+    api.mockImplementation(async (path: string) => path.startsWith("/api/repository/bootstrap/runs") ? { runs: [] } : {
+      state, consentToken: "a".repeat(64), canScan: true, snapshotCommit: "b".repeat(40),
+      extractionDestination: destination, message: "Scan existing code?",
+    });
+    await runInContext("loadRepositoryBootstrap()", context);
+    const html = element("repository-bootstrap").innerHTML;
+    expect(html).toContain(destination);
+    expect(html).toContain("b".repeat(40));
+    expect(html).toContain(state === "consent_required" ? "Allow scan and extract proposals" : "Allow scan retry");
+    if (state === "declined") expect(html).not.toContain("Do not scan");
+    else expect(html).toContain("Do not scan");
+    expect(api.mock.calls).toEqual([["/api/repository/bootstrap?source=working_tree"], ["/api/repository/bootstrap/runs?limit=10"]]);
+    expect(html).toContain('<option value="working_tree" selected>');
+  });
+
+  it("shows the latest outcome, existing baseline knowledge and bounded scan history", async () => {
+    const { context, api, element } = await setupWorkspace();
+    api.mockImplementation(async (path: string) => path.startsWith("/api/repository/bootstrap/runs") ? { runs: [{
+      runId: "run-1", state: "failed", outcome: "rate_limited", source: "snapshot", budget: "standard",
+      startedAt: "2026-01-01T00:00:00.000Z", endedAt: "2026-01-01T00:01:00.000Z", partialCoverage: true,
+      coverage: { planned: 4, analysed: 1, skipped: 3, failed: 0, excluded: 2, reasons: {} },
+      candidates: { extracted: 2, pending: 1, rejected: 0, conflicts: 1, duplicates: 0, filtered: 0, reasons: {} },
+    }] } : {
+      state: "failed", outcome: "rate_limited", consentToken: "a".repeat(64), canScan: true, snapshotCommit: "b".repeat(40),
+      extractionDestination: "http://localhost:11434/v1", message: "Scan failed.", scannedFiles: 1, skippedFiles: 3,
+      pendingCount: 1, rejectedCount: 0, maxRetries: 2,
+      history: { runCount: 1, activeBaselineMemories: 5, pendingBaselineCandidates: 1 },
+    });
+    await runInContext("loadRepositoryBootstrap()", context);
+    const html = element("repository-bootstrap").innerHTML;
+    expect(html).toContain("Rate limited");
+    expect(html).toContain("5 approved repository memories");
+    expect(html).toContain("1 of 4 analysed");
+    expect(html).toContain("1 conflicts");
+    expect(html).toContain("partial coverage");
+  });
+
+  it("labels uncommitted working-tree evidence without claiming Git attribution", async () => {
+    const { context } = await setupWorkspace();
+    context.evidenceSource = { repository: {
+      filePath: "rules.ts", startLine: 1, endLine: 1, snapshotCommit: "a".repeat(40),
+      observedAt: "2026-11-28T00:00:00Z", contentHash: "c".repeat(64), workingTree: true, uncommitted: true,
+      historyStatus: "unavailable", commits: [], pullRequestStatus: "not_requested", pullRequests: [],
+    } };
+    const html = runInContext("repositoryEvidenceHtml({ source: evidenceSource })", context) as string;
+    expect(html).toContain("uncommitted or untracked working-tree content");
+    expect(html).toContain("c".repeat(64));
+    expect(html).toContain("No Git attribution is claimed");
+  });
+
+  it("displays evidence as line history, escapes paths, and keeps missing PRs explicit", async () => {
+    const { context } = await setupWorkspace();
+    context.evidenceSource = { repository: {
+      filePath: "<script>.ts", startLine: 2, endLine: 3, snapshotCommit: "a".repeat(40),
+      observedAt: "2026-11-28T00:00:00Z", historyStatus: "shallow",
+      commits: [{ sha: "b".repeat(40), committedAt: "2020-01-02T00:00:00Z" }],
+      pullRequestStatus: "unavailable", pullRequests: [],
+    } };
+    const html = runInContext("repositoryEvidenceHtml({ source: evidenceSource })", context) as string;
+    expect(html).toContain("&lt;script&gt;.ts:2-3");
+    expect(html).toContain("do not prove when");
+    expect(html).toContain("History is shallow");
+    expect(html).toContain("No PR was inferred");
+    expect(html).toContain('data-freshness="unavailable"');
+    expect(html).not.toContain("Edited by a user");
+  });
+
+  it.each([
+    ["unchanged", "still matches", "Observed"],
+    ["changed", "no longer matches", "Originally observed"],
+    ["missing", "no longer exists", "Originally observed"],
+    ["unavailable", "could not be checked", "Originally observed"],
+  ])("labels %s evidence freshness without presenting stale evidence as verified", async (state, wording, observed) => {
+    const { context } = await setupWorkspace();
+    context.evidenceItem = { evidenceFreshness: state, source: { repository: {
+      filePath: "rules.ts", startLine: 1, endLine: 1, snapshotCommit: "a".repeat(40),
+      observedAt: "2026-11-28T00:00:00Z", userEditedAt: "2026-11-29T00:00:00Z", historyStatus: "available",
+      commits: [], pullRequestStatus: "not_requested", pullRequests: [],
+    } } };
+    const html = runInContext("repositoryEvidenceHtml(evidenceItem)", context) as string;
+    expect(html).toContain(`data-freshness="${state}"`);
+    expect(html).toContain(wording);
+    expect(html).toContain(`${observed} `);
+    expect(html).toContain("Edited by a user");
+    if (state !== "unchanged") expect(html).toContain(state === "unavailable" ? "could not be checked" : "unverified");
+  });
+
   it.each([false, true])("refreshes visible overview after a background memory mutation (supersede: %s)", async supersede => {
     const { context, api, element } = await setupWorkspace();
     let finish!: (value: unknown) => void;

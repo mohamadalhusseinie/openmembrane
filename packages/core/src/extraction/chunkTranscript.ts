@@ -1,7 +1,12 @@
+import { OpenMembraneError } from "../errors/OpenMembraneError";
+
 const DEFAULT_MAX_CHUNK_CHARACTERS = 50_000;
 
-export function chunkTranscript(text: string, maxChunkCharacters?: number): string[] {
+export function chunkTranscript(text: string, maxChunkCharacters?: number, preserveFormatting = false): string[] {
   const maxSize = maxChunkCharacters ?? DEFAULT_MAX_CHUNK_CHARACTERS;
+  if (preserveFormatting && (!Number.isSafeInteger(maxSize) || maxSize < 1)) {
+    throw new OpenMembraneError({ code: "EXTRACTION_CONFIG_ERROR", message: "Repository chunk size must be a positive safe integer." });
+  }
 
   if (!text.trim()) {
     return [];
@@ -9,6 +14,20 @@ export function chunkTranscript(text: string, maxChunkCharacters?: number): stri
 
   if (text.length <= maxSize) {
     return [text];
+  }
+
+  if (preserveFormatting) {
+    const chunks: string[] = [];
+    for (let offset = 0; offset < text.length;) {
+      let end = Math.min(offset + maxSize, text.length);
+      if (end < text.length) {
+        const newline = text.lastIndexOf("\n", end - 1);
+        if (newline >= offset) end = newline + 1;
+      }
+      chunks.push(text.slice(offset, end));
+      offset = end;
+    }
+    return chunks;
   }
 
   // Split on paragraph boundaries (double newline)

@@ -153,6 +153,9 @@ export class MemoryUpdateService {
       scope: fields.scope ?? existing.scope,
       tags: fields.tags ?? existing.tags,
       sensitivity: newSensitivity,
+      ...(existing.source.repository
+        ? { source: { ...existing.source, repository: { ...existing.source.repository, userEditedAt: now } } }
+        : {}),
       updatedAt: now
     };
 
