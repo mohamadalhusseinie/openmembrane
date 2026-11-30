@@ -52,6 +52,26 @@ describe("MemoryApprovalService", () => {
       await expect(service.approve("project-a", "cand_bootstrap")).resolves.toMatchObject({ status: "active" });
     });
 
+    it("recomputes recorded conflicts when a repository proposal is edited", async () => {
+      const { service, memoryStore, pendingCandidateStore } = await createService();
+      await memoryStore.save(entry({ id: "mem_old", content: "Use React for the frontend UI framework." }));
+      const saved = candidate({
+        id: "cand_bootstrap", content: "Use Angular for the frontend UI framework.",
+        source: { ...repositorySource, repository: { ...repositorySource.repository, runId: "run_1" } },
+        conflictWith: ["mem_old"],
+      });
+      await pendingCandidateStore.save(saved);
+
+      const edited = await service.updateRepositoryCandidate("project-a", {
+        candidateId: "cand_bootstrap", runId: "run_1", expectedUpdatedAt: saved.updatedAt,
+        content: "Orders allow at most ten items.",
+      });
+
+      expect(edited.conflictWith).toBeUndefined();
+      await expect(service.approve("project-a", "cand_bootstrap")).resolves.toMatchObject({ content: "Orders allow at most ten items." });
+      await expect(memoryStore.findById("project-a", "mem_old")).resolves.toMatchObject({ status: "active" });
+    });
+
     it("throws CANDIDATE_NOT_FOUND when candidate does not exist", async () => {
       const { service } = await createService();
       await expect(service.approve("project-a", "cand_nonexistent")).rejects.toThrow(OpenMembraneError);

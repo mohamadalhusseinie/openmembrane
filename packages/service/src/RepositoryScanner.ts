@@ -152,17 +152,18 @@ export class RepositoryScanner {
     };
     if (!within(fullPath)) return undefined;
     try {
-      return await this.readContainedFile(root, path, fullPath, within, maxFileBytes, trackedHint, modifiedHint);
+      return await this.readContainedFile(path, root, fullPath, within, maxFileBytes, trackedHint, modifiedHint);
     } catch (error) {
-      // Deleted, inaccessible or concurrently replaced files are omitted rather than failing discovery.
-      if (["ENOENT", "ENOTDIR", "EACCES", "EPERM", "ELOOP"].includes((error as NodeJS.ErrnoException).code ?? "")) return undefined;
+      // Deleted tracked files and removed parent directories are ineligible, not fatal.
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT" || code === "ENOTDIR") return undefined;
       throw error;
     }
   }
 
   private async readContainedFile(
-    root: string,
     path: string,
+    root: string,
     fullPath: string,
     within: (candidate: string) => boolean,
     maxFileBytes: number,

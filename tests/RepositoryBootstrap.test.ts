@@ -188,6 +188,27 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
     expect(run.mock.calls.some(([command]) => command.args[0] === "blame" || command.executable === "gh")).toBe(false);
   });
 
+  it("does not attribute assume-unchanged edits that differ from the snapshot blob", async () => {
+    const { state, root, git, run, extract } = await fixture();
+    await git("update-index", "--assume-unchanged", "rules.ts");
+    await writeFile(join(root, "rules.ts"), "export const maxOrderQuantity = 77;\n");
+    extract.mockImplementation(async () => [candidate({
+      content: "An order's quantity limit is 77.",
+      source: { kind: "session", evidenceClassification: "observed_implementation", excerpt: "export const maxOrderQuantity = 77;" },
+    })]);
+    const bootstrap = new RepositoryBootstrapService(state, config, () => ({ extract }), { run });
+    const status = await bootstrap.status();
+    expect(status.availableFiles.find(file => file.path === "rules.ts")).toMatchObject({ tracked: true, modified: false });
+    const plan = await bootstrap.plan({ selectedPaths: ["rules.ts"] });
+    await bootstrap.decide({
+      decision: "accept", consentToken: status.consentToken, selectionToken: plan.selectionToken,
+      selectedPaths: ["rules.ts"], lookupPullRequests: true,
+    });
+    const [pending] = await state.pendingCandidateStore.list("project-a");
+    expect(pending?.source.repository).toMatchObject({ uncommitted: true, historyStatus: "unavailable", commits: [], pullRequests: [] });
+    expect(run.mock.calls.some(([command]) => command.args[0] === "blame" || command.executable === "gh")).toBe(false);
+  });
+
   it.each([
     ["git_repository", false],
     ["initial_commit", true],
@@ -315,6 +336,49 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
     expect(rerun.runId).not.toBe(first.runId);
     expect(extract).toHaveBeenCalledTimes(2);
     expect(await state.pendingCandidateStore.list("project-a")).toHaveLength(1);
+  });
+
+  it("admits a refreshed retry after HEAD advances past a finished run", async () => {
+    const { root, git, sha, bootstrap } = await fixture();
+    const initialStatus = await bootstrap.status();
+    const initialPlan = await bootstrap.plan({ selectedPaths: ["rules.ts"] });
+    await bootstrap.decide({
+      decision: "accept", consentToken: initialStatus.consentToken,
+      selectionToken: initialPlan.selectionToken, selectedPaths: ["rules.ts"],
+    });
+    await writeFile(join(root, "docs.md"), "Orders ship within two days.\n");
+    await git("add", "docs.md");
+    await git("-c", "commit.gpgSign=false", "commit", "-m", "Document shipping");
+    const advanced = await git("rev-parse", "HEAD");
+    const status = await bootstrap.status();
+    expect(status.snapshotCommit).toBe(sha);
+    const plan = await bootstrap.plan({ selectedPaths: ["rules.ts", "docs.md"] });
+    const rerun = await bootstrap.decide({
+      decision: "retry", consentToken: status.consentToken,
+      selectionToken: plan.selectionToken, selectedPaths: ["rules.ts", "docs.md"],
+    });
+    expect(rerun).toMatchObject({ state: "completed", snapshotCommit: advanced, scannedFiles: 2 });
+  });
+
+  it("builds the retrieval invitation without previewing repository files", async () => {
+    const { bootstrap, run } = await fixture();
+    run.mockClear();
+    const invitation = await bootstrap.invitation();
+    expect(invitation).toMatchObject({ state: "consent_required", availableFiles: [], snapshotCommit: expect.any(String) });
+    expect(run.mock.calls.some(([command]) => ["ls-tree", "ls-files", "show"].includes(command.args[0] ?? ""))).toBe(false);
+    await bootstrap.decide({ decision: "decline" });
+    run.mockClear();
+    await expect(bootstrap.invitation()).resolves.toBeUndefined();
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it("omits deleted tracked files from the working-tree preview", async () => {
+    const { root, bootstrap } = await fixture();
+    await unlink(join(root, "rules.ts"));
+    const status = await bootstrap.status("working_tree");
+    expect(status.availableFiles.map(file => file.path)).toEqual(["untracked.ts"]);
+    await expect(bootstrap.plan({ selectedPaths: ["untracked.ts"], source: "working_tree" }))
+      .resolves.toMatchObject({ files: [{ path: "untracked.ts" }] });
   });
 
   it.each(["llm", "anthropic"] as const)("pins the consented %s SDK endpoint despite hidden environment overrides", async provider => {
