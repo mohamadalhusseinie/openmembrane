@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { constants, type Stats } from "node:fs";
 import { lstat, open, realpath } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { SecretDetector } from "@openmembrane/core";
@@ -7,6 +8,8 @@ import { eligible } from "./RepositoryScanner";
 
 type RepositoryEvidence = NonNullable<MemorySource["repository"]>;
 const maxFreshnessFileBytes = 1024 * 1024;
+// Windows lacks these flags; links and special files are rejected there by lstat instead.
+const nonBlockingNoFollow = (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0);
 
 /** Normalizes line endings and replaces detected secrets without shifting line numbers. */
 export function redactRepositoryText(raw: string, detector = new SecretDetector()): string {
@@ -75,21 +78,26 @@ export class EvidenceFreshnessChecker {
     const fullPath = resolve(root, ...parts);
     if (!within(fullPath)) return { state: "unavailable" };
     let current = root;
+    let entry: Stats | undefined;
     for (const part of parts) {
       current = resolve(current, part);
       try {
+        entry = await lstat(current);
         // Node reports Windows junctions and other name-surrogate reparse points as symbolic links.
-        if ((await lstat(current)).isSymbolicLink()) return { state: "unavailable" };
+        if (entry.isSymbolicLink()) return { state: "unavailable" };
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
         return code === "ENOENT" || code === "ENOTDIR" ? { state: "missing" } : { state: "unavailable" };
       }
     }
+    // Reject FIFOs, devices and sockets before opening so a read can never block.
+    if (!entry?.isFile() || entry.size > maxFreshnessFileBytes) return { state: "unavailable" };
     if (!within(await realpath(fullPath))) return { state: "unavailable" };
-    const handle = await open(fullPath, "r");
+    const handle = await open(fullPath, constants.O_RDONLY | nonBlockingNoFollow);
     try {
       const before = await handle.stat();
-      if (!before.isFile() || before.size > maxFreshnessFileBytes) return { state: "unavailable" };
+      if (!before.isFile() || before.size > maxFreshnessFileBytes ||
+        (entry.ino !== 0 && before.ino !== entry.ino) || before.dev !== entry.dev) return { state: "unavailable" };
       const buffer = await handle.readFile();
       const after = await handle.stat();
       if (buffer.length !== after.size || before.size !== after.size || before.mtimeMs !== after.mtimeMs ||

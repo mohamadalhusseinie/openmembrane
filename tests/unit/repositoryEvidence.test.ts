@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -71,4 +72,10 @@ describe("repository evidence freshness", () => {
     await symlink(outside, join(root, "linked"), process.platform === "win32" ? "junction" : "dir");
     expect(await new EvidenceFreshnessChecker(root).check(evidence("linked/rules.ts"))).toBe("unavailable");
   });
+
+  it.skipIf(process.platform === "win32")("reports unavailable for a FIFO without blocking on open", async () => {
+    const { root } = await project();
+    execFileSync("mkfifo", [join(root, "pipe.ts")]);
+    expect(await new EvidenceFreshnessChecker(root).check(evidence("pipe.ts"))).toBe("unavailable");
+  }, 5000);
 });
