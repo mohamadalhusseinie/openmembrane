@@ -526,7 +526,10 @@ async function loadRepositoryBootstrap() {
   const request = ++bootstrapRequest;
   const target = document.getElementById('repository-bootstrap');
   try {
-    const status = await apiRequest('/api/repository/bootstrap?source=' + encodeURIComponent(bootstrapSource));
+    const [status, history] = await Promise.all([
+      apiRequest('/api/repository/bootstrap?source=' + encodeURIComponent(bootstrapSource)),
+      apiRequest('/api/repository/bootstrap/runs?limit=10').catch(() => ({ runs: [] })),
+    ]);
     if (request !== bootstrapRequest) return;
     if (bootstrapStatus && bootstrapStatus.consentToken !== status.consentToken) bootstrapPlan = undefined;
     bootstrapStatus = status;
@@ -535,7 +538,8 @@ async function loadRepositoryBootstrap() {
     const files = status.availableFiles || [];
     const selected = Array.from(target.querySelectorAll('input[name="bootstrap-file"]:checked')).map(input => input.dataset.path);
     const selectedSize = files.filter(file => selected.includes(file.path)).reduce((sum, file) => sum + file.size, 0);
-    target.innerHTML = `<p>${escapeHtml(status.message)}</p>
+    target.innerHTML = `<p>${escapeHtml(status.message)}${status.outcome ? ` <span class="badge">${escapeHtml(bootstrapOutcomeLabel(status.outcome))}</span>` : ''}</p>
+      ${bootstrapHistoryHtml(status.history, history.runs || [])}
       <p class="hint">Extraction destination: <strong>${escapeHtml(status.extractionDestination)}</strong><br>
       Snapshot: <code>${escapeHtml(status.snapshotCommit || 'No committed snapshot')}</code></p>
       ${finished || status.state === 'failed' || status.state === 'cancelled' ? `<p>${status.scannedFiles} files scanned; ${status.skippedFiles} files skipped. ${status.pendingCount} proposals queued; ${status.rejectedCount} extractions rejected. These are scan totals, not the current queue size.</p>` : ''}
@@ -562,6 +566,25 @@ async function loadRepositoryBootstrap() {
     if (request !== bootstrapRequest) return;
     target.innerHTML = errorHtml(error, 'loadRepositoryBootstrap()');
   }
+}
+
+const bootstrapOutcomeLabels = {
+  findings: 'Findings proposed', no_findings: 'No findings', all_filtered: 'All findings filtered', partial: 'Partial coverage',
+  missing_provider: 'No extractor configured', unsupported_capability: 'Unsupported model or provider', consent_refused: 'Scan declined',
+  no_eligible_files: 'No eligible files', unreadable_files: 'Unreadable files', changed_files: 'Files changed after preview',
+  invalid_provider_output: 'Invalid provider output', rate_limited: 'Rate limited', timeout: 'Provider timeout',
+  provider_error: 'Provider error', budget_exhausted: 'Scan budget exhausted', cancelled: 'Cancelled', interrupted: 'Interrupted',
+};
+function bootstrapOutcomeLabel(outcome) {
+  return bootstrapOutcomeLabels[outcome] || outcome;
+}
+function bootstrapHistoryHtml(summary, runs) {
+  if (!summary || summary.runCount === 0) return '<p class="hint">No repository scans have run for this project yet.</p>';
+  const rows = runs.map(run => `<li><strong>${escapeHtml(bootstrapOutcomeLabel(run.outcome || run.state))}</strong> ? ${escapeHtml(new Date(run.startedAt).toLocaleString())}, ${escapeHtml(run.source === 'working_tree' ? 'working tree' : 'snapshot')}, ${escapeHtml(run.budget)} budget.
+    Files: ${run.coverage.analysed} of ${run.coverage.planned} analysed, ${run.coverage.skipped} skipped, ${run.coverage.failed} failed, ${run.coverage.excluded} excluded.
+    Candidates: ${run.candidates.extracted} extracted, ${run.candidates.pending} pending, ${run.candidates.conflicts} conflicts, ${run.candidates.duplicates} duplicates, ${run.candidates.filtered} filtered${run.partialCoverage ? '; partial coverage' : ''}.</li>`).join('');
+  return `<p class="hint">Existing project knowledge: ${summary.activeBaselineMemories} approved repository memories; ${summary.pendingBaselineCandidates} repository proposals awaiting review; ${summary.runCount} recorded scans.</p>
+    ${rows ? `<details><summary>Scan history</summary><ul>${rows}</ul></details>` : ''}`;
 }
 
 function setRepositoryBootstrapBudget(value) {
@@ -624,7 +647,8 @@ async function decideRepositoryBootstrap(decision) {
     await loadCandidates();
     if (currentTab === 'overview') await loadOverview();
   } catch (error) {
-    showToast(error.message, 'error');
+    showToast(decision === 'decline' ? error.message
+      : error.message + ' The scan may still be running or may have stored proposals; its status and history have been refreshed.', 'error');
   } finally {
     bootstrapMutationPending = false;
     bootstrapPlan = undefined;

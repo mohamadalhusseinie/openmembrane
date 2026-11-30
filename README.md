@@ -347,6 +347,20 @@ extraction destination and bind the selected source/files to their preview.
 A successful initial scan is not repeated automatically. A client timeout does
 not itself cancel daemon work; explicitly cancel with the run ID when needed.
 
+`openmembrane bootstrap runs [--limit <n>] [--run-id <id>]` lists recent scan
+runs, newest first. Each run reports a distinct outcome (for example
+`findings`, `no_findings`, `all_filtered`, `partial`, `missing_provider`,
+`unsupported_capability`, `consent_refused`, `no_eligible_files`,
+`changed_files`, `invalid_provider_output`, `rate_limited`, `timeout`,
+`provider_error`, `budget_exhausted`, `cancelled` or `interrupted`), file
+coverage (planned, analysed, skipped, failed, excluded with reason counts) and
+candidate counts (extracted, pending, conflicts, duplicates, filtered). Status
+also reports the latest outcome and how much repository knowledge already
+exists, so you can tell whether a project has a baseline before rescanning.
+Run history survives daemon restarts, keeps the newest 50 runs per project
+root and database, and never stores file paths, source, prompts or provider
+responses. The review UI shows the same outcome and scan history.
+
 Snapshot scans read a fixed `HEAD` without modifying working files, fetching
 history, or traversing submodules. Working-tree scans include only selected
 tracked or non-ignored untracked files. The standard budget examines up to 100

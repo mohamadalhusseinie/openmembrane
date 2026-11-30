@@ -123,6 +123,7 @@ function invalidRepositoryResponse(): OpenMembraneError {
   return new OpenMembraneError({
     code: "EXTRACTION_PROVIDER_ERROR",
     message: "The repository extractor returned invalid JSON; retry with a compatible model.",
+    details: { failureKind: "invalid_output" },
   });
 }
 

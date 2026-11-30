@@ -147,6 +147,7 @@ export class OpenMembraneClient {
   decideRepositoryBootstrap(input: ClientRequest<"decideRepositoryBootstrap">): Promise<EndpointResponse<"decideRepositoryBootstrap">> { return this.call("decideRepositoryBootstrap", input); }
   planRepositoryBootstrap(input: ClientRequest<"planRepositoryBootstrap">): Promise<EndpointResponse<"planRepositoryBootstrap">> { return this.call("planRepositoryBootstrap", input); }
   cancelRepositoryBootstrap(input: ClientRequest<"cancelRepositoryBootstrap">): Promise<EndpointResponse<"cancelRepositoryBootstrap">> { return this.call("cancelRepositoryBootstrap", input); }
+  listRepositoryBootstrapRuns(input: ClientRequest<"listRepositoryBootstrapRuns"> = {}): Promise<EndpointResponse<"listRepositoryBootstrapRuns">> { return this.call("listRepositoryBootstrapRuns", input); }
   ingest(input: ClientRequest<"ingest">): Promise<EndpointResponse<"ingest">> { return this.call("ingest", input); }
   getProjectRules(input: ClientRequest<"getProjectRules"> = {}): Promise<EndpointResponse<"getProjectRules">> { return this.call("getProjectRules", input); }
   getRelevantContext(input: ClientRequest<"getRelevantContext">): Promise<EndpointResponse<"getRelevantContext">> { return this.call("getRelevantContext", input); }

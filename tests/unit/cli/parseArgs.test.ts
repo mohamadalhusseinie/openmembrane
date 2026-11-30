@@ -59,6 +59,10 @@ describe("parseArgs", () => {
       operation: "decideRepositoryBootstrap", input: { decision: "accept", consentToken: "a".repeat(64), selectionToken: "b".repeat(64), selectedPaths: ["README.md"], lookupPullRequests: true },
     });
     expect(expectOk(parseArgs(argv("bootstrap", "decline")))).toMatchObject({ input: { decision: "decline" } });
+    expect(expectOk(parseArgs(argv("bootstrap", "runs", "--limit", "5", "--run-id", "run_1")))).toMatchObject({
+      operation: "listRepositoryBootstrapRuns", input: { limit: 5, runId: "run_1" },
+    });
+    expect(expectError(parseArgs(argv("bootstrap", "runs", "--limit", "51")))).toBeTruthy();
   });
 
   describe("MCP and daemon lifecycle", () => {

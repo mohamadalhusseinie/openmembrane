@@ -1,7 +1,7 @@
 import { isAbsolute } from "node:path";
 import { z } from "zod";
 import {
-  bootstrapStates, collaborationModes, collaborationReviewProviders, confidenceValues, conflictKinds,
+  bootstrapOutcomes, bootstrapRunStates, bootstrapStates, collaborationModes, collaborationReviewProviders, confidenceValues, conflictKinds,
   diagnosticSeverities, entityKinds, MAX_SUMMARY_LENGTH, MAX_TRANSCRIPT_LENGTH, memoryScopes,
   memoryStatuses, memoryTypes, proposalStates, recommendedActions, relationshipOrigins, relationshipStatuses,
   relationshipTypes, retryStatuses, sensitivityValues,
@@ -45,6 +45,25 @@ export const memorySourceSchema = z.object({
     pullRequests: z.array(z.object({ number: z.number().int().positive(), url: z.url(), mergedAt: z.iso.datetime() })),
   }).optional(),
 });
+const countRecord = z.record(z.string().max(64), count).refine(value => Object.keys(value).length <= 16, "Too many reason keys.");
+export const repositoryBootstrapRunSummarySchema = z.object({
+  runId: text, state: z.enum(bootstrapRunStates), outcome: z.enum(bootstrapOutcomes).optional(),
+  budgetLimit: z.enum(["candidates", "duration"]).optional(),
+  startedAt: text, updatedAt: text, endedAt: text.optional(),
+  source: z.enum(["snapshot", "working_tree"]), snapshotCommit: z.string().regex(/^[a-f0-9]{40,64}$/),
+  selectionFingerprint: z.string().regex(/^[a-f0-9]{64}$/), budget: z.enum(["standard", "expanded"]),
+  limits: z.object({ maxFiles: count, maxFileBytes: count, maxTotalBytes: count, maxCandidates: count, maxDurationSeconds: count }),
+  coverage: z.object({
+    planned: count, analysed: count, skipped: count, failed: count, excluded: count,
+    skipReasons: countRecord, excludedReasons: countRecord,
+  }),
+  candidates: z.object({ extracted: count, pending: count, conflicts: count, duplicates: count, filtered: count }),
+  partialCoverage: z.boolean(), retryCount: count, diagnosticId: text.optional(),
+});
+export const repositoryBootstrapHistorySchema = z.object({
+  runCount: count, latestRun: repositoryBootstrapRunSummarySchema.optional(),
+  activeBaselineMemories: count, pendingBaselineCandidates: count,
+});
 export const repositoryBootstrapStatusSchema = z.object({
   state: z.enum(bootstrapStates), runId: text.optional(), source: z.enum(["snapshot", "working_tree"]).optional(), consentToken: z.string().regex(/^[a-f0-9]{64}$/),
   snapshotCommit: z.string().regex(/^[a-f0-9]{40,64}$/).optional(),
@@ -59,7 +78,10 @@ export const repositoryBootstrapStatusSchema = z.object({
   extractedCandidateCount: count.optional(), maxCandidates: count.optional(),
   maxDurationSeconds: count.optional(), retryCount: count.optional(), maxRetries: count.optional(),
   outputLimitReached: z.boolean().optional(), timeLimitExceeded: z.boolean().optional(),
+  outcome: z.enum(bootstrapOutcomes).optional(), history: repositoryBootstrapHistorySchema.optional(),
 });
+export const repositoryBootstrapRunsRequestSchema = projectRequestSchema.extend({ limit: limit(50), runId: text.optional() });
+export const repositoryBootstrapRunsResponseSchema = z.object({ runs: z.array(repositoryBootstrapRunSummarySchema).max(50) });
 export const repositoryBootstrapPlanSchema = z.object({
   selectionToken: z.string().regex(/^[a-f0-9]{64}$/), snapshotCommit: z.string().regex(/^[a-f0-9]{40,64}$/),
   files: z.array(z.object({

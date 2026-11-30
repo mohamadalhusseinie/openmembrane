@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { join } from "node:path";
-import { bootstrapStates, OpenMembraneError } from "@openmembrane/core";
+import { bootstrapOutcomes, bootstrapStates, OpenMembraneError } from "@openmembrane/core";
 import type { RepositoryBootstrapRecord } from "@openmembrane/core";
 import { readJsonObject, writeJsonObject } from "./jsonFile";
 import type { StorageBackend } from "./factory";
@@ -29,7 +29,9 @@ export class RepositoryBootstrapStore {
         !Object.values(value.contentHashes).every(hash => typeof hash === "string" && /^[a-f0-9]{64}$/.test(hash)))) ||
       (value.selectionToken !== undefined && typeof value.selectionToken !== "string") ||
       (value.budget !== undefined && value.budget !== "standard" && value.budget !== "expanded") ||
-      (value.source !== undefined && value.source !== "snapshot" && value.source !== "working_tree")) {
+      (value.source !== undefined && value.source !== "snapshot" && value.source !== "working_tree") ||
+      (value.outcome !== undefined && !bootstrapOutcomes.includes(value.outcome)) ||
+      [value.failedFiles, value.duplicateCount, value.conflictCount].some(count => count !== undefined && !(Number.isSafeInteger(count) && count >= 0))) {
       throw new OpenMembraneError({ code: "STORAGE_INVALID_JSON", message: "The local repository bootstrap state is invalid." });
     }
     return value;

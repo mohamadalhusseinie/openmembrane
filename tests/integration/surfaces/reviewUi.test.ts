@@ -60,8 +60,11 @@ describe("review UI proxy and real daemon", { timeout: 20_000 }, () => {
       decision: "decline", projectRoot: "ignored-browser-project", projectId: "ignored-project",
     });
     expect(declined.status).toBe(200);
-    expect(await declined.json()).toMatchObject({ state: "declined" });
+    expect(await declined.json()).toMatchObject({ state: "declined", outcome: "consent_refused" });
     expect((await client.getRepositoryBootstrapStatus()).state).toBe("declined");
+    const runs = await request("/api/repository/bootstrap/runs?limit=5");
+    expect(runs.status).toBe(200);
+    expect(await runs.json()).toEqual({ runs: [] });
   });
 
   it("sanitizes both mutation responses while preserving stored explanations", async () => {

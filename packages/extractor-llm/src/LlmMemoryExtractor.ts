@@ -14,6 +14,8 @@ import {
   buildUserPrompt,
   chunkTranscript,
   parseExtractionResponse,
+  classifyExtractionFailure,
+  dominantExtractionFailure,
   OpenMembraneError,
 } from "@openmembrane/core";
 
@@ -84,14 +86,14 @@ export class LlmMemoryExtractor implements MemoryExtractor {
           });
           allCandidates.push(...candidates);
         } else if (repository) {
-          throw new Error("Empty repository extraction response.");
+          throw new OpenMembraneError({ code: "EXTRACTION_PROVIDER_ERROR", message: "Empty repository extraction response.", details: { failureKind: "invalid_output" } });
         }
 
         totalPromptTokens += response.usage?.prompt_tokens ?? 0;
         totalCompletionTokens += response.usage?.completion_tokens ?? 0;
       } catch (error: unknown) {
         const message = error instanceof Error ? error.message : String(error);
-        errors.push({ chunk: chunkIndex, message });
+        errors.push({ chunk: chunkIndex, message, kind: classifyExtractionFailure(error) });
         continue;
       }
     }
@@ -118,6 +120,7 @@ export class LlmMemoryExtractor implements MemoryExtractor {
       throw new OpenMembraneError({
         code: "EXTRACTION_PROVIDER_ERROR",
         message: "Repository extraction failed. Check the configured provider and retry the scan.",
+        details: { failureKind: dominantExtractionFailure(errors) },
       });
     }
     return deduplicated;

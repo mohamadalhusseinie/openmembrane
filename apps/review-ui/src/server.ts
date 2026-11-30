@@ -57,6 +57,15 @@ export function createReviewServer(ctx: ReviewUiContext): Server {
     const source = query.get("source") === "working_tree" ? "working_tree" : "snapshot";
     return { status: 200, body: await ctx.project.getRepositoryBootstrapStatus({ source }) };
   });
+  router.get("/api/repository/bootstrap/runs", async ({ query }) => {
+    const rawLimit = query.get("limit");
+    const limit = rawLimit === null ? undefined : Number(rawLimit);
+    const runId = query.get("runId") ?? undefined;
+    return { status: 200, body: await ctx.project.listRepositoryBootstrapRuns({
+      ...(limit !== undefined && Number.isSafeInteger(limit) && limit > 0 ? { limit: Math.min(limit, 50) } : {}),
+      ...(runId ? { runId } : {}),
+    }) };
+  });
   router.post("/api/repository/bootstrap/plan", async ({ body }) => {
     const input = repositoryBootstrapPlanInputSchema.parse(body);
     return { status: 200, body: await ctx.project.planRepositoryBootstrap(input) };

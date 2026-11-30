@@ -73,7 +73,7 @@ describe("review workspace", () => {
   it.each(["consent_required", "declined", "failed"])("shows the current destination, snapshot and consent controls in %s without starting a scan", async state => {
     const { context, api, element } = await setupWorkspace();
     const destination = state === "declined" ? "https://changed-provider.example/v1" : "http://localhost:11434/v1";
-    api.mockResolvedValue({
+    api.mockImplementation(async (path: string) => path.startsWith("/api/repository/bootstrap/runs") ? { runs: [] } : {
       state, consentToken: "a".repeat(64), canScan: true, snapshotCommit: "b".repeat(40),
       extractionDestination: destination, message: "Scan existing code?",
     });
@@ -84,7 +84,29 @@ describe("review workspace", () => {
     expect(html).toContain(state === "consent_required" ? "Allow scan and extract proposals" : "Allow scan retry");
     if (state === "declined") expect(html).not.toContain("Do not scan");
     else expect(html).toContain("Do not scan");
-    expect(api.mock.calls).toEqual([["/api/repository/bootstrap?source=snapshot"]]);
+    expect(api.mock.calls).toEqual([["/api/repository/bootstrap?source=snapshot"], ["/api/repository/bootstrap/runs?limit=10"]]);
+  });
+
+  it("shows the latest outcome, existing baseline knowledge and bounded scan history", async () => {
+    const { context, api, element } = await setupWorkspace();
+    api.mockImplementation(async (path: string) => path.startsWith("/api/repository/bootstrap/runs") ? { runs: [{
+      runId: "run-1", state: "failed", outcome: "rate_limited", source: "snapshot", budget: "standard",
+      startedAt: "2026-01-01T00:00:00.000Z", endedAt: "2026-01-01T00:01:00.000Z", partialCoverage: true,
+      coverage: { planned: 4, analysed: 1, skipped: 3, failed: 0, excluded: 2, reasons: {} },
+      candidates: { extracted: 2, pending: 1, rejected: 0, conflicts: 1, duplicates: 0, filtered: 0, reasons: {} },
+    }] } : {
+      state: "failed", outcome: "rate_limited", consentToken: "a".repeat(64), canScan: true, snapshotCommit: "b".repeat(40),
+      extractionDestination: "http://localhost:11434/v1", message: "Scan failed.", scannedFiles: 1, skippedFiles: 3,
+      pendingCount: 1, rejectedCount: 0, maxRetries: 2,
+      history: { runCount: 1, activeBaselineMemories: 5, pendingBaselineCandidates: 1 },
+    });
+    await runInContext("loadRepositoryBootstrap()", context);
+    const html = element("repository-bootstrap").innerHTML;
+    expect(html).toContain("Rate limited");
+    expect(html).toContain("5 approved repository memories");
+    expect(html).toContain("1 of 4 analysed");
+    expect(html).toContain("1 conflicts");
+    expect(html).toContain("partial coverage");
   });
 
   it("displays evidence as line history, escapes paths, and keeps missing PRs explicit", async () => {

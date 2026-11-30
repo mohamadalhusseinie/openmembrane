@@ -129,6 +129,11 @@ OpenMembrane configuration (or its explicit provider default). SDK-only
 that endpoint. Configure custom endpoints through
 `OPENMEMBRANE_EXTRACTION_BASE_URL`, including for Anthropic.
 
+Persisted bootstrap run history is limited to outcomes, counts, limits,
+timestamps, the snapshot commit and a selection fingerprint. It never contains
+file paths, source, prompts or provider responses, and only the newest 50
+runs per project root and database are retained.
+
 The scanner does not follow Git symlinks/submodules, fetch history, or execute
 repository scripts. Working-tree selections are confined to the canonical
 project root, exclude ignored files, and are content-hash checked again before
