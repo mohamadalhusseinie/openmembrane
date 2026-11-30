@@ -45,7 +45,7 @@ async function fixture(backend: "json" | "sqlite" = "json") {
   const service = createOpenMembraneService();
   cleanup.push(() => service.close());
   const state = await service.projectState({ projectRoot: root, projectId: "project-a", storageBackend: backend });
-  const extract = vi.fn(async (): Promise<MemoryCandidate[]> => [candidate({
+  const extract = vi.fn(async (_input: Parameters<MemoryExtractor["extract"]>[0]): Promise<MemoryCandidate[]> => [candidate({
     type: "domain_knowledge", content: "An order's quantity limit is 10.", confidence: "high",
     sensitivity: "confidential", source: { kind: "session", excerpt: "export const maxOrderQuantity = 10;" },
   })]);
@@ -272,6 +272,22 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
     expect(JSON.stringify([
       await state.auditLogStore.list("project-a"), await state.diagnosticsLogStore.list("project-a"),
     ])).not.toContain("fixture-only-password");
+  });
+
+  it("redacts JSON-quoted credentials from committed files before provider extraction", async () => {
+    const { state, root, git, bootstrap, extract } = await fixture();
+    const secret = "fixture-only-json-secret-123456";
+    await writeFile(join(root, "rules.json"), `{"password": "${secret}", "rule": "quantity <= 10"}\n`);
+    await git("add", "rules.json");
+    await git("-c", "commit.gpgSign=false", "commit", "-m", "Add JSON rule fixture");
+    extract.mockImplementationOnce(async (input: Parameters<MemoryExtractor["extract"]>[0]): Promise<MemoryCandidate[]> => {
+      expect(input.transcript).not.toContain(secret);
+      expect(input.transcript).toContain("[REDACTED:secret]");
+      expect(input.transcript).toContain('"rule": "quantity <= 10"');
+      return [];
+    });
+    expect(await bootstrap.decide({ decision: "accept", consentToken: (await bootstrap.status()).consentToken }))
+      .toMatchObject({ state: "completed", scannedFiles: 2 });
   });
 
   it("reports extraction failure and retries without reprocessing completed files", async () => {

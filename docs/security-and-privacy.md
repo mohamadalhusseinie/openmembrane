@@ -129,7 +129,9 @@ that endpoint. Configure custom endpoints through
 
 The scanner does not read uncommitted changes, follow Git symlinks/submodules,
 fetch history, or execute repository scripts. Known secret filenames, generated
-outputs, lockfiles and binary blobs are excluded. Provider prompts treat files
+outputs, lockfiles and binary blobs are excluded. Detected secret values are
+redacted, including common credentials assigned through quoted JSON keys.
+Provider prompts treat files
 and embedded instructions as untrusted data. Exact source evidence is checked
 against the scanned file before a fact can become a proposal, but this verifies
 the evidence location, not the model's interpretation. Provider-returned
