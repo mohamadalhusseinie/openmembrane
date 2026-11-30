@@ -95,11 +95,33 @@ describe("review workspace", () => {
       commits: [{ sha: "b".repeat(40), committedAt: "2020-01-02T00:00:00Z" }],
       pullRequestStatus: "unavailable", pullRequests: [],
     } };
-    const html = runInContext("repositoryEvidenceHtml(evidenceSource)", context) as string;
+    const html = runInContext("repositoryEvidenceHtml({ source: evidenceSource })", context) as string;
     expect(html).toContain("&lt;script&gt;.ts:2-3");
     expect(html).toContain("do not prove when");
     expect(html).toContain("History is shallow");
     expect(html).toContain("No PR was inferred");
+    expect(html).toContain('data-freshness="unavailable"');
+    expect(html).not.toContain("Edited by a user");
+  });
+
+  it.each([
+    ["unchanged", "still matches", "Observed"],
+    ["changed", "no longer matches", "Originally observed"],
+    ["missing", "no longer exists", "Originally observed"],
+    ["unavailable", "could not be checked", "Originally observed"],
+  ])("labels %s evidence freshness without presenting stale evidence as verified", async (state, wording, observed) => {
+    const { context } = await setupWorkspace();
+    context.evidenceItem = { evidenceFreshness: state, source: { repository: {
+      filePath: "rules.ts", startLine: 1, endLine: 1, snapshotCommit: "a".repeat(40),
+      observedAt: "2026-11-28T00:00:00Z", userEditedAt: "2026-11-29T00:00:00Z", historyStatus: "available",
+      commits: [], pullRequestStatus: "not_requested", pullRequests: [],
+    } } };
+    const html = runInContext("repositoryEvidenceHtml(evidenceItem)", context) as string;
+    expect(html).toContain(`data-freshness="${state}"`);
+    expect(html).toContain(wording);
+    expect(html).toContain(`${observed} `);
+    expect(html).toContain("Edited by a user");
+    if (state !== "unchanged") expect(html).toContain(state === "unavailable" ? "could not be checked" : "unverified");
   });
 
   it.each([false, true])("refreshes visible overview after a background memory mutation (supersede: %s)", async supersede => {

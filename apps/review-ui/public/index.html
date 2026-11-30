@@ -656,9 +656,18 @@ function reviewRepositoryBootstrapRun() {
   switchTab('pending');
 }
 
-function repositoryEvidenceHtml(source) {
+const evidenceFreshnessText = {
+  unchanged: 'Current file still matches the original evidence lines.',
+  changed: 'The current file no longer matches the original evidence lines. Treat this proposal as unverified until you re-check the code.',
+  missing: 'The evidence file no longer exists in the project. Treat this proposal as unverified.',
+  unavailable: 'Evidence freshness could not be checked (no fingerprint was recorded, or the file is outside the project, linked, unreadable, or not eligible for scanning).',
+};
+
+function repositoryEvidenceHtml(item) {
+  const source = item?.source;
   const evidence = source?.repository;
   if (!evidence) return '';
+  const freshness = evidenceFreshnessText[item.evidenceFreshness] ? item.evidenceFreshness : 'unavailable';
   const commits = evidence.commits.map(commit => `<li><code>${escapeHtml(commit.sha)}</code> &mdash; ${escapeHtml(formatDate(commit.committedAt))}</li>`).join('');
   const prs = evidence.pullRequests.map(pr => {
     const label = `PR #${pr.number}, merged ${formatDate(pr.mergedAt)}`;
@@ -667,9 +676,11 @@ function repositoryEvidenceHtml(source) {
       : `<li>${escapeHtml(label)}</li>`;
   }).join('');
   return `<details class="repository-evidence" open><summary>Code evidence and history</summary>
+    <p class="evidence-freshness" data-freshness="${freshness}">Evidence freshness: <strong>${escapeHtml(humanize(freshness))}</strong>. ${escapeHtml(evidenceFreshnessText[freshness])}</p>
+    ${evidence.userEditedAt ? `<p class="evidence-edited">Edited by a user ${escapeHtml(formatDate(evidence.userEditedAt))}; the wording may differ from what the original evidence supports.</p>` : ''}
     <p>Evidence classification: <strong>${escapeHtml(humanize(evidence.evidenceClassification || 'unknown'))}</strong>. This describes whether the source states intent, demonstrates implementation, or supports an inference; it is not stakeholder approval and applies to the original extraction, not later edits.</p>
     <p><code>${escapeHtml(evidence.filePath)}:${evidence.startLine}-${evidence.endLine}</code><br>
-    Observed ${escapeHtml(formatDate(evidence.observedAt))} at snapshot <code>${escapeHtml(evidence.snapshotCommit)}</code>.</p>
+    ${freshness === 'unchanged' ? 'Observed' : 'Originally observed'} ${escapeHtml(formatDate(evidence.observedAt))} at snapshot <code>${escapeHtml(evidence.snapshotCommit)}</code>.</p>
     <p>These commits last changed the supporting lines. They do not prove when the fact or business requirement was first introduced.</p>
     ${commits ? `<ul>${commits}</ul>` : '<p>No line-history commits available.</p>'}
     ${evidence.historyStatus === 'shallow' ? '<p>History is shallow; older origins may be missing.</p>' : evidence.historyStatus === 'unavailable' ? '<p>Git attribution was unavailable.</p>' : ''}
@@ -712,7 +723,7 @@ async function apiRequest(path, options) {
 }
 
 function memoryReviewHtml(memory, view) {
-  return `${repositoryEvidenceHtml(memory.source)}<form class="review-form" data-memory-id="${escapeHtml(memory.id)}" data-view="${view}" oninput="this.dataset.dirty='true'" onsubmit="event.preventDefault(); updateMemory(this)">
+  return `${repositoryEvidenceHtml(memory)}<form class="review-form" data-memory-id="${escapeHtml(memory.id)}" data-view="${view}" oninput="this.dataset.dirty='true'" onsubmit="event.preventDefault(); updateMemory(this)">
     <span class="hint">ID: ${escapeHtml(memory.id)}</span>
     <label>Content<textarea name="content" required>${escapeHtml(memory.content)}</textarea></label>
     <label>Type<select name="type">${Array.from(document.getElementById('mem-type').options).filter(o => o.value).map(o =>
@@ -854,7 +865,7 @@ async function loadCandidates() {
         </div>
         <div class="card-content">${escapeHtml(c.content)}</div>
         <div class="candidate-reason"><strong>Why this was proposed</strong>${c.reason ? escapeHtml(c.reason) : 'No explanation was provided. Check that this is accurate and useful before approving.'}${c.recommendedAction ? `<p>Suggested action: ${escapeHtml(humanize(c.recommendedAction))}</p>` : ''}</div>
-        ${repositoryEvidenceHtml(c.source)}
+        ${repositoryEvidenceHtml(c)}
         ${repositoryRun ? `<details class="candidate-edit"><summary>Edit this scan proposal</summary><form data-candidate-id="${escapeHtml(c.id)}" data-run-id="${escapeHtml(repositoryRun)}" data-updated-at="${escapeHtml(c.updatedAt)}" onsubmit="event.preventDefault(); updateRepositoryCandidate(this)">
           <label>Fact<textarea name="content" required>${escapeHtml(c.content)}</textarea></label>
           <label>Type<select name="type">${typeOptions}</select></label>

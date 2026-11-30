@@ -21,7 +21,7 @@ export interface RepositoryWorkingFile extends RepositoryPreviewFile {
   content: string;
 }
 
-function eligible(path: string): boolean {
+export function eligible(path: string): boolean {
   if (new SecretDetector().containsSecretInAnyCase(path)) return false;
   if (/(^|\/)(?:\.git|\.openmembrane|node_modules|vendor|dist|build|coverage|generated)(\/|$)/i.test(path)) return false;
   if (/(?:^|\/)(?:\.env[^/]*|[^/]*(?:credential|secret|private[-_]?key)[^/]*)$/i.test(path)) return false;
