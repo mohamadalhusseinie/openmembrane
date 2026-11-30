@@ -325,16 +325,24 @@ openmembrane candidates list --output json
 
 Use `--source working_tree` on both `plan` and `accept` to include selected
 working-tree contents. The standard budget is 100 files, 64 KiB per file and
-1 MiB total; `--budget expanded --confirm-expanded-budget` opts into limits of
-200 files, 128 KiB per file and 4 MiB total. After acceptance, use
+1 MiB total, up to 400 candidate outputs and 5 minutes per attempt;
+`--budget expanded --confirm-expanded-budget` opts into limits of 200 files,
+128 KiB per file, 4 MiB total, 800 candidate outputs and 10 minutes per attempt.
+Each provider response is capped at 2,048 output tokens. Up to three explicit
+retries are allowed after failure, and partial proposals remain reviewable when
+a time or candidate limit is reached. Successful manual reruns do not use that
+retry allowance. After acceptance, use
 `openmembrane bootstrap status` to read the run ID and then
 `openmembrane bootstrap cancel --run-id <run-id>` to cancel an active scan.
 Bootstrap proposals stay pending until reviewed; the review UI offers a link
 to the current run's proposals without mixing them with the rest of the queue.
 
-`bootstrap decline` persists a refusal. After a failure or a previous decline,
-use `bootstrap retry` with fresh consent and selection tokens from status and
-plan to explicitly retry. Tokens bind consent to the current commit and
+`bootstrap decline` persists a refusal. After a failure, previous decline, or
+completed run, use `bootstrap retry` with fresh consent and selection tokens
+from status and plan to start a new, bounded run. A retry reprocesses the confirmed scope and
+deduplicates against existing pending and active knowledge; partial proposals
+from the previous run remain reviewable under their original run ID. Tokens
+bind consent to the current commit and
 extraction destination and bind the selected source/files to their preview.
 A successful initial scan is not repeated automatically. A client timeout does
 not itself cancel daemon work; explicitly cancel with the run ID when needed.
@@ -343,8 +351,11 @@ Snapshot scans read a fixed `HEAD` without modifying working files, fetching
 history, or traversing submodules. Working-tree scans include only selected
 tracked or non-ignored untracked files. The standard budget examines up to 100
 eligible source, configuration, and documentation files, at most 64 KiB each
-and 1 MiB total. Expanded limits require explicit confirmation and allow 200
-files, 128 KiB each and 4 MiB total. The Git tree listing has a separate 16 MiB
+and 1 MiB total, 400 candidate outputs and 5 minutes per attempt. Expanded
+limits require explicit confirmation and allow 200 files, 128 KiB each,
+4 MiB total, 800 candidate outputs and 10 minutes per attempt. Each provider
+response is capped at 2,048 output tokens, and three explicit retries are
+allowed. The Git tree listing has a separate 16 MiB
 metadata limit; exceeding it fails the scan explicitly rather than reporting a
 partial listing as complete. Recognized secret filenames, lockfiles, common
 generated/vendor directories, symlinks, binaries, ignored files and out-of-root
@@ -357,7 +368,9 @@ Every retained fact is a **pending proposal**, not active context. Safety and
 deduplication checks still apply, and the scan cannot supersede existing memory.
 BAs and developers can inspect proposals in the local **Review queue**, read
 their code evidence/history, and approve or reject them with a reason.
-Approval preserves provenance in the saved memory.
+Each proposal distinguishes documented intent, observed implementation, or
+inference; this classification and its source provenance are preserved in saved
+memory and do not imply stakeholder approval.
 If a repository proposal conflicts with active memory, approval is blocked until
 the conflict is resolved. Bulk approval skips conflicting repository proposals;
 the existing bulk action still applies to the whole review queue.

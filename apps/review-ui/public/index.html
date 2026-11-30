@@ -538,11 +538,13 @@ async function loadRepositoryBootstrap() {
     target.innerHTML = `<p>${escapeHtml(status.message)}</p>
       <p class="hint">Extraction destination: <strong>${escapeHtml(status.extractionDestination)}</strong><br>
       Snapshot: <code>${escapeHtml(status.snapshotCommit || 'No committed snapshot')}</code></p>
-      ${finished || status.state === 'failed' ? `<p>${status.scannedFiles} files scanned; ${status.skippedFiles} files skipped. ${status.pendingCount} proposals queued; ${status.rejectedCount} extractions rejected. These are scan totals, not the current queue size.</p>` : ''}
+      ${finished || status.state === 'failed' || status.state === 'cancelled' ? `<p>${status.scannedFiles} files scanned; ${status.skippedFiles} files skipped. ${status.pendingCount} proposals queued; ${status.rejectedCount} extractions rejected. These are scan totals, not the current queue size.</p>` : ''}
+      ${status.state === 'running' ? `<div role="status"><p>Processed ${status.processedFileCount || 0} of ${status.plannedFileCount || 0} selected files; ${status.extractedCandidateCount || 0} of ${status.maxCandidates || 400} candidate outputs. Time limit: ${Math.ceil((status.maxDurationSeconds || 300) / 60)} minutes.</p><progress max="${Math.max(1, status.plannedFileCount || 1)}" value="${status.processedFileCount || 0}" aria-label="Repository files processed"></progress></div>` : ''}
+      ${status.state === 'failed' || status.state === 'cancelled' ? `<p class="hint">Explicit retries used: ${status.retryCount || 0} of ${status.maxRetries}. Each attempt is bounded by the displayed scan budget.</p>` : ''}
       ${status.state === 'running' && status.runId ? `<button class="btn btn-danger" type="button" onclick="cancelRepositoryBootstrap()">Cancel this scan</button>` : ''}
-      ${!finished && status.state !== 'running' ? `<p class="hint">Choose the exact project files and source to include. Snapshot scans use committed content; working-tree scans include selected tracked changes and non-ignored untracked files. Ignored files, known secret filenames, generated files, binaries and symlinks are excluded. The standard limit is 100 files, 64 KiB per file and 1 MiB total. Proposals remain pending until approved.</p>
+      ${status.state !== 'running' ? `${finished ? '<p class="hint">This scan covered only the selected files; it does not certify complete project coverage. You can manually run another bounded scan.</p>' : ''}<p class="hint">Choose the exact project files and source to include. Snapshot scans use committed content; working-tree scans include selected tracked changes and non-ignored untracked files. Ignored files, known secret filenames, generated files, binaries and symlinks are excluded. Proposals remain pending until approved.</p>
       <label class="bootstrap-option">Content source <select id="bootstrap-source" onchange="setRepositoryBootstrapSource(this.value)"><option value="snapshot" ${bootstrapSource === 'snapshot' ? 'selected' : ''}>Committed snapshot (HEAD)</option><option value="working_tree" ${bootstrapSource === 'working_tree' ? 'selected' : ''}>Working tree (including selected changes)</option></select></label>
-      <label class="bootstrap-option">Scan budget <select id="bootstrap-budget" onchange="setRepositoryBootstrapBudget(this.value)"><option value="standard" ${bootstrapBudget === 'standard' ? 'selected' : ''}>Standard — 100 files, 64 KiB each, 1 MiB total</option><option value="expanded" ${bootstrapBudget === 'expanded' ? 'selected' : ''}>Expanded — 200 files, 128 KiB each, 4 MiB total</option></select></label>
+      <label class="bootstrap-option">Scan budget <select id="bootstrap-budget" onchange="setRepositoryBootstrapBudget(this.value)"><option value="standard" ${bootstrapBudget === 'standard' ? 'selected' : ''}>Standard — 100 files, 64 KiB each, 1 MiB total, 400 outputs, 5 minutes</option><option value="expanded" ${bootstrapBudget === 'expanded' ? 'selected' : ''}>Expanded — 200 files, 128 KiB each, 4 MiB total, 800 outputs, 10 minutes</option></select></label>
       <div class="bootstrap-files" role="group" aria-label="Select repository files">
         ${files.map(file => `<label class="bootstrap-option"><input type="checkbox" name="bootstrap-file" data-path="${escapeHtml(file.path)}" value="${escapeHtml(file.path)}" ${selected.includes(file.path) && (bootstrapBudget === 'expanded' || file.size <= 64 * 1024) ? 'checked' : ''} ${bootstrapBudget === 'standard' && file.size > 64 * 1024 ? 'disabled' : ''} onchange="invalidateRepositoryBootstrapPlan()">
         <code>${escapeHtml(file.path)}</code> (${file.size.toLocaleString()} bytes, ${escapeHtml(file.category)}${file.modified ? ', working-tree changes' : ', unchanged'})</label>`).join('')}
@@ -553,7 +555,7 @@ async function loadRepositoryBootstrap() {
       <button class="btn" type="button" onclick="planRepositoryBootstrap()" ${status.canScan && selected.length ? '' : 'disabled'}>Preview selected scope</button>
       ${bootstrapPlan ? `<div class="card"><strong>Scope preview</strong><p>${bootstrapPlan.files.length} files, ${bootstrapPlan.inputBytes.toLocaleString()} source bytes, approximately ${bootstrapPlan.estimatedTokens.toLocaleString()} input tokens. This estimate excludes provider/system prompt overhead.</p><details><summary>Files included</summary><ul>${bootstrapPlan.files.map(file => `<li><code>${escapeHtml(file.path)}</code></li>`).join('')}</ul></details><p>${bootstrapPlan.omittedFiles} other eligible files excluded by this selection or preview cap.</p></div>` : ''}
       <label class="bootstrap-option"><input id="bootstrap-pr-lookup" type="checkbox"> Look up associated merged PRs via GitHub (sends repository identity and commit hashes; requires gh access)</label>
-      <div class="card-actions"><button class="btn btn-primary" type="button" onclick="decideRepositoryBootstrap('${decision}')" ${status.canScan && bootstrapPlan ? '' : 'disabled'}>${decision === 'retry' ? 'Allow scan retry' : 'Allow scan and extract proposals'}</button>
+      <div class="card-actions"><button class="btn btn-primary" type="button" onclick="decideRepositoryBootstrap('${decision}')" ${status.canScan && bootstrapPlan ? '' : 'disabled'}>${finished ? 'Start another scan' : decision === 'retry' ? 'Allow scan retry' : 'Allow scan and extract proposals'}</button>
       ${status.state === 'declined' ? '' : '<button class="btn" type="button" onclick="decideRepositoryBootstrap(\'decline\')">Do not scan</button>'}</div>` : ''}
       ${status.runId ? `<button class="btn" type="button" onclick="reviewRepositoryBootstrapRun()">Review proposals from this scan</button>` : ''}`;
   } catch (error) {
@@ -576,7 +578,7 @@ async function planRepositoryBootstrap() {
   if (!bootstrapStatus || bootstrapMutationPending) return;
   const selectedPaths = Array.from(document.querySelectorAll('input[name="bootstrap-file"]:checked')).map(input => input.dataset.path);
   if (!selectedPaths.length) return;
-  if (bootstrapBudget === 'expanded' && !confirm('Use the expanded scan budget (up to 200 files, 128 KiB per file, and 4 MiB total)?')) return;
+  if (bootstrapBudget === 'expanded' && !confirm('Use the expanded scan budget (up to 200 files, 128 KiB per file, 4 MiB total, 800 candidate outputs, and 10 minutes per attempt)?')) return;
   const target = document.getElementById('repository-bootstrap');
   try {
     bootstrapPlan = await apiRequest('/api/repository/bootstrap/plan', {
@@ -600,13 +602,23 @@ async function decideRepositoryBootstrap(decision) {
   const target = document.getElementById('repository-bootstrap');
   target.textContent = decision === 'decline' ? 'Saving your decision...' : 'Scanning the selected files. Extracted facts will remain pending for review...';
   try {
-    await apiRequest('/api/repository/bootstrap', {
+    const decisionRequest = apiRequest('/api/repository/bootstrap', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ decision, consentToken, lookupPullRequests, ...(decision === 'decline' ? {} : {
         selectionToken: bootstrapPlan.selectionToken, selectedPaths, budget: bootstrapBudget, source: bootstrapSource,
         ...(bootstrapBudget === 'expanded' ? { confirmExpandedBudget: true } : {}),
       }) }),
     });
+    let requestSettled = false;
+    void decisionRequest.then(() => { requestSettled = true; }, () => { requestSettled = true; });
+    if (decision !== 'decline') {
+      bootstrapMutationPending = false;
+      while (!requestSettled) {
+        await loadRepositoryBootstrap();
+        if (!requestSettled) await new Promise(resolve => setTimeout(resolve, 1200));
+      }
+    }
+    await decisionRequest;
     tabsLoaded.pending = false;
     tabsLoaded.overview = false;
     await loadCandidates();
@@ -655,6 +667,7 @@ function repositoryEvidenceHtml(source) {
       : `<li>${escapeHtml(label)}</li>`;
   }).join('');
   return `<details class="repository-evidence" open><summary>Code evidence and history</summary>
+    <p>Evidence classification: <strong>${escapeHtml(humanize(evidence.evidenceClassification || 'unknown'))}</strong>. This describes whether the source states intent, demonstrates implementation, or supports an inference; it is not stakeholder approval and applies to the original extraction, not later edits.</p>
     <p><code>${escapeHtml(evidence.filePath)}:${evidence.startLine}-${evidence.endLine}</code><br>
     Observed ${escapeHtml(formatDate(evidence.observedAt))} at snapshot <code>${escapeHtml(evidence.snapshotCommit)}</code>.</p>
     <p>These commits last changed the supporting lines. They do not prove when the fact or business requirement was first introduced.</p>

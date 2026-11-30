@@ -90,8 +90,15 @@ backend/storage directory, current snapshot and daemon extractor configuration;
 stale consent fails safely. Acceptance starts a bounded synchronous scan and
 returns its final status. `POST /v1/repository/bootstrap/cancel` aborts an
 active run by ID; late provider output is discarded. Failed or cancelled scans
-preserve partial proposals and checkpoints and require explicit retry.
+preserve partial proposals and require an explicit retry, which creates a new
+run over the confirmed scope rather than resuming execution checkpoints.
 Declining, cancellation and completion are persisted.
+Status includes processed/selected file counts, extracted output count, attempt
+limits, retry usage, and whether the output or time limit was reached. Standard
+and expanded scans cap provider responses at 2,048 output tokens and allow
+400/800 candidate outputs within 5/10 minutes per attempt, respectively;
+expanded limits require explicit confirmation. Failed runs allow at most
+three retries; an explicit rerun after completion does not consume that limit.
 Root aliases share decisions and scan ownership. JSON and SQLite databases
 retain separate scan decisions/checkpoints; changing backends requires its own
 consent and cannot reuse proposals/checkpoints from the other database.
@@ -106,7 +113,9 @@ not scan authorization. The seven MCP tools remain unchanged; consent is a CLI
 or review-UI action.
 
 Candidate and memory `source.repository` optionally contain `filePath`,
-`startLine`, `endLine`, `snapshotCommit`, `observedAt`, `attribution: line_history`,
+`startLine`, `endLine`, `snapshotCommit`, `observedAt`,
+`evidenceClassification: documented_intent|observed_implementation|inference`,
+`attribution: line_history`,
 `historyStatus: available|shallow|unavailable`, `commits` (SHA and commit time),
 `pullRequestStatus: resolved|not_requested|unavailable`, and `pullRequests`
 (number, URL, merge time). The evidence identifies changes to supporting lines,

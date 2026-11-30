@@ -73,13 +73,16 @@ export class AnthropicMemoryExtractor implements MemoryExtractor {
     for (const chunk of chunks) {
       const chunkIndex = chunks.indexOf(chunk);
       try {
-        const response = await this.client.messages.create({
+        const request = {
           model: this.model,
-          max_tokens: 4096,
+          max_tokens: 2048,
           system: systemPrompt,
           messages: [{ role: "user", content: buildUserPrompt(chunk, repository) }],
           temperature: 0.2,
-        }, input.signal ? { signal: input.signal } : undefined);
+        } satisfies Parameters<AnthropicClient["messages"]["create"]>[0];
+        const response = input.signal
+          ? await this.client.messages.create(request, { signal: input.signal })
+          : await this.client.messages.create(request);
 
         const textBlock = response.content.find((block) => block.type === "text");
         const rawContent = textBlock?.text;

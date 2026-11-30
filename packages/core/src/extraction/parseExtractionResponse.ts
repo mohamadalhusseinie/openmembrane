@@ -6,6 +6,8 @@ import {
   memoryTypes,
   recommendedActions,
   sensitivityValues,
+  repositoryEvidenceClassifications,
+  type RepositoryEvidenceClassification,
   type Confidence,
   type MemoryCandidate,
   type MemoryScope,
@@ -81,7 +83,13 @@ export function parseExtractionResponse(
     if (options?.tool !== undefined) {
       source.tool = options.tool;
     }
-    if (options?.repository && typeof rec.excerpt === "string") source.excerpt = rec.excerpt;
+    if (options?.repository) {
+      if (!isRepositoryEvidenceClassification(rec.evidenceClassification)) {
+        throw invalidRepositoryResponse();
+      }
+      source.evidenceClassification = rec.evidenceClassification;
+      if (typeof rec.excerpt === "string") source.excerpt = rec.excerpt;
+    }
 
     results.push({
       id: createId("cand"),
@@ -116,4 +124,9 @@ function invalidRepositoryResponse(): OpenMembraneError {
     code: "EXTRACTION_PROVIDER_ERROR",
     message: "The repository extractor returned invalid JSON; retry with a compatible model.",
   });
+}
+
+function isRepositoryEvidenceClassification(value: unknown): value is RepositoryEvidenceClassification {
+  return typeof value === "string" &&
+    repositoryEvidenceClassifications.some(classification => classification === value);
 }

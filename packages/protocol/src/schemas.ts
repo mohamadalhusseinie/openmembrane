@@ -34,6 +34,7 @@ export const memorySourceSchema = z.object({
   transcriptHash: text.optional(),
   repository: z.object({
     runId: text.optional(),
+    evidenceClassification: z.enum(["documented_intent", "observed_implementation", "inference"]).optional(),
     filePath: text,
     startLine: z.number().int().positive(), endLine: z.number().int().positive(),
     snapshotCommit: z.string().regex(/^[a-f0-9]{40,64}$/), observedAt: z.iso.datetime(),
@@ -54,6 +55,10 @@ export const repositoryBootstrapStatusSchema = z.object({
     tracked: z.boolean(), modified: z.boolean(), category: text,
   })).max(500),
   omittedFiles: count,
+  processedFileCount: count.optional(), plannedFileCount: count.optional(),
+  extractedCandidateCount: count.optional(), maxCandidates: count.optional(),
+  maxDurationSeconds: count.optional(), retryCount: count.optional(), maxRetries: count.optional(),
+  outputLimitReached: z.boolean().optional(), timeLimitExceeded: z.boolean().optional(),
 });
 export const repositoryBootstrapPlanSchema = z.object({
   selectionToken: z.string().regex(/^[a-f0-9]{64}$/), snapshotCommit: z.string().regex(/^[a-f0-9]{40,64}$/),

@@ -67,7 +67,9 @@ async function fixture(backend: "json" | "sqlite" = "json") {
   const state = await service.projectState({ projectRoot: root, projectId: "project-a", storageBackend: backend });
   const extract = vi.fn(async (_input: Parameters<MemoryExtractor["extract"]>[0]): Promise<MemoryCandidate[]> => [candidate({
     type: "domain_knowledge", content: "An order's quantity limit is 10.", confidence: "high",
-    sensitivity: "confidential", source: { kind: "session", excerpt: "export const maxOrderQuantity = 10;" },
+    sensitivity: "confidential", source: {
+      kind: "session", excerpt: "export const maxOrderQuantity = 10;", evidenceClassification: "observed_implementation",
+    },
   })]);
   const realRunner = new ExecFileCommandRunner();
   const run = vi.fn(async (command: Command) => command.executable === "gh"
@@ -135,10 +137,85 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
     await bootstrap.cancel(activeStatus.runId!);
     finishExtraction([candidate({
       content: "The maximum order quantity is 10.",
-      source: { kind: "session", excerpt: "export const maxOrderQuantity = 10;" },
+      source: { kind: "session", excerpt: "export const maxOrderQuantity = 10;", evidenceClassification: "observed_implementation" },
     })]);
     await expect(decision).resolves.toMatchObject({ state: "cancelled" });
     expect(await state.pendingCandidateStore.list("project-a")).toEqual([]);
+  });
+
+  it("bounds candidate output and preserves the partial result when the limit is reached", async () => {
+    const { state, root, git, sha, run } = await fixture();
+    const excerpts = Array.from({ length: 401 }, (_, index) => `export const rule${index} = ${index};`);
+    await writeFile(join(root, "facts.md"), excerpts.join("\n") + "\n");
+    await git("add", "facts.md");
+    await git("-c", "commit.gpgSign=false", "commit", "-m", "Add repository facts");
+    run.mockImplementation(async command => {
+      if (command.executable === "git" && command.args[0] === "blame") {
+        return { exitCode: 0, stdout: `${sha} 1 1\ncommitter-time 1577934245\n`, stderr: "" };
+      }
+      if (command.executable === "git" && command.args[0] === "rev-parse" && command.args[1] === "--is-shallow-repository") {
+        return { exitCode: 0, stdout: "false\n", stderr: "" };
+      }
+      return new ExecFileCommandRunner().run(command);
+    });
+    const extract = vi.fn(async (): Promise<MemoryCandidate[]> => excerpts.map((excerpt, index) => candidate({
+      content: `Repository rule ${index} has value ${index}.`,
+      source: { kind: "session", excerpt, evidenceClassification: "observed_implementation" },
+    })));
+    const bootstrap = new RepositoryBootstrapService(state, config, () => ({ extract }), { run });
+    const status = await bootstrap.status();
+    const plan = await bootstrap.plan({ selectedPaths: ["facts.md"] });
+    const result = await bootstrap.decide({
+      decision: "accept", consentToken: status.consentToken, selectionToken: plan.selectionToken,
+      selectedPaths: ["facts.md"],
+    });
+    expect(result).toMatchObject({
+      state: "failed", extractedCandidateCount: 400, maxCandidates: 400,
+      outputLimitReached: true, processedFileCount: 1, plannedFileCount: 1,
+    });
+  });
+
+  it("caps explicit retries after repeated extraction failures", async () => {
+    const { state, run } = await fixture();
+    const extract = vi.fn(async () => { throw new Error("provider unavailable"); });
+    const bootstrap = new RepositoryBootstrapService(state, config, () => ({ extract }), { run });
+    let status = await bootstrap.status();
+    let plan = await bootstrap.plan({ selectedPaths: ["rules.ts"] });
+    const decide = (decision: "accept" | "retry") => bootstrap.decide({
+      decision, consentToken: status.consentToken, selectionToken: plan.selectionToken,
+      selectedPaths: ["rules.ts"],
+    });
+    await expect(decide("accept")).rejects.toThrow("provider unavailable");
+    for (let retry = 0; retry < 3; retry++) {
+      status = await bootstrap.status();
+      plan = await bootstrap.plan({ selectedPaths: ["rules.ts"] });
+      await expect(decide("retry")).rejects.toThrow("provider unavailable");
+    }
+    status = await bootstrap.status();
+    plan = await bootstrap.plan({ selectedPaths: ["rules.ts"] });
+    expect(status).toMatchObject({ retryCount: 3, maxRetries: 3 });
+    await expect(decide("retry")).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+    expect(extract).toHaveBeenCalledTimes(4);
+  });
+
+  it("allows an explicit new run after completion without duplicating pending knowledge", async () => {
+    const { state, bootstrap, extract } = await fixture();
+    const initialStatus = await bootstrap.status();
+    const initialPlan = await bootstrap.plan({ selectedPaths: ["rules.ts"] });
+    const first = await bootstrap.decide({
+      decision: "accept", consentToken: initialStatus.consentToken,
+      selectionToken: initialPlan.selectionToken, selectedPaths: ["rules.ts"],
+    });
+    const rerunStatus = await bootstrap.status();
+    const rerunPlan = await bootstrap.plan({ selectedPaths: ["rules.ts"] });
+    const rerun = await bootstrap.decide({
+      decision: "retry", consentToken: rerunStatus.consentToken,
+      selectionToken: rerunPlan.selectionToken, selectedPaths: ["rules.ts"],
+    });
+    expect(rerun).toMatchObject({ state: "completed", retryCount: 0, pendingCount: 0 });
+    expect(rerun.runId).not.toBe(first.runId);
+    expect(extract).toHaveBeenCalledTimes(2);
+    expect(await state.pendingCandidateStore.list("project-a")).toHaveLength(1);
   });
 
   it.each(["llm", "anthropic"] as const)("pins the consented %s SDK endpoint despite hidden environment overrides", async provider => {
@@ -244,6 +321,7 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
     expect(pending.source.excerpt).toBeUndefined();
     expect(pending.source.repository).toMatchObject({
       filePath: "rules.ts", startLine: 1, endLine: 1, snapshotCommit: sha, attribution: "line_history",
+      evidenceClassification: "observed_implementation",
       historyStatus: "available", commits: [{ sha, committedAt: "2020-01-02T03:04:05.000Z" }],
       pullRequestStatus: "resolved", pullRequests: [{ number: 7, url: "https://github.com/example/project/pull/7" }],
     });
@@ -278,7 +356,7 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
     }
     extract.mockResolvedValueOnce([candidate({
       content: "An order's quantity limit is 10.",
-      source: { kind: "session", excerpt },
+      source: { kind: "session", excerpt, evidenceClassification: "observed_implementation" },
     })]);
     expect(await bootstrap.decide({
       decision: "accept", consentToken: (await bootstrap.status()).consentToken, lookupPullRequests: true,
@@ -336,9 +414,9 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
       expect(input.transcript).not.toContain("BEGIN PRIVATE KEY");
       expect(input.transcript).not.toContain("sk-proj-");
       return [
-        candidate({ content: "Orders have a maximum quantity of 10.", source: { kind: "session", excerpt: "export const maxOrderQuantity = 10;" } }),
-        candidate({ content: "Unsafe metadata should be discarded.", reason: "sk-proj-abcdefghijklmnopqrstuvwxyz123456", source: { kind: "session", excerpt: "export const maxOrderQuantity = 10;" } }),
-        candidate({ content: "An invented fact cannot be supported.", source: { kind: "session", excerpt: "invented source evidence" } }),
+        candidate({ content: "Orders have a maximum quantity of 10.", source: { kind: "session", excerpt: "export const maxOrderQuantity = 10;", evidenceClassification: "observed_implementation" } }),
+        candidate({ content: "Unsafe metadata should be discarded.", reason: "sk-proj-abcdefghijklmnopqrstuvwxyz123456", source: { kind: "session", excerpt: "export const maxOrderQuantity = 10;", evidenceClassification: "observed_implementation" } }),
+        candidate({ content: "An invented fact cannot be supported.", source: { kind: "session", excerpt: "invented source evidence", evidenceClassification: "inference" } }),
       ];
     });
 
@@ -356,7 +434,7 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
     const secret = 'password = "fixture-only-password"';
     extract.mockResolvedValueOnce([candidate({
       content: "An order's quantity limit is 10.",
-      source: { kind: "session", excerpt: "export const maxOrderQuantity = 10;" },
+      source: { kind: "session", excerpt: "export const maxOrderQuantity = 10;", evidenceClassification: "observed_implementation" },
       ...(field === "reason" ? { reason: secret } : { tags: [secret] }),
     })]);
     expect(await bootstrap.decide({ decision: "accept", consentToken: (await bootstrap.status()).consentToken }))
@@ -384,7 +462,7 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
       .toMatchObject({ state: "completed", scannedFiles: 2 });
   });
 
-  it("reports extraction failure and retries without reprocessing completed files", async () => {
+  it("reports partial failure and starts an explicit retry as a deduplicated new run", async () => {
     const { state, root, git, run } = await fixture();
     await writeFile(join(root, "other.ts"), "export const shippingDays = 3;\n");
     await git("add", "other.ts");
@@ -394,17 +472,20 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
       if (input.transcript?.includes("maxOrderQuantity") && fail) throw new Error("Provider unavailable");
       return [candidate({
         content: input.transcript?.includes("shippingDays") ? "Shipping takes three days." : "The maximum order quantity is 10.",
-        source: { kind: "session", excerpt: input.transcript!.trim() },
+        source: { kind: "session", excerpt: input.transcript!.trim(), evidenceClassification: "observed_implementation" },
       })];
     });
     const bootstrap = scopedBootstrap(new RepositoryBootstrapService(state, config, () => ({ extract }), { run }));
     const status = await bootstrap.status();
     await expect(bootstrap.decide({ decision: "accept", consentToken: status.consentToken })).rejects.toThrow("Provider unavailable");
-    expect(await bootstrap.status()).toMatchObject({ state: "failed", pendingCount: 1, scannedFiles: 1 });
+    const partial = await bootstrap.status();
+    expect(partial).toMatchObject({ state: "failed", pendingCount: 1, scannedFiles: 1 });
     expect((await state.diagnosticsLogStore.list("project-a")).some(event => event.code === "REPOSITORY_SCAN_FAILED")).toBe(true);
     fail = false;
-    expect(await bootstrap.decide({ decision: "retry", consentToken: status.consentToken })).toMatchObject({ state: "completed", pendingCount: 2 });
-    expect(extract.mock.calls.filter(([input]) => input.transcript?.includes("shippingDays"))).toHaveLength(1);
+    const retried = await bootstrap.decide({ decision: "retry", consentToken: partial.consentToken });
+    expect(retried).toMatchObject({ state: "completed", pendingCount: 1, scannedFiles: 2, retryCount: 1 });
+    expect(retried.runId).not.toBe(partial.runId);
+    expect(extract.mock.calls.filter(([input]) => input.transcript?.includes("shippingDays"))).toHaveLength(2);
   });
 
   it("merges overlapping secret matches without corrupting subsequent evidence", async () => {
@@ -418,7 +499,7 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
       expect(input.transcript).toContain("\nexport const maxOrderQuantity = 10;\n");
       return [candidate({
         content: "Orders have a maximum quantity of 10.",
-        source: { kind: "session", excerpt: "export const maxOrderQuantity = 10;" },
+        source: { kind: "session", excerpt: "export const maxOrderQuantity = 10;", evidenceClassification: "observed_implementation" },
       })];
     });
     const bootstrap = scopedBootstrap(new RepositoryBootstrapService(state, config, () => ({ extract }), { run }));

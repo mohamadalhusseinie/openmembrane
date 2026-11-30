@@ -62,6 +62,7 @@ export class LlmMemoryExtractor implements MemoryExtractor {
       try {
         const request: ChatCompletionCreateParamsNonStreaming = {
           model: this.model,
+          max_tokens: 2048,
           messages: [
             { role: "system", content: systemPrompt },
             { role: "user", content: buildUserPrompt(chunk, repository) },

@@ -143,6 +143,8 @@ the evidence location, not the model's interpretation. Provider-returned
 content, reasons, tags and excerpts are checked as decoded strings, before JSON
 serialization can obscure quoted credential assignments. Every retained fact
 requires human review; bootstrapping never activates or replaces memory.
+The model's documented-intent/observed-implementation/inference label describes
+its evidence interpretation, not verified stakeholder intent or approval.
 Conflicting repository proposals cannot be approved while the conflict remains
 active, including through the existing whole-queue bulk approval action.
 

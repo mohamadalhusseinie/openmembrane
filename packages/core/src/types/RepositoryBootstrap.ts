@@ -13,6 +13,10 @@ export interface RepositoryBootstrapRecord {
   selectionToken?: string;
   budget?: "standard" | "expanded";
   source?: "snapshot" | "working_tree";
+  retryCount?: number;
+  extractedCandidateCount?: number;
+  outputLimitReached?: boolean;
+  timeLimitExceeded?: boolean;
   processedFiles: string[];
   scannedFiles: number;
   skippedFiles: number;
@@ -35,6 +39,15 @@ export interface RepositoryBootstrapStatus {
   rejectedCount: number;
   availableFiles: RepositoryBootstrapPlan["files"];
   omittedFiles: number;
+  processedFileCount?: number;
+  plannedFileCount?: number;
+  extractedCandidateCount?: number;
+  maxCandidates?: number;
+  maxDurationSeconds?: number;
+  retryCount?: number;
+  maxRetries?: number;
+  outputLimitReached?: boolean;
+  timeLimitExceeded?: boolean;
 }
 
 export interface RepositoryBootstrapDecision {

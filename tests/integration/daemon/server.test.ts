@@ -86,6 +86,7 @@ describe("daemon HTTP protocol", { timeout: process.platform === "win32" ? 15_00
         res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ memories: [{
           content: "Orders have a maximum quantity of ten.", type: "domain_knowledge", confidence: "high",
           excerpt: "export const maxOrderQuantity = 10;",
+          evidenceClassification: "observed_implementation",
         }] }) } }] }));
       };
     });
@@ -157,7 +158,8 @@ describe("daemon HTTP protocol", { timeout: process.platform === "win32" ? 15_00
       expect((await api.getProjectRules()).repositoryBootstrap).toBeUndefined();
       expect(await api.listMemories()).toMatchObject([{ content: "Use isolated integration fixtures for every daemon test." }]);
       expect((await api.listMemoryCandidates())[0]?.source.repository).toMatchObject({
-        filePath: "rules.ts", startLine: 1, endLine: 1, pullRequestStatus: "not_requested",
+        filePath: "rules.ts", startLine: 1, endLine: 1,
+        evidenceClassification: "observed_implementation", pullRequestStatus: "not_requested",
       });
     } finally {
       releaseProvider();

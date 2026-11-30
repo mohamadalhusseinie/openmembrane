@@ -12,12 +12,17 @@ import { RepositoryScanner, repositoryScanLimits } from "./RepositoryScanner";
 import type { CommandRunner } from "./collaboration/GitHubCli";
 
 type SerializePersistence = <T>(operation: () => Promise<T>) => Promise<T>;
+const bootstrapLimits = {
+  standard: { candidates: 400, durationMs: 5 * 60_000 },
+  expanded: { candidates: 800, durationMs: 10 * 60_000 },
+} as const;
+const maxRetries = 3;
 
 export class RepositoryBootstrapService {
   private readonly store: RepositoryBootstrapStore;
   private readonly scanner: RepositoryScanner;
   private active = false;
-  private activeRun: { runId: string; controller: AbortController } | undefined;
+  private activeRun: { runId: string; controller: AbortController; timedOut: boolean } | undefined;
 
   constructor(
     private readonly project: Pick<ProjectState, "storageDir" | "storageBackend" | "projectRoot" | "defaultProjectId" | "pipeline" | "diagnosticsLogStore" | "relationshipService">,
@@ -55,18 +60,30 @@ export class RepositoryBootstrapService {
       failed: "Repository scan failed or was interrupted. Partial proposals remain pending; retry explicitly.",
       cancelled: "Repository scan was cancelled. Partial proposals remain pending for review.",
     };
+    const limits = bootstrapLimits[record?.budget ?? "standard"];
     const reportedSnapshot = ["completed", "running", "failed", "cancelled"].includes(state) ? record?.snapshotCommit : snapshot;
     return {
       state, ...(record?.runId ? { runId: record.runId } : {}), source, consentToken: token,
       ...(reportedSnapshot ? { snapshotCommit: reportedSnapshot } : {}),
       extractionDestination: destination, canScan: snapshot !== undefined && enabled,
-      message: state === "completed" || state === "declined" || state === "failed" ? messages[state]
+      message: record?.timeLimitExceeded ? "Repository scan reached its time limit. Partial proposals remain pending; retry explicitly."
+        : record?.outputLimitReached ? "Repository scan reached its candidate limit. Partial proposals remain pending; review them or retry explicitly."
+        : state === "completed" || state === "declined" || state === "failed" ? messages[state]
         : !snapshot ? "A committed Git repository root is required; no repository scan was performed."
         : !enabled ? "Configure a local or explicitly authorized LLM extractor in the daemon, then return to approve the repository scan."
           : messages[state],
       scannedFiles: record?.scannedFiles ?? 0, skippedFiles: record?.skippedFiles ?? 0,
       pendingCount: record?.pendingCount ?? 0, rejectedCount: record?.rejectedCount ?? 0,
       availableFiles: preview.files, omittedFiles: preview.omitted,
+      processedFileCount: record?.processedFiles.length ?? 0,
+      plannedFileCount: record?.selectedPaths?.length ?? 0,
+      extractedCandidateCount: record?.extractedCandidateCount ?? 0,
+      maxCandidates: limits.candidates,
+      maxDurationSeconds: limits.durationMs / 1000,
+      retryCount: record?.retryCount ?? 0,
+      maxRetries,
+      outputLimitReached: record?.outputLimitReached ?? false,
+      timeLimitExceeded: record?.timeLimitExceeded ?? false,
     };
   }
 
@@ -134,21 +151,35 @@ export class RepositoryBootstrapService {
     if ("status" in admitted) return admitted.status;
     const record = admitted.record;
     const controller = new AbortController();
-    this.activeRun = { runId: record.runId!, controller };
+    const run = { runId: record.runId!, controller, timedOut: false };
+    this.activeRun = run;
+    const timeout = setTimeout(() => {
+      run.timedOut = true;
+      controller.abort();
+    }, bootstrapLimits[record.budget ?? "standard"].durationMs);
     try {
       await this.scan(record, serialize, controller.signal);
       await serialize(async () => {
-        record.state = controller.signal.aborted ? "cancelled" : "completed";
+        record.state = controller.signal.aborted ? (run.timedOut ? "failed" : "cancelled")
+          : record.outputLimitReached ? "failed" : "completed";
+        if (run.timedOut) record.timeLimitExceeded = true;
         record.updatedAt = nowIso();
         await this.store.save(record);
       });
+      if (run.timedOut) {
+        await this.diagnostic("warning", "REPOSITORY_SCAN_TIME_LIMIT", "Repository extraction reached its time limit. Partial proposals remain pending for review.");
+      }
     } catch (error) {
       if (controller.signal.aborted) {
         await serialize(async () => {
-          record.state = "cancelled";
+          record.state = run.timedOut ? "failed" : "cancelled";
+          if (run.timedOut) record.timeLimitExceeded = true;
           record.updatedAt = nowIso();
           await this.store.save(record);
         });
+        if (run.timedOut) {
+          await this.diagnostic("warning", "REPOSITORY_SCAN_TIME_LIMIT", "Repository extraction reached its time limit. Partial proposals remain pending for review.");
+        }
         return this.status(input.source);
       }
       await serialize(async () => {
@@ -159,6 +190,7 @@ export class RepositoryBootstrapService {
       });
       throw error;
     } finally {
+      clearTimeout(timeout);
       this.active = false;
       this.activeRun = undefined;
     }
@@ -199,21 +231,24 @@ export class RepositoryBootstrapService {
       throw invalid("The repository snapshot or extraction destination changed. Read the scan status and confirm consent again.");
     }
     if (!status.canScan || !status.snapshotCommit) throw invalid(status.message);
-    if (status.state === "completed") return { status };
+    if (status.state === "completed" && input.decision !== "retry") return { status };
     if (status.state !== "consent_required" && input.decision !== "retry") {
-      throw invalid("Use an explicit retry to resume a failed or previously declined repository scan.");
+      throw invalid("Use an explicit retry to start a new repository scan after the initial decision.");
     }
     const previous = await this.store.read();
-    const resume = previous?.consentToken === status.consentToken &&
-      previous.selectionToken === input.selectionToken;
+    const sameFailedScope = previous?.selectionToken === input.selectionToken && previous?.state !== "completed";
+    const retryCount = input.decision === "retry" && sameFailedScope
+      ? (previous?.retryCount ?? 0) + 1 : 0;
+    if (retryCount > maxRetries) throw invalid(`Repository scans are limited to ${maxRetries} explicit retries.`);
     const record: RepositoryBootstrapRecord = {
-      ...(resume && previous ? previous : this.emptyRecord()),
+      ...this.emptyRecord(),
       state: "running", consentToken: status.consentToken, snapshotCommit: status.snapshotCommit,
-      runId: resume && previous?.runId ? previous.runId : createId("run"),
+      runId: createId("run"),
       selectionToken: plan!.selectionToken, selectedPaths: input.selectedPaths!,
       contentHashes: Object.fromEntries(plan!.files.map(file => [file.path, file.contentHash])),
       budget: plan!.budget, source: plan!.source,
-      lookupPullRequests: input.lookupPullRequests === true, updatedAt: nowIso(),
+      lookupPullRequests: input.lookupPullRequests === true, retryCount,
+      updatedAt: nowIso(),
     };
     await this.store.save(record);
     this.active = true;
@@ -227,10 +262,16 @@ export class RepositoryBootstrapService {
     const providerDiagnostics: ExtractionDiagnostics[] = [];
     const extractor = this.extractor((diagnostics) => { providerDiagnostics.push(diagnostics); });
     const secretDetector = new SecretDetector();
+    const candidateLimit = bootstrapLimits[record.budget ?? "standard"].candidates;
     const prCache = new Map<string, Awaited<ReturnType<RepositoryScanner["pullRequests"]>>>();
     for (const path of paths) {
       if (signal.aborted) return;
       if (record.processedFiles.includes(path)) continue;
+      if ((record.extractedCandidateCount ?? 0) >= candidateLimit) {
+        record.outputLimitReached = true;
+        await serialize(() => this.store.save(record));
+        return;
+      }
       const workingFile = workingTree
         ? await this.scanner.readWorkingFile(path, record.budget === "expanded" ? 128 * 1024 : repositoryScanLimits.fileBytes)
         : undefined;
@@ -279,11 +320,15 @@ export class RepositoryBootstrapService {
         });
       }
       if (signal.aborted) return;
+      const remainingCandidates = Math.max(0, candidateLimit - (record.extractedCandidateCount ?? 0));
+      const boundedCandidates = extracted.slice(0, remainingCandidates);
+      record.extractedCandidateCount = (record.extractedCandidateCount ?? 0) + boundedCandidates.length;
+      if (boundedCandidates.length < extracted.length) record.outputLimitReached = true;
       const verified: MemoryCandidate[] = [];
-      for (const candidate of extracted) {
+      for (const candidate of boundedCandidates) {
         const excerpt = candidate.source.excerpt;
         const offset = excerpt ? text.indexOf(excerpt) : -1;
-        if (!excerpt || excerpt.trim().length < 10 || excerpt.length > 280 || offset < 0 ||
+        if (!candidate.source.evidenceClassification || !excerpt || excerpt.trim().length < 10 || excerpt.length > 280 || offset < 0 ||
           text.indexOf(excerpt, offset + 1) !== -1 ||
           [candidate.content, candidate.reason, ...candidate.tags, excerpt].some(value => secretDetector.containsSecretInAnyCase(value))) {
           record.rejectedCount++;
@@ -321,6 +366,7 @@ export class RepositoryBootstrapService {
             kind: "import", tool: "repository-bootstrap",
             repository: {
               ...(record.runId ? { runId: record.runId } : {}),
+              evidenceClassification: candidate.source.evidenceClassification,
               filePath: path, startLine, endLine, snapshotCommit: snapshot, observedAt: nowIso(),
               ...(workingFile ? { contentHash: workingFile.contentHash, workingTree: true } : {}),
               attribution: "line_history", ...history, pullRequestStatus, pullRequests: prs,

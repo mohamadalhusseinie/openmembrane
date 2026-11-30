@@ -26,6 +26,13 @@ export function sensitivityRank(s: Sensitivity): number {
 export const confidenceValues = ["low", "medium", "high"] as const;
 export type Confidence = (typeof confidenceValues)[number];
 
+export const repositoryEvidenceClassifications = [
+  "documented_intent",
+  "observed_implementation",
+  "inference",
+] as const;
+export type RepositoryEvidenceClassification = (typeof repositoryEvidenceClassifications)[number];
+
 export const memoryScopes = [
   "global",
   "frontend",
@@ -45,9 +52,11 @@ export interface MemorySource {
   sessionId?: string;
   tool?: string;
   excerpt?: string;
+  evidenceClassification?: RepositoryEvidenceClassification;
   transcriptHash?: string;
   repository?: {
     runId?: string;
+    evidenceClassification?: RepositoryEvidenceClassification;
     filePath: string;
     startLine: number;
     endLine: number;

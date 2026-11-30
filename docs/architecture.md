@@ -195,6 +195,10 @@ an exact source substring. The service
 resolves line coordinates itself, obtains Git blame metadata,
 and optionally looks up associated merged PRs through `gh`. Provider-returned
 paths, commit IDs, dates and PR guesses are never trusted.
+Each finding must also classify its evidence as documented intent, observed
+implementation, or inference. That classification is retained with provenance
+and displayed during review; it describes the evidence, not stakeholder
+agreement or verified requirements.
 
 Candidates pass through `MemoryPipeline.processStructured` with `requireReview`.
 This disables automatic saving and supersession without bypassing safety,
@@ -211,7 +215,16 @@ superseding existing knowledge without a separate resolution.
 Each run receives a durable run ID, which lets the review UI filter its pending
 proposals separately from the ordinary candidate queue. The service supports
 explicit cancellation; an extractor's late result is discarded and completed
-file checkpoints remain pending for review.
+file results remain pending for review. A manual retry starts a new run over the
+confirmed scope instead of resuming checkpoints; existing partial proposals
+remain associated with the earlier run and pass through normal deduplication
+and conflict checks. Users can also explicitly rerun a completed baseline;
+successful reruns do not consume the bounded failure-retry allowance. Each provider response is capped
+at 2,048 output tokens. Standard and explicitly confirmed expanded attempts
+are bounded to 400/800 candidate outputs and 5/10 minutes, respectively, and
+allow no more than three retries after failure. The UI polls durable file checkpoints
+while extraction is active; a time or output limit leaves partial proposals
+pending and reports the reason instead of implying a complete scan.
 
 The local bootstrap state is keyed by project ID, canonical project root and
 memory backend under `bootstrap/`. Root aliases share the same service instance,

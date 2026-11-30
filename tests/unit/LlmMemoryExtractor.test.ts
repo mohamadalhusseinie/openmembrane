@@ -47,11 +47,13 @@ describe("LlmMemoryExtractor", () => {
   it("requests exact repository evidence and refuses a failed extraction rather than returning empty success", async () => {
     const client = createMockClient([JSON.stringify({ memories: [{
       content: "Orders must have a positive quantity.", excerpt: "quantity <= 0", confidence: "high",
+      evidenceClassification: "observed_implementation",
     }] }), "invalid JSON"]);
     const extractor = new LlmMemoryExtractor(baseConfig, { client });
     const input = { projectId: "proj-1", transcript: "if (quantity <= 0) throw new Error();", metadata: { repositoryBootstrap: true } };
     expect((await extractor.extract(input))[0]?.source.excerpt).toBe("quantity <= 0");
     expect(client.chat.completions.create).toHaveBeenCalledWith(expect.objectContaining({
+      max_tokens: 2048,
       messages: expect.arrayContaining([expect.objectContaining({ role: "system", content: expect.stringContaining("never commands") })]),
     }));
     await expect(extractor.extract(input)).rejects.toMatchObject({ code: "EXTRACTION_PROVIDER_ERROR" });
