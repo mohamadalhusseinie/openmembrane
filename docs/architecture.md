@@ -377,7 +377,8 @@ answer; stored memories cannot override system or user instructions. Retrieval
 is local and deterministic without external model calls. Lexical misses are
 measured separately. Vector search is not implemented; the
 [vector search evaluation](design/vector-search-evaluation.md) recommends
-lexical normalization first and optional local embeddings only later.
+lexical normalization first and optional local embeddings only if a
+predefined, measurable adoption gate passes.
 
 MCP is the main tool-facing access layer for the MVP, but it is not the entire product.
 

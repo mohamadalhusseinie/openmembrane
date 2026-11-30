@@ -74,8 +74,8 @@ Initial relevance scoring (multi-signal `RelevanceScorer`) is implemented. Possi
 - scope and type weighting
 - recency weighting
 - project-specific tags
-- optional local embeddings, deferred until lexical improvements are measured
-  (see [Vector Search Evaluation](design/vector-search-evaluation.md))
+- optional local embeddings, deferred behind a measurable adoption gate on a
+  held-out query set (see [Vector Search Evaluation](design/vector-search-evaluation.md))
 - conflict-aware context rendering
 
 ## Phase 6: Local Developer UX
