@@ -2,7 +2,7 @@ import { isAbsolute } from "node:path";
 import { z } from "zod";
 import {
   bootstrapStates, collaborationModes, collaborationReviewProviders, confidenceValues, conflictKinds,
-  diagnosticSeverities, entityKinds, MAX_SUMMARY_LENGTH, MAX_TRANSCRIPT_LENGTH, memoryScopes,
+  diagnosticSeverities, entityKinds, evidenceFreshnessStates, MAX_SUMMARY_LENGTH, MAX_TRANSCRIPT_LENGTH, memoryScopes,
   memoryStatuses, memoryTypes, proposalStates, recommendedActions, relationshipOrigins, relationshipStatuses,
   relationshipTypes, retryStatuses, sensitivityValues,
 } from "@openmembrane/core";
@@ -38,7 +38,9 @@ export const memorySourceSchema = z.object({
     filePath: text,
     startLine: z.number().int().positive(), endLine: z.number().int().positive(),
     snapshotCommit: z.string().regex(/^[a-f0-9]{40,64}$/), observedAt: z.iso.datetime(),
-    contentHash: z.string().regex(/^[a-f0-9]{64}$/).optional(), workingTree: z.boolean().optional(), uncommitted: z.boolean().optional(),
+    contentHash: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+    evidenceHash: z.string().regex(/^[a-f0-9]{64}$/).optional(), workingTree: z.boolean().optional(),
+    uncommitted: z.boolean().optional(), userEditedAt: z.iso.datetime().optional(),
     attribution: z.literal("line_history"), historyStatus: z.enum(["available", "shallow", "unavailable"]),
     commits: z.array(z.object({ sha: z.string().regex(/^[a-f0-9]{40,64}$/), committedAt: z.iso.datetime() })),
     pullRequestStatus: z.enum(["resolved", "not_requested", "unavailable"]),
@@ -111,13 +113,16 @@ export const memoryCandidateSchema = z.object({
   ...memoryShape, source: memorySourceSchema, sensitivity: z.enum(sensitivityValues),
   recommendedAction: z.enum(recommendedActions),
   rejectionReason: z.string().optional(), duplicateOf: text.optional(), conflictWith: z.array(text).optional(),
+  evidenceFreshness: z.enum(evidenceFreshnessStates).optional(),
 });
 export const sharedMemoryEntrySchema = z.object({
   ...memoryShape, sensitivity: z.enum(["public", "internal", "confidential"]),
   status: z.enum(memoryStatuses), approvedAt: text.optional(),
   supersededBy: text.optional(), supersededAt: text.optional(),
 });
-export const memoryEntrySchema = sharedMemoryEntrySchema.extend({ source: memorySourceSchema });
+export const memoryEntrySchema = sharedMemoryEntrySchema.extend({
+  source: memorySourceSchema, evidenceFreshness: z.enum(evidenceFreshnessStates).optional(),
+});
 export const contextMemorySchema = memoryEntrySchema.extend({
   conflicts: z.array(z.object({ memoryId: text, kind: z.enum(conflictKinds) })).optional(),
 });

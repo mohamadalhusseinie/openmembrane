@@ -33,6 +33,9 @@ export const repositoryEvidenceClassifications = [
 ] as const;
 export type RepositoryEvidenceClassification = (typeof repositoryEvidenceClassifications)[number];
 
+export const evidenceFreshnessStates = ["unchanged", "changed", "missing", "unavailable"] as const;
+export type EvidenceFreshness = (typeof evidenceFreshnessStates)[number];
+
 export const memoryScopes = [
   "global",
   "frontend",
@@ -63,9 +66,13 @@ export interface MemorySource {
     snapshotCommit: string;
     observedAt: string;
     contentHash?: string;
+    /** SHA-256 of the redacted, LF-normalized evidence lines; never the source text itself. */
+    evidenceHash?: string;
     workingTree?: boolean;
     /** True when the evidence came from modified or untracked working-tree content; no Git attribution is claimed. */
     uncommitted?: boolean;
+    /** Set when a user edited the proposal or memory after extraction. */
+    userEditedAt?: string;
     attribution: "line_history";
     historyStatus: "available" | "shallow" | "unavailable";
     commits: Array<{ sha: string; committedAt: string }>;

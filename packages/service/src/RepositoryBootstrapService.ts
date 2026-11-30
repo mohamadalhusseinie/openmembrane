@@ -9,6 +9,7 @@ import { RepositoryBootstrapStore } from "@openmembrane/storage";
 import { createId, nowIso } from "@openmembrane/shared";
 import type { ProjectState } from "./factory";
 import { RepositoryScanner, repositoryScanLimits } from "./RepositoryScanner";
+import { evidenceFingerprint, redactRepositoryText } from "./repositoryEvidence";
 import type { CommandRunner } from "./collaboration/GitHubCli";
 
 type SerializePersistence = <T>(operation: () => Promise<T>) => Promise<T>;
@@ -315,18 +316,7 @@ export class RepositoryBootstrapService {
         ? await this.scanner.read(snapshot, path).catch(() => undefined)
         : undefined;
       const matchesSnapshot = committed !== undefined && committed.replace(/\r\n/g, "\n") === raw.replace(/\r\n/g, "\n");
-      let text = raw.replace(/\r\n/g, "\n");
-      const spans: Array<{ start: number; end: number }> = [];
-      for (const finding of secretDetector.scan(text)) {
-        const previous = spans[spans.length - 1];
-        if (previous && finding.start <= previous.end) previous.end = Math.max(previous.end, finding.end);
-        else spans.push({ start: finding.start, end: finding.end });
-      }
-      // Merged original spans keep coordinates stable for overlapping and multiline secrets.
-      for (const span of spans.reverse()) {
-        const newlines = text.slice(span.start, span.end).match(/\n/g)?.length ?? 0;
-        text = text.slice(0, span.start) + "[REDACTED:secret]" + "\n".repeat(newlines) + text.slice(span.end);
-      }
+      const text = redactRepositoryText(raw, secretDetector);
       let extracted: MemoryCandidate[];
       try {
         extracted = await extractor.extract({
@@ -367,6 +357,7 @@ export class RepositoryBootstrapService {
         }
         const startLine = text.slice(0, offset).split("\n").length;
         const endLine = startLine + excerpt.replace(/\n$/, "").split("\n").length - 1;
+        const evidenceHash = evidenceFingerprint(text, startLine, endLine);
         const history = !workingFile || matchesSnapshot
           ? await this.scanner.history(snapshot, path, startLine, endLine)
           : { historyStatus: "unavailable" as const, commits: [] };
@@ -400,6 +391,7 @@ export class RepositoryBootstrapService {
                 contentHash: workingFile.contentHash, workingTree: true,
                 ...(matchesSnapshot ? {} : { uncommitted: true }),
               } : {}),
+              ...(evidenceHash ? { evidenceHash } : {}),
               attribution: "line_history", ...history, pullRequestStatus, pullRequests: prs,
             },
           },
