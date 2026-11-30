@@ -33,7 +33,22 @@ for the retained tools and maintenance replacements.
 All CLI data commands accept `--project <id>` and
 `--output text|json|markdown`. Ingest retains its JSON default; context and
 management commands default to text. CLI failures exit nonzero and retain
-the daemon's safe error code and diagnostic ID.
+the daemon's safe error code and diagnostic ID. With `--output json`, a
+failure writes `{"error":{"code","message","diagnosticId","exitCode"}}` to
+stderr and leaves stdout empty. Client commands use these exit codes: `0`
+success, `1` unexpected failure (including request timeouts), `2` invalid
+usage or a policy refusal (for example `VALIDATION_ERROR`, `*_NOT_FOUND`,
+`SECRET_CANDIDATE`), `3` consent or confirmation required
+(`BOOTSTRAP_CONSENT_REQUIRED`), `4` prerequisite unavailable (daemon not
+running, `BOOTSTRAP_PREREQUISITE`, `EXTRACTION_CONFIG_ERROR`), `5` partial
+completion (a bootstrap run that reached a limit or completed with skipped
+files, or `candidates approve-all`
+with skipped candidates), and `6` a cancelled bootstrap run. Partial and
+cancelled results are still printed to stdout. The daemon returns
+`BOOTSTRAP_CONSENT_REQUIRED` for missing, stale, or changed consent and
+selection tokens or an unconfirmed expanded budget, and
+`BOOTSTRAP_PREREQUISITE` when no committed Git snapshot or enabled extractor
+is available; both use HTTP 422 like other validation refusals.
 Caller opt-outs (`OPENMEMBRANE_EXTRACTION_ENABLED=false` or
 `OPENMEMBRANE_EXTRACTION_PROVIDER=mock`) are carried to ingestion as
 `extractionEnabled: false`. The service then uses its local mock extractor
@@ -77,8 +92,8 @@ source, file omissions, active `runId`, and `state` (`consent_required`,
 `consentToken` (bound to the source), optional `snapshotCommit`,
 `extractionDestination`, `canScan`, `message`, optional `prerequisite`
 (`git_repository` for a non-Git folder, `initial_commit` for a repository
-without commits; no files are listed or scanned and planning fails with the
-same guidance), `scannedFiles`, `skippedFiles`, `pendingCount` and
+without commits; no files are listed or scanned and planning fails with
+`BOOTSTRAP_PREREQUISITE` and the same guidance), `scannedFiles`, `skippedFiles`, `pendingCount` and
 `rejectedCount`. Repository evidence may carry `uncommitted: true` when it came
 from a modified or untracked working-tree file; such evidence has a
 `contentHash`, `historyStatus: "unavailable"` and no commits.

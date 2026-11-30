@@ -360,6 +360,26 @@ extraction destination and bind the selected source/files to their preview.
 A successful initial scan is not repeated automatically. A client timeout does
 not itself cancel daemon work; explicitly cancel with the run ID when needed.
 
+Bootstrap commands are non-interactive and safe in CI, editor tasks, and other
+shells without a TTY: they never prompt, open a browser, or start the daemon.
+Consent and expanded budgets are given only through flags; when one is missing
+the command exits with code `3` and an actionable message before anything is
+scanned or sent. Use `--output json` for scripting: `status` returns
+`state`, `canScan`, `consentToken` and `extractionDestination`; `plan` returns
+`selectionToken`, the selected files and budget; `accept`/`retry` return the
+run status with `runId` and `state`. Errors are written to stderr as
+`{"error":{"code","message","diagnosticId","exitCode"}}`.
+
+| Exit code | Meaning |
+| --- | --- |
+| `0` | Success (including `status`, `decline`, and `cancel`) |
+| `1` | Unexpected failure, including a request timeout; check status before retrying |
+| `2` | Invalid usage, invalid request, or a request refused by policy |
+| `3` | Consent or confirmation required (missing/stale token or unconfirmed expanded budget) |
+| `4` | Prerequisite unavailable (daemon not running, no committed Git snapshot, no enabled extractor) |
+| `5` | Partial completion: the scan reached a time or output limit, completed with `skippedFiles` above zero, or `candidates approve-all` skipped candidates; results are still printed |
+| `6` | The repository scan was cancelled; partial proposals remain pending |
+
 Snapshot scans read a fixed `HEAD` without modifying working files, fetching
 history, or traversing submodules. Working-tree scans include only selected
 tracked or non-ignored untracked files; deleted tracked files are omitted.

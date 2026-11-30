@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { OpenMembraneError, SecretDetector } from "@openmembrane/core";
+import type { OpenMembraneErrorCode } from "@openmembrane/core";
 import type {
   ExtractionConfig, ExtractionDiagnostics, MemoryCandidate, MemoryExtractor, RepositoryBootstrapDecision,
   RepositoryBootstrapPlan,
@@ -120,11 +121,11 @@ export class RepositoryBootstrapService {
     source?: "snapshot" | "working_tree";
   }): Promise<RepositoryBootstrapPlan> {
     const snapshotCommit = await this.scanner.snapshot();
-    if (!snapshotCommit) throw invalid(prerequisiteMessages[await this.scanner.prerequisite()]);
+    if (!snapshotCommit) throw invalid(prerequisiteMessages[await this.scanner.prerequisite()], "BOOTSTRAP_PREREQUISITE");
     const budget = input.budget ?? "standard";
     const source = input.source ?? "working_tree";
     if (budget === "expanded" && input.confirmExpandedBudget !== true) {
-      throw invalid("Confirm the expanded scan budget explicitly before planning this selection.");
+      throw invalid("Confirm the expanded scan budget explicitly before planning this selection.", "BOOTSTRAP_CONSENT_REQUIRED");
     }
     const caps = budget === "expanded"
       ? { files: 200, fileBytes: 128 * 1024, totalBytes: 4 * 1024 * 1024 }
@@ -161,7 +162,7 @@ export class RepositoryBootstrapService {
     let plan: RepositoryBootstrapPlan | undefined;
     if (input.decision !== "decline") {
       if (!input.selectionToken || !input.selectedPaths) {
-        throw invalid("Preview and confirm a selected file scope before scanning the repository.");
+        throw invalid("Preview and confirm a selected file scope before scanning the repository.", "BOOTSTRAP_CONSENT_REQUIRED");
       }
       plan = await this.plan({
         selectedPaths: input.selectedPaths,
@@ -170,7 +171,7 @@ export class RepositoryBootstrapService {
         ...(input.source === undefined ? {} : { source: input.source }),
       });
       if (plan.snapshotCommit !== currentSnapshot || plan.selectionToken !== input.selectionToken) {
-        throw invalid("Selected file contents or scope changed. Review the refreshed preview and confirm again.");
+        throw invalid("Selected file contents or scope changed. Review the refreshed preview and confirm again.", "BOOTSTRAP_CONSENT_REQUIRED");
       }
     }
     const admitted = await serialize(() => this.admit(input, status, plan));
@@ -254,9 +255,9 @@ export class RepositoryBootstrapService {
       return { status: await this.status() };
     }
     if (input.consentToken !== status.consentToken) {
-      throw invalid("The repository snapshot or extraction destination changed. Read the scan status and confirm consent again.");
+      throw invalid("The repository snapshot or extraction destination changed. Read the scan status and confirm consent again.", "BOOTSTRAP_CONSENT_REQUIRED");
     }
-    if (!status.canScan || !plan) throw invalid(status.message);
+    if (!status.canScan || !plan) throw invalid(status.message, "BOOTSTRAP_PREREQUISITE");
     if (status.state === "completed" && input.decision !== "retry") return { status };
     if (status.state !== "consent_required" && input.decision !== "retry") {
       throw invalid("Use an explicit retry to start a new repository scan after the initial decision.");
@@ -303,7 +304,7 @@ export class RepositoryBootstrapService {
         : undefined;
       const raw = workingTree ? workingFile?.content : await this.scanner.read(snapshot, path);
       if (raw === undefined || (workingFile && workingFile.contentHash !== record.contentHashes?.[path])) {
-        if (workingTree) throw invalid("A selected file changed after preview. No updated source was submitted; refresh the scope and confirm again.");
+        if (workingTree) throw invalid("A selected file changed after preview. No updated source was submitted; refresh the scope and confirm again.", "BOOTSTRAP_CONSENT_REQUIRED");
         await serialize(async () => {
           record.skippedFiles++;
           record.processedFiles.push(path);
@@ -435,6 +436,6 @@ export class RepositoryBootstrapService {
   }
 }
 
-function invalid(message: string): OpenMembraneError {
-  return new OpenMembraneError({ code: "VALIDATION_ERROR", message });
+function invalid(message: string, code: OpenMembraneErrorCode = "VALIDATION_ERROR"): OpenMembraneError {
+  return new OpenMembraneError({ code, message });
 }
