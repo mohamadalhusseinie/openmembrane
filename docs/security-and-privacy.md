@@ -121,6 +121,11 @@ destination that is not allowed to receive your project code.
 The review UI keeps the current extraction destination and snapshot visible
 when offering initial acceptance or an explicit retry after decline/failure,
 so a changed destination can be reviewed before consent is renewed.
+Bootstrap pins the extractor's base URL to the displayed, consent-bound
+OpenMembrane configuration (or its explicit provider default). SDK-only
+`OPENAI_BASE_URL` and `ANTHROPIC_BASE_URL` variables cannot silently override
+that endpoint. Configure custom endpoints through
+`OPENMEMBRANE_EXTRACTION_BASE_URL`, including for Anthropic.
 
 The scanner does not read uncommitted changes, follow Git symlinks/submodules,
 fetch history, or execute repository scripts. Known secret filenames, generated

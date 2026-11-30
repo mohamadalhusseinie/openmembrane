@@ -99,7 +99,12 @@ export async function createProjectState(
     });
   }
 
-  const buildExtractor = (diagnostics = onDiagnostics): MemoryExtractor => createExtractor(extractionConfig, {
+  const bootstrapConfig = {
+    ...extractionConfig,
+    baseUrl: extractionConfig.baseUrl ?? (extractionConfig.provider === "anthropic"
+      ? "https://api.anthropic.com" : "https://api.openai.com/v1"),
+  };
+  const buildExtractor = (diagnostics = onDiagnostics, config = extractionConfig): MemoryExtractor => createExtractor(config, {
     onDiagnostics: diagnostics,
     providers: {
       llm: (config, opts) => new LlmMemoryExtractor(config, opts),
@@ -162,7 +167,7 @@ export async function createProjectState(
     githubTeamService,
   };
   const repositoryBootstrap = new RepositoryBootstrapService(
-    state, extractionConfig, (diagnostics) => buildExtractor(diagnostics), options.githubRunner ?? new ExecFileCommandRunner(),
+    state, bootstrapConfig, (diagnostics) => buildExtractor(diagnostics, bootstrapConfig), options.githubRunner ?? new ExecFileCommandRunner(),
   );
   return { ...state, repositoryBootstrap };
 }

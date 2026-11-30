@@ -48,6 +48,7 @@ export class AnthropicMemoryExtractor implements MemoryExtractor {
       options?.client ??
       (new Anthropic({
         apiKey: config.apiKey ?? "",
+        ...(config.baseUrl === undefined ? {} : { baseURL: config.baseUrl }),
       }) as unknown as AnthropicClient);
     this.model = config.model ?? "claude-sonnet-4-20250514";
     this.maxChunkCharacters = config.maxChunkCharacters;

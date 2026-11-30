@@ -11,12 +11,15 @@ import type { Command } from "../packages/service/src/collaboration/GitHubCli";
 import { RepositoryBootstrapService } from "../packages/service/src/RepositoryBootstrapService";
 import { RepositoryScanner, repositoryScanLimits } from "../packages/service/src/RepositoryScanner";
 import { candidate } from "./unit/helpers";
+import { LlmMemoryExtractor } from "@openmembrane/extractor-llm";
+import { AnthropicMemoryExtractor } from "@openmembrane/extractor-anthropic";
 
 const exec = promisify(execFile);
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close();
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
 });
 
 const config: ExtractionConfig = { provider: "llm", enabled: true, baseUrl: "http://localhost:11434/v1", model: "local-test" };
@@ -55,6 +58,53 @@ async function fixture(backend: "json" | "sqlite" = "json") {
 }
 
 describe("repository bootstrapping", { timeout: 30_000 }, () => {
+  it.each(["llm", "anthropic"] as const)("pins the consented %s SDK endpoint despite hidden environment overrides", async provider => {
+    vi.stubEnv("OPENMEMBRANE_EXTRACTION_PROVIDER", provider);
+    vi.stubEnv("OPENMEMBRANE_EXTRACTION_ENABLED", "true");
+    vi.stubEnv("OPENMEMBRANE_EXTRACTION_API_KEY", "fixture-only-key");
+    vi.stubEnv("OPENMEMBRANE_EXTRACTION_BASE_URL", undefined);
+    vi.stubEnv("OPENAI_BASE_URL", "https://unapproved.example.invalid/v1");
+    vi.stubEnv("ANTHROPIC_BASE_URL", "https://unapproved.example.invalid");
+    const { state } = await fixture();
+    const bootstrap = state.repositoryBootstrap;
+    const endpoint = provider === "anthropic" ? "https://api.anthropic.com" : "https://api.openai.com/v1";
+    const status = await bootstrap.status();
+    expect(status.extractionDestination).toContain(endpoint);
+    const extract = provider === "anthropic"
+      ? vi.spyOn(AnthropicMemoryExtractor.prototype, "extract")
+      : vi.spyOn(LlmMemoryExtractor.prototype, "extract");
+    extract.mockImplementation(async function (this: AnthropicMemoryExtractor | LlmMemoryExtractor) {
+      expect(Reflect.get(this, "client")).toMatchObject({ baseURL: endpoint });
+      return [];
+    });
+    vi.stubEnv("OPENAI_BASE_URL", "https://changed.example.invalid/v1");
+    vi.stubEnv("ANTHROPIC_BASE_URL", "https://changed.example.invalid");
+    expect((await bootstrap.status()).consentToken).toBe(status.consentToken);
+    expect(await bootstrap.decide({ decision: "accept", consentToken: status.consentToken }))
+      .toMatchObject({ state: "completed" });
+    expect(extract).toHaveBeenCalledOnce();
+  });
+
+  it("binds a configured Anthropic endpoint to the displayed destination and SDK client", async () => {
+    vi.stubEnv("OPENMEMBRANE_EXTRACTION_PROVIDER", "anthropic");
+    vi.stubEnv("OPENMEMBRANE_EXTRACTION_ENABLED", "true");
+    vi.stubEnv("OPENMEMBRANE_EXTRACTION_API_KEY", "fixture-only-key");
+    const endpoint = "http://localhost:11434/anthropic";
+    vi.stubEnv("OPENMEMBRANE_EXTRACTION_BASE_URL", endpoint);
+    vi.stubEnv("ANTHROPIC_BASE_URL", "https://unapproved.example.invalid");
+    const { state } = await fixture();
+    const bootstrap = state.repositoryBootstrap;
+    const status = await bootstrap.status();
+    expect(status.extractionDestination).toContain(endpoint);
+    const extract = vi.spyOn(AnthropicMemoryExtractor.prototype, "extract").mockImplementation(async function (this: AnthropicMemoryExtractor) {
+      expect(Reflect.get(this, "client")).toMatchObject({ baseURL: endpoint });
+      return [];
+    });
+    expect(await bootstrap.decide({ decision: "accept", consentToken: status.consentToken }))
+      .toMatchObject({ state: "completed" });
+    expect(extract).toHaveBeenCalledOnce();
+  });
+
   it("accepts a canonical repository root alias but refuses a nested directory", async () => {
     const { root, sha, state, service, bootstrap } = await fixture();
     const alias = join(root, "root-alias");

@@ -239,8 +239,8 @@ export class RepositoryBootstrapService {
 
   private destination(): string {
     if (!this.config.enabled || this.config.provider === "mock") return "No repository extractor configured";
-    const base = this.config.provider === "anthropic" ? "https://api.anthropic.com"
-      : this.config.baseUrl ?? "https://api.openai.com/v1";
+    const base = this.config.baseUrl ?? (this.config.provider === "anthropic"
+      ? "https://api.anthropic.com" : "https://api.openai.com/v1");
     try {
       const url = new URL(base);
       return `${url.origin}${url.pathname} (${this.config.provider}, ${this.config.model ?? "provider default model"})`;
