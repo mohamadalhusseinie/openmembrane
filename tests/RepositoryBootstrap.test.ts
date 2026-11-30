@@ -875,4 +875,4 @@ describe("repository bootstrap run history and outcomes", { timeout: 30_000 }, (
     release([]);
     await scan;
   });
-});
+});
