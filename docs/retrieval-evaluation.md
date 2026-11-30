@@ -12,7 +12,7 @@ Each query below has a **fixed** expected relevant ID set, independent of the re
 | --- | --- | --- | ---: | ---: |
 | exact | `vitest unit tests` | `rule_vitest` | 1 | 1 |
 | old-workspace | `pnpm workspace protocol` | `rule_workspace_protocol` | 0 (diagnostic) | 1 |
-| synonym | `credentials commits` | `rule_no_secrets` | 0 (diagnostic lexical miss) | 0 (lexical-only; revisit in #97) |
+| synonym | `credentials commits` | `rule_no_secrets` | 0 (diagnostic lexical miss) | 0 (lexical-only; see [vector search evaluation](design/vector-search-evaluation.md)) |
 | scope | `trace correlation`, scope `backend` | `rule_backend_trace` | 1 | 1 |
 | type | `trace correlation`, type `security_rule` (search only) | `rule_backend_trace` | 1 | 1 |
 | tag | `trace correlation`, tag `observability` (search only) | `rule_backend_trace` | 1 | 1 |
@@ -35,4 +35,4 @@ Run `npm test -- tests/retrievalEvaluation.test.ts` on the current revision to p
 | SQLite / context | `676e0c1` (old retrieval) | 0.600 | 0.080 | 0.754 | working tree (#144) | 0.800 | 0.100 | 0.507 |
 | SQLite / search | `676e0c1` (old retrieval) | 0.714 | 0.086 | 0.535 | working tree (#144) | 0.857 | 0.100 | 0.304 |
 
-Baseline and after-change runs were measured on Windows x64, Node v22.18.0. Both backends gave old-workspace Recall@10 = 0 before and 1 after; synonym Recall@10 remains 0 for both operations, identifying the lexical miss deferred to #97. Exact, filtered and conflict cases each scored 1 in both runs. Latencies are observations from these runs, not portable guarantees.
+Baseline and after-change runs were measured on Windows x64, Node v22.18.0. Both backends gave old-workspace Recall@10 = 0 before and 1 after; synonym Recall@10 remains 0 for both operations, identifying the lexical miss evaluated in [Vector Search Evaluation](design/vector-search-evaluation.md) (#97), which keeps retrieval lexical for now. Exact, filtered and conflict cases each scored 1 in both runs. Latencies are observations from these runs, not portable guarantees.
