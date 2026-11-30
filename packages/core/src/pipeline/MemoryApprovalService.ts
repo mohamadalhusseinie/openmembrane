@@ -177,7 +177,7 @@ export class MemoryApprovalService {
     if (candidate.updatedAt !== input.expectedUpdatedAt) throw new OpenMembraneError({
       code: "VALIDATION_ERROR", message: "The proposal changed since it was loaded. Refresh before editing.",
     });
-    const updated = {
+    const edited = {
       ...candidate,
       ...(input.content === undefined ? {} : { content: input.content }),
       ...(input.type === undefined ? {} : { type: input.type }),
@@ -186,6 +186,13 @@ export class MemoryApprovalService {
       ...(input.tags === undefined ? {} : { tags: input.tags }),
       updatedAt: nowIso(),
     };
+    let updated: MemoryCandidate = edited;
+    if (input.content !== undefined || input.type !== undefined || input.scope !== undefined) {
+      // Edits can resolve or introduce conflicts, so recorded links must reflect the edited proposal.
+      const { conflictWith: _stale, ...rest } = edited;
+      const conflicts = new ConflictDetector().findConflicts(rest, await this.memoryStore.list(projectId));
+      updated = conflicts.length > 0 ? { ...rest, conflictWith: conflicts.map(conflict => conflict.memory.id) } : rest;
+    }
     if (candidate.sensitivity === "secret" ||
       [updated.content, updated.reason, ...updated.tags].some(value => this.secretDetector.containsSecretInAnyCase(value))) {
       throw new OpenMembraneError({

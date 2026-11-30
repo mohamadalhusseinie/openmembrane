@@ -15,6 +15,7 @@ export type ProjectService = ReturnType<typeof createProjectOperations> & {
   projectId: string;
   storageDir: string;
   getRepositoryBootstrapStatus: (input?: { source?: "snapshot" | "working_tree" }) => ReturnType<ProjectState["repositoryBootstrap"]["status"]>;
+  getRepositoryBootstrapInvitation: ProjectState["repositoryBootstrap"]["invitation"];
   planRepositoryBootstrap: ProjectState["repositoryBootstrap"]["plan"];
   cancelRepositoryBootstrap: ProjectState["repositoryBootstrap"]["cancel"];
   listRepositoryBootstrapRuns: ProjectState["repositoryBootstrap"]["listRuns"];
@@ -104,6 +105,7 @@ export class OpenMembraneService {
           projectId: resolved.projectId,
           storageDir: resolved.storageDir,
           getRepositoryBootstrapStatus: (input) => state.repositoryBootstrap.status(input?.source),
+          getRepositoryBootstrapInvitation: () => state.repositoryBootstrap.invitation(),
           planRepositoryBootstrap: (input) => state.repositoryBootstrap.plan(input),
           cancelRepositoryBootstrap: (runId, serialize) => state.repositoryBootstrap.cancel(runId, serialize),
           listRepositoryBootstrapRuns: (input) => state.repositoryBootstrap.listRuns(input),
