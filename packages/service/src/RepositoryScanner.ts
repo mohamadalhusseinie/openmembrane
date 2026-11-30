@@ -48,10 +48,20 @@ export class RepositoryScanner {
     return head.exitCode === 0 && shaPattern.test(head.stdout.trim()) ? head.stdout.trim() : undefined;
   }
 
+  /** Explains why {@link snapshot} found no scannable Git repository for the project root. */
+  async prerequisite(): Promise<"git_repository" | "initial_commit"> {
+    const top = await this.run("git", ["rev-parse", "--show-toplevel"]);
+    if (top.exitCode !== 0) return "git_repository";
+    const [gitRoot, projectRoot] = await Promise.all([realpath(resolve(top.stdout.trim())), realpath(resolve(this.root))]);
+    const rootRelative = relative(gitRoot, projectRoot);
+    if (rootRelative === ".." || rootRelative.startsWith(`..${sep}`) || isAbsolute(rootRelative)) return "git_repository";
+    return "initial_commit";
+  }
+
   async previewFiles(
     snapshot: string,
     maxFileBytes = repositoryScanLimits.fileBytes,
-    source: "snapshot" | "working_tree" = "snapshot",
+    source: "snapshot" | "working_tree" = "working_tree",
   ): Promise<{ files: RepositoryPreviewFile[]; omitted: number }> {
     const top = await this.run("git", ["rev-parse", "--show-toplevel"]);
     if (top.exitCode !== 0) throw scanError();
@@ -141,6 +151,24 @@ export class RepositoryScanner {
       return rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
     };
     if (!within(fullPath)) return undefined;
+    try {
+      return await this.readContainedFile(root, path, fullPath, within, maxFileBytes, trackedHint, modifiedHint);
+    } catch (error) {
+      // Deleted, inaccessible or concurrently replaced files are omitted rather than failing discovery.
+      if (["ENOENT", "ENOTDIR", "EACCES", "EPERM", "ELOOP"].includes((error as NodeJS.ErrnoException).code ?? "")) return undefined;
+      throw error;
+    }
+  }
+
+  private async readContainedFile(
+    root: string,
+    path: string,
+    fullPath: string,
+    within: (candidate: string) => boolean,
+    maxFileBytes: number,
+    trackedHint: boolean | undefined,
+    modifiedHint: boolean | undefined,
+  ): Promise<RepositoryWorkingFile | undefined> {
     let current = root;
     for (const part of path.split("/")) {
       current = resolve(current, part);
@@ -273,5 +301,5 @@ function fileCategory(path: string): string {
 }
 
 function scanError(): OpenMembraneError {
-  return new OpenMembraneError({ code: "VALIDATION_ERROR", message: "Could not read the committed repository snapshot. Verify Git access and retry." });
+  return new OpenMembraneError({ code: "VALIDATION_ERROR", message: "Could not read the repository files through Git. Verify Git access and retry." });
 }

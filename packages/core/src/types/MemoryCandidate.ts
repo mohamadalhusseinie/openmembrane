@@ -64,6 +64,8 @@ export interface MemorySource {
     observedAt: string;
     contentHash?: string;
     workingTree?: boolean;
+    /** True when the evidence came from modified or untracked working-tree content; no Git attribution is claimed. */
+    uncommitted?: boolean;
     attribution: "line_history";
     historyStatus: "available" | "shallow" | "unavailable";
     commits: Array<{ sha: string; committedAt: string }>;
