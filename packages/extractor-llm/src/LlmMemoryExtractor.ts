@@ -48,8 +48,8 @@ export class LlmMemoryExtractor implements MemoryExtractor {
       return [];
     }
 
-    const chunks = chunkTranscript(sessionText, this.maxChunkCharacters);
     const repository = input.metadata?.repositoryBootstrap === true;
+    const chunks = chunkTranscript(sessionText, this.maxChunkCharacters, repository);
     const systemPrompt = buildSystemPrompt(repository);
     const allCandidates: MemoryCandidate[] = [];
     let totalPromptTokens = 0;

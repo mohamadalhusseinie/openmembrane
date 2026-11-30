@@ -180,7 +180,10 @@ The daemon-owned `RepositoryBootstrapService` reads a bounded committed `HEAD`
 snapshot through `RepositoryScanner`. It reuses the configured `MemoryExtractor`
 with repository-specific prompts treating source as untrusted data and requiring
 an exact, small supporting excerpt. The service validates that excerpt against
-the redacted file, resolves line coordinates itself, obtains Git blame metadata,
+the redacted file. Repository chunking preserves original whitespace and
+newlines rather than normalizing paragraph separators, so each chunk remains
+an exact source substring. The service
+resolves line coordinates itself, obtains Git blame metadata,
 and optionally looks up associated merged PRs through `gh`. Provider-returned
 paths, commit IDs, dates and PR guesses are never trusted.
 

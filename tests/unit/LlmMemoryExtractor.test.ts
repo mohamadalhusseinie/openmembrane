@@ -28,6 +28,19 @@ const baseConfig: ExtractionConfig = {
 };
 
 describe("LlmMemoryExtractor", () => {
+  it("does not normalize multiline repository evidence during chunking", async () => {
+    const excerpt = "const min = 1;\n\n\nconst max = 10;";
+    const client = createMockClient(Array<string>(10).fill('{"memories":[]}'));
+    const extractor = new LlmMemoryExtractor({ ...baseConfig, maxChunkCharacters: 50 }, { client });
+    await extractor.extract({
+      projectId: "proj-1", transcript: "x".repeat(60) + "\n\n" + excerpt,
+      metadata: { repositoryBootstrap: true },
+    });
+    expect(client.chat.completions.create).toHaveBeenCalledWith(expect.objectContaining({
+      messages: expect.arrayContaining([expect.objectContaining({ role: "user", content: expect.stringContaining(excerpt) })]),
+    }));
+  });
+
   it("requests exact repository evidence and refuses a failed extraction rather than returning empty success", async () => {
     const client = createMockClient([JSON.stringify({ memories: [{
       content: "Orders must have a positive quantity.", excerpt: "quantity <= 0", confidence: "high",
