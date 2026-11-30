@@ -19,6 +19,7 @@ export * from "./graph/Relationship";
 export * from "./graph/RelationshipService";
 export * from "./graph/RelationshipInference";
 export * from "./graph/KnowledgeGraph";
+export * from "./knowledgeGate/KnowledgeGate";
 export * from "./filtering/SafetyFilter";
 export * from "./filtering/SecretDetector";
 export * from "./pipeline/MemoryPipeline";
