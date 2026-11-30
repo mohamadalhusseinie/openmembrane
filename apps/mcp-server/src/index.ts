@@ -56,6 +56,12 @@ if (!result.ok) {
         await runManagement(cmd);
         break;
       }
+
+      case "gate-validate": {
+        const { runGateValidate } = await import("./cli/gate");
+        process.exitCode = await runGateValidate(cmd);
+        break;
+      }
     }
   } catch (error) {
     const { OpenMembraneClientError } = await import("@openmembrane/client");

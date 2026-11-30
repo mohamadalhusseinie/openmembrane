@@ -77,6 +77,13 @@ Detected secrets should be redacted or blocked before memory extraction and befo
 
 Candidates classified as `secret` must be rejected. Secret candidates must not be approvable.
 
+The committed [knowledge gate snapshot](knowledge-gate.md) accepts only
+explicitly approved, active, non-secret, non-confidential memories. It stores
+the rule text, type, scope, path patterns, level, optional assertion, and
+revision history; session IDs, source excerpts, content hashes, and other
+store metadata are never written. Content and reasons are re-scanned for
+credentials on approval and on every load.
+
 ## Noise Handling
 
 OpenMembrane should reject:
