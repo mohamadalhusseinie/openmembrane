@@ -130,6 +130,8 @@ describe("daemon HTTP protocol", { timeout: process.platform === "win32" ? 15_00
           endpoint: daemon.endpoint, daemonPaths: paths, projectRoot: alpha, requestTimeoutMs: 1500,
         });
         expect(await responsive.getRepositoryBootstrapStatus()).toMatchObject({ state: "running" });
+        await expect(responsive.cancelRepositoryBootstrap({ runId: "run_unknown" }))
+          .rejects.toMatchObject({ code: "VALIDATION_ERROR" });
         const alias = join(root, "alpha-alias");
         await symlink(alpha, alias, process.platform === "win32" ? "junction" : "dir");
         const aliasStatus = await responsive.call("getRepositoryBootstrapStatus", { projectRoot: alias });

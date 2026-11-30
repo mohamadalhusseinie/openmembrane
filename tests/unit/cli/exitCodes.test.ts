@@ -14,6 +14,8 @@ describe("CLI exit codes", () => {
 
   it("reports partial and cancelled outcomes without treating them as success", () => {
     expect(outcomeForResult("decideRepositoryBootstrap", { state: "completed" })).toEqual({ exitCode: 0 });
+    expect(outcomeForResult("decideRepositoryBootstrap", { state: "completed", skippedFiles: 0 })).toEqual({ exitCode: 0 });
+    expect(outcomeForResult("decideRepositoryBootstrap", { state: "completed", skippedFiles: 2 })).toMatchObject({ exitCode: 5, notice: expect.stringContaining("skipped 2") });
     expect(outcomeForResult("decideRepositoryBootstrap", { state: "failed" })).toMatchObject({ exitCode: 5, notice: expect.stringContaining("partial") });
     expect(outcomeForResult("decideRepositoryBootstrap", { state: "cancelled" })).toMatchObject({ exitCode: 6 });
     expect(outcomeForResult("approveAllCandidates", { approved: [], skipped: [{ candidateId: "x", reason: "secret" }] })).toMatchObject({ exitCode: 5 });

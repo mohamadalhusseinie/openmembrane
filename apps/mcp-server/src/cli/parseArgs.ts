@@ -361,7 +361,7 @@ Exit codes:
   2  Invalid usage, invalid request, or request refused by policy
   3  Consent or confirmation required (missing/stale token, unconfirmed expanded budget)
   4  Prerequisite unavailable (daemon not running, no Git snapshot, no extractor)
-  5  Partial completion (scan hit a limit, or approve-all skipped candidates)
+  5  Partial completion (scan hit a limit or skipped files, or approve-all skipped candidates)
   6  Repository scan cancelled
 With --output json, errors are written to stderr as {"error":{code,message,diagnosticId,exitCode}}.
 

@@ -41,7 +41,8 @@ usage or a policy refusal (for example `VALIDATION_ERROR`, `*_NOT_FOUND`,
 `SECRET_CANDIDATE`), `3` consent or confirmation required
 (`BOOTSTRAP_CONSENT_REQUIRED`), `4` prerequisite unavailable (daemon not
 running, `BOOTSTRAP_PREREQUISITE`, `EXTRACTION_CONFIG_ERROR`), `5` partial
-completion (a bootstrap run that reached a limit, or `candidates approve-all`
+completion (a bootstrap run that reached a limit or completed with skipped
+files, or `candidates approve-all`
 with skipped candidates), and `6` a cancelled bootstrap run. Partial and
 cancelled results are still printed to stdout. The daemon returns
 `BOOTSTRAP_CONSENT_REQUIRED` for missing, stale, or changed consent and
@@ -123,8 +124,9 @@ is blocked even when the daemon has a provider configured. The client carries
 to these operations. Callers cannot enable or configure a provider over HTTP.
 MCP rules/context responses include optional `repositoryBootstrap` while a
 committed project awaits its initial consent decision. This is an invitation,
-not scan authorization. The seven MCP tools remain unchanged; consent is a CLI
-or review-UI action.
+not scan authorization. It omits the file-scope preview (`availableFiles` is
+empty) so retrieval stays fast; read the bootstrap status to preview files. The
+seven MCP tools remain unchanged; consent is a CLI or review-UI action.
 
 Candidate and memory `source.repository` optionally contain `filePath`,
 `startLine`, `endLine`, `snapshotCommit`, `observedAt`,

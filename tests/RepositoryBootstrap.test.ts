@@ -218,6 +218,49 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
     expect(await state.pendingCandidateStore.list("project-a")).toHaveLength(1);
   });
 
+  it("admits a refreshed retry after HEAD advances past a finished run", async () => {
+    const { root, git, sha, bootstrap } = await fixture();
+    const initialStatus = await bootstrap.status();
+    const initialPlan = await bootstrap.plan({ selectedPaths: ["rules.ts"] });
+    await bootstrap.decide({
+      decision: "accept", consentToken: initialStatus.consentToken,
+      selectionToken: initialPlan.selectionToken, selectedPaths: ["rules.ts"],
+    });
+    await writeFile(join(root, "docs.md"), "Orders ship within two days.\n");
+    await git("add", "docs.md");
+    await git("-c", "commit.gpgSign=false", "commit", "-m", "Document shipping");
+    const advanced = await git("rev-parse", "HEAD");
+    const status = await bootstrap.status();
+    expect(status.snapshotCommit).toBe(sha);
+    const plan = await bootstrap.plan({ selectedPaths: ["rules.ts", "docs.md"] });
+    const rerun = await bootstrap.decide({
+      decision: "retry", consentToken: status.consentToken,
+      selectionToken: plan.selectionToken, selectedPaths: ["rules.ts", "docs.md"],
+    });
+    expect(rerun).toMatchObject({ state: "completed", snapshotCommit: advanced, scannedFiles: 2 });
+  });
+
+  it("builds the retrieval invitation without previewing repository files", async () => {
+    const { bootstrap, run } = await fixture();
+    run.mockClear();
+    const invitation = await bootstrap.invitation();
+    expect(invitation).toMatchObject({ state: "consent_required", availableFiles: [], snapshotCommit: expect.any(String) });
+    expect(run.mock.calls.some(([command]) => ["ls-tree", "ls-files", "show"].includes(command.args[0] ?? ""))).toBe(false);
+    await bootstrap.decide({ decision: "decline" });
+    run.mockClear();
+    await expect(bootstrap.invitation()).resolves.toBeUndefined();
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it("omits deleted tracked files from the working-tree preview", async () => {
+    const { root, bootstrap } = await fixture();
+    await unlink(join(root, "rules.ts"));
+    const status = await bootstrap.status("working_tree");
+    expect(status.availableFiles.map(file => file.path)).toEqual(["untracked.ts"]);
+    await expect(bootstrap.plan({ selectedPaths: ["untracked.ts"], source: "working_tree" }))
+      .resolves.toMatchObject({ files: [{ path: "untracked.ts" }] });
+  });
+
   it.each(["llm", "anthropic"] as const)("pins the consented %s SDK endpoint despite hidden environment overrides", async provider => {
     vi.stubEnv("OPENMEMBRANE_EXTRACTION_PROVIDER", provider);
     vi.stubEnv("OPENMEMBRANE_EXTRACTION_ENABLED", "true");

@@ -5,6 +5,7 @@ import { PrivateTeamRunner, setupSurfaceDaemon } from "./integration/surfaces/he
 import { LlmMemoryExtractor } from "@openmembrane/extractor-llm";
 import { OpenMembraneClient } from "@openmembrane/client";
 import { MemoryApprovalService } from "@openmembrane/core";
+import { RepositoryBootstrapService } from "../packages/service/src/RepositoryBootstrapService";
 
 const fixtures: Awaited<ReturnType<typeof setupSurfaceDaemon>>[] = [];
 afterEach(async () => {
@@ -220,6 +221,12 @@ describe("CLI subprocess and real daemon", { timeout: 90_000 }, () => {
       .catch((error: { code: number; stdout: string; stderr: string }) => error);
     expect(blocked).toMatchObject({ code: 4, stdout: "" });
     expect(JSON.parse(blocked.stderr)).toMatchObject({ error: { code: "BOOTSTRAP_PREREQUISITE", exitCode: 4, diagnosticId: expect.any(String) } });
+    const decide = vi.spyOn(RepositoryBootstrapService.prototype, "decide").mockResolvedValue({ ...status, state: "completed", runId: "run-1", scannedFiles: 1, skippedFiles: 1 });
+    const skipped = await cli(["bootstrap", "accept", "--consent-token", token, "--selection-token", token, "--files", "a.ts,b.ts", "--output", "json"], undefined, { OPENMEMBRANE_EXTRACTION_ENABLED: "true", OPENMEMBRANE_EXTRACTION_PROVIDER: "llm" })
+      .catch((error: { code: number; stdout: string; stderr: string }) => error);
+    expect(skipped).toMatchObject({ code: 5, stderr: expect.stringContaining("skipped 1 selected file(s)") });
+    expect(JSON.parse(skipped.stdout)).toMatchObject({ state: "completed", skippedFiles: 1 });
+    decide.mockRestore();
     await expect(cli(["bootstrap", "status", "--unknown"])).rejects.toMatchObject({ code: 2, stderr: expect.stringContaining("Usage:") });
     const usage = await cli(["bootstrap", "status", "--unknown", "--output", "json"]).catch((error: { code: number; stdout: string; stderr: string }) => error);
     expect(usage).toMatchObject({ code: 2, stdout: "" });

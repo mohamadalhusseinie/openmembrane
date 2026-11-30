@@ -48,6 +48,9 @@ export function outcomeForResult(operation: ManagementOperation, result: unknown
     if (result.state === "failed") {
       return { exitCode: EXIT_CODES.partial, notice: "Repository scan ended with partial coverage. Partial proposals remain pending; review them or retry explicitly." };
     }
+    if (result.state === "completed" && typeof result.skippedFiles === "number" && result.skippedFiles > 0) {
+      return { exitCode: EXIT_CODES.partial, notice: `Repository scan completed but skipped ${result.skippedFiles} selected file(s); coverage is incomplete. Review proposals or retry explicitly.` };
+    }
   }
   if (operation === "approveAllCandidates" && isRecord(result) && Array.isArray(result.skipped) && result.skipped.length > 0) {
     return { exitCode: EXIT_CODES.partial, notice: `${result.skipped.length} candidate(s) were skipped and remain pending; see "skipped" for reasons.` };

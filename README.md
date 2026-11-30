@@ -364,7 +364,7 @@ run status with `runId` and `state`. Errors are written to stderr as
 | `2` | Invalid usage, invalid request, or a request refused by policy |
 | `3` | Consent or confirmation required (missing/stale token or unconfirmed expanded budget) |
 | `4` | Prerequisite unavailable (daemon not running, no committed Git snapshot, no enabled extractor) |
-| `5` | Partial completion: the scan reached a time or output limit, or `candidates approve-all` skipped candidates; results are still printed |
+| `5` | Partial completion: the scan reached a time or output limit, completed with `skippedFiles` above zero, or `candidates approve-all` skipped candidates; results are still printed |
 | `6` | The repository scan was cancelled; partial proposals remain pending |
 
 Snapshot scans read a fixed `HEAD` without modifying working files, fetching
