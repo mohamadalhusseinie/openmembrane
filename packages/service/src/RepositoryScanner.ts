@@ -141,6 +141,25 @@ export class RepositoryScanner {
       return rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
     };
     if (!within(fullPath)) return undefined;
+    try {
+      return await this.readContainedFile(path, root, fullPath, within, maxFileBytes, trackedHint, modifiedHint);
+    } catch (error) {
+      // Deleted tracked files and removed parent directories are ineligible, not fatal.
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT" || code === "ENOTDIR") return undefined;
+      throw error;
+    }
+  }
+
+  private async readContainedFile(
+    path: string,
+    root: string,
+    fullPath: string,
+    within: (candidate: string) => boolean,
+    maxFileBytes: number,
+    trackedHint: boolean | undefined,
+    modifiedHint: boolean | undefined,
+  ): Promise<RepositoryWorkingFile | undefined> {
     let current = root;
     for (const part of path.split("/")) {
       current = resolve(current, part);

@@ -653,6 +653,7 @@ async function cancelRepositoryBootstrap() {
 
 function reviewRepositoryBootstrapRun() {
   candidateRunId = bootstrapStatus?.runId;
+  tabsLoaded.pending = false;
   switchTab('pending');
 }
 

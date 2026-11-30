@@ -67,6 +67,12 @@ describe("repository evidence freshness", () => {
     expect(await new EvidenceFreshnessChecker(root).check(mutate(evidence(filePath)))).toBe("unavailable");
   });
 
+  it("reports unavailable for files over the 1 MiB read cap", async () => {
+    const { root } = await project();
+    await writeFile(join(root, "big.ts"), `${line}\n${"x".repeat(1024 * 1024)}\n`);
+    expect(await new EvidenceFreshnessChecker(root).check(evidence("big.ts"))).toBe("unavailable");
+  });
+
   it("reports unavailable instead of following links or junctions out of the project", async () => {
     const { root, outside } = await project();
     await symlink(outside, join(root, "linked"), process.platform === "win32" ? "junction" : "dir");

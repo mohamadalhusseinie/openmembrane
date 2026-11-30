@@ -98,10 +98,20 @@ export class EvidenceFreshnessChecker {
       const before = await handle.stat();
       if (!before.isFile() || before.size > maxFreshnessFileBytes ||
         (entry.ino !== 0 && before.ino !== entry.ino) || before.dev !== entry.dev) return { state: "unavailable" };
-      const buffer = await handle.readFile();
+      // Read at most cap + 1 bytes so a file growing after stat cannot force an unbounded read.
+      const limit = Buffer.alloc(maxFreshnessFileBytes + 1);
+      let length = 0;
+      while (length < limit.length) {
+        const { bytesRead } = await handle.read(limit, length, limit.length - length, length);
+        if (bytesRead === 0) break;
+        length += bytesRead;
+      }
+      const buffer = limit.subarray(0, length);
       const after = await handle.stat();
-      if (buffer.length !== after.size || before.size !== after.size || before.mtimeMs !== after.mtimeMs ||
-        buffer.includes(0) || !within(await realpath(fullPath))) return { state: "unavailable" };
+      if (length > maxFreshnessFileBytes || buffer.length !== after.size || before.size !== after.size ||
+        before.mtimeMs !== after.mtimeMs || buffer.includes(0) || !within(await realpath(fullPath))) {
+        return { state: "unavailable" };
+      }
       return { state: "read", redacted: redactRepositoryText(buffer.toString("utf8"), this.detector) };
     } finally {
       await handle.close();
