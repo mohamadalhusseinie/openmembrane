@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createOpenMembraneService } from "@openmembrane/service";
@@ -1464,5 +1464,49 @@ describe("Session nudge reminders (integration)", () => {
     );
     const afterPayload = parseJsonContent(afterDuplicate) as { sessionReminder?: string };
     expect(afterPayload.sessionReminder).toContain("No memories saved");
+  });
+});
+
+describe("knowledge gate snapshot operations", () => {
+  it("writes an explicitly approved rule to the project and never on remember", async () => {
+    const { context, handlers, projectRoot } = await createHandlers();
+    const gatePath = join(projectRoot, "openmembrane", "knowledge-gate.json");
+    await handlers.remember({ content: "Never use var declarations in TypeScript files.", type: "coding_rule", confidence: "high" });
+    await expect(readFile(gatePath, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+
+    await context.memoryStore.save(entry({ id: "mem_gate", content: "Route CLI calls through the daemon client." }));
+    const preview = await handlers.approveKnowledgeGateRule({ memoryId: "mem_gate", preview: true });
+    expect(preview).toMatchObject({ path: "openmembrane/knowledge-gate.json", change: "created", written: false });
+    await expect(readFile(gatePath, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+
+    const approved = await handlers.approveKnowledgeGateRule({ memoryId: "mem_gate", paths: ["apps/**"] });
+    expect(approved).toMatchObject({ change: "created", written: true, rule: { level: "advisory", paths: ["apps/**"] } });
+    expect(await readFile(gatePath, "utf8")).toBe(approved.content);
+
+    const again = await handlers.approveKnowledgeGateRule({ memoryId: "mem_gate", paths: ["apps/**"] });
+    expect(again).toMatchObject({ change: "unchanged", written: false });
+
+    const revoked = await handlers.revokeKnowledgeGateRule({ ruleId: approved.rule.id, reason: "Superseded by ADR." });
+    expect(revoked).toMatchObject({ change: "revoked", written: true, rule: { status: "revoked", revision: 2 } });
+    expect(await readFile(gatePath, "utf8")).toBe(revoked.content);
+  });
+
+  it("rejects confidential memories and refuses to overwrite an invalid snapshot", async () => {
+    const { context, handlers, projectRoot } = await createHandlers();
+    await context.memoryStore.save(entry({ id: "mem_private", sensitivity: "confidential" }));
+    await expect(handlers.approveKnowledgeGateRule({ memoryId: "mem_private" })).rejects.toMatchObject({
+      code: "KNOWLEDGE_GATE_REJECTED",
+    });
+    await expect(handlers.approveKnowledgeGateRule({ memoryId: "mem_missing" })).rejects.toMatchObject({ code: "MEMORY_NOT_FOUND" });
+
+    await context.memoryStore.save(entry({ id: "mem_ok" }));
+    const gatePath = join(projectRoot, "openmembrane", "knowledge-gate.json");
+    await mkdir(dirname(gatePath), { recursive: true });
+    await writeFile(gatePath, "{\"schemaVersion\":99,\"rules\":[]}\n", "utf8");
+    await expect(handlers.approveKnowledgeGateRule({ memoryId: "mem_ok" })).rejects.toMatchObject({
+      code: "KNOWLEDGE_GATE_INVALID",
+      safeMessage: expect.stringContaining("upgrade OpenMembrane"),
+    });
+    expect(await readFile(gatePath, "utf8")).toBe("{\"schemaVersion\":99,\"rules\":[]}\n");
   });
 });
