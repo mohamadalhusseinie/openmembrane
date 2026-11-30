@@ -111,7 +111,7 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
     await expect(bootstrap.decide({
       decision: "accept", consentToken: status.consentToken, selectionToken: plan.selectionToken,
       selectedPaths, source: "working_tree",
-    })).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+    })).rejects.toMatchObject({ code: "BOOTSTRAP_CONSENT_REQUIRED" });
     expect(extract).not.toHaveBeenCalled();
   });
 
@@ -309,7 +309,7 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
     expect(status).toMatchObject({ state: "consent_required", canScan: true, snapshotCommit: sha });
     expect(extract).not.toHaveBeenCalled();
     expect(run.mock.calls.some(([command]) => command.executable === "gh")).toBe(false);
-    await expect(bootstrap.decide({ decision: "accept", consentToken: "0".repeat(64) })).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+    await expect(bootstrap.decide({ decision: "accept", consentToken: "0".repeat(64) })).rejects.toMatchObject({ code: "BOOTSTRAP_CONSENT_REQUIRED" });
     expect(extract).not.toHaveBeenCalled();
     const result = await bootstrap.decide({ decision: "accept", consentToken: status.consentToken, lookupPullRequests: true });
     expect(result).toMatchObject({ state: "completed", pendingCount: 1, scannedFiles: 1, skippedFiles: 0 });
@@ -339,11 +339,11 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
     expect((await reopened.status()).state).toBe("declined");
     await git("add", "rules.ts");
     await git("-c", "commit.gpgSign=false", "commit", "-m", "Change limit");
-    await expect(reopened.decide({ decision: "retry", consentToken: status.consentToken })).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+    await expect(reopened.decide({ decision: "retry", consentToken: status.consentToken })).rejects.toMatchObject({ code: "BOOTSTRAP_CONSENT_REQUIRED" });
     expect(extract).not.toHaveBeenCalled();
     const changedProvider = scopedBootstrap(new RepositoryBootstrapService(state, { ...config, baseUrl: "https://another.example/v1" }, () => ({ extract }), { run }));
     await expect(changedProvider.decide({ decision: "retry", consentToken: (await reopened.status()).consentToken }))
-      .rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+      .rejects.toMatchObject({ code: "BOOTSTRAP_CONSENT_REQUIRED" });
   });
 
   it.each([false, true])("does not attribute a terminating excerpt newline to the following line (following line: %s)", async followingLine => {

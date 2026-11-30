@@ -58,6 +58,9 @@ export type CliCommand = ServeCommand | McpCommand | DaemonCommand | IngestComma
 export interface ParseError {
   readonly ok: false;
   readonly error: string;
+  /** Set when the failure is a missing consent/confirmation rather than a usage error. */
+  readonly consentRequired?: true;
+  readonly output?: OutputFormat;
 }
 
 export interface ParseSuccess {
@@ -239,18 +242,35 @@ function parseManagement(args: readonly string[]): ParseResult {
       input.repository = { host: values.host ?? "github.com", owner: values.owner, name: values.repo };
     }
     if (operation.name === "decideRepositoryBootstrap") input.decision = args[1];
+    const consentError = missingBootstrapConsent(key, values);
+    if (consentError) return { ok: false, error: consentError, consentRequired: true, output };
     if (operation.name === "updateMemory" && !["content", "type", "scope", "tags"].some((field) => field in input)) {
       return { ok: false, error: "memory update requires --content, --type, --scope, or --tags." };
     }
     const parsed = endpoints[operation.name].request.safeParse(input);
     if (!parsed.success) {
-      return { ok: false, error: `Invalid ${key} options: ${parsed.error.issues.map((issue) => `${issue.path.join(".")}: ${issue.message}`).join("; ")}` };
+      return { ok: false, error: `Invalid ${key} options: ${parsed.error.issues.map((issue) => `${issue.path.join(".")}: ${issue.message}`).join("; ")}`, output };
     }
     return { ok: true, value: { command: "manage", operation: operation.name, input: parsed.data, output, ...(timeoutMs === undefined ? {} : { timeoutMs }) } };
   } catch (error) {
     if (error instanceof TypeError) return { ok: false, error: error.message };
     throw error;
   }
+}
+
+function missingBootstrapConsent(key: string, values: Record<string, unknown>): string | undefined {
+  if (key !== "bootstrap plan" && key !== "bootstrap accept" && key !== "bootstrap retry") return undefined;
+  if (values.budget === "expanded" && values["confirm-expanded-budget"] !== true) {
+    return `${key} --budget expanded requires --confirm-expanded-budget. Review the expanded limits first; nothing was planned or sent.`;
+  }
+  if (key === "bootstrap plan") return undefined;
+  if (values["consent-token"] === undefined) {
+    return `${key} requires --consent-token. Review "extractionDestination" from "openmembrane bootstrap status --output json" and pass its "consentToken"; nothing was scanned or sent.`;
+  }
+  if (values["selection-token"] === undefined || values.files === undefined) {
+    return `${key} requires --files and --selection-token. Preview the scope with "openmembrane bootstrap plan --files <paths> --output json" and pass its "selectionToken" with the same files; nothing was scanned or sent.`;
+  }
+  return undefined;
 }
 
 export const USAGE = `Usage: openmembrane <command> [options]
@@ -317,6 +337,17 @@ Management options:
   --repo <name>             team configure: private repository name (required)
 
 Start the daemon with "openmembrane start" before using client commands.
+Commands never prompt; consent and expanded budgets require explicit flags.
+
+Exit codes:
+  0  Success
+  1  Unexpected failure (including request timeouts; check status before retrying)
+  2  Invalid usage, invalid request, or request refused by policy
+  3  Consent or confirmation required (missing/stale token, unconfirmed expanded budget)
+  4  Prerequisite unavailable (daemon not running, no Git snapshot, no extractor)
+  5  Partial completion (scan hit a limit, or approve-all skipped candidates)
+  6  Repository scan cancelled
+With --output json, errors are written to stderr as {"error":{code,message,diagnosticId,exitCode}}.
 
 Environment:
   OPENMEMBRANE_HOME         Storage directory (default: .openmembrane)

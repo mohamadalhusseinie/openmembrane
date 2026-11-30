@@ -44,7 +44,9 @@ describe("CLI subprocess and real daemon", { timeout: 90_000 }, () => {
     expect(JSON.parse((await cli(["candidates", "list", "--output", "json"])).stdout)).toHaveLength(4);
     expect(JSON.parse((await cli(["candidates", "approve", "approve candidate", "--output", "json"])).stdout).status).toBe("active");
     expect(JSON.parse((await cli(["candidates", "reject", "reject-candidate", "--reason", "Obsolete", "--output", "json"])).stdout).rejected).toBe(true);
-    const bulk = JSON.parse((await cli(["candidates", "approve-all", "--output", "json"])).stdout);
+    const partial = await cli(["candidates", "approve-all", "--output", "json"]).then(() => undefined, (error: { code: number; stdout: string; stderr: string }) => error);
+    expect(partial).toMatchObject({ code: 5, stderr: expect.stringContaining("1 candidate(s) were skipped") });
+    const bulk = JSON.parse(partial?.stdout ?? "");
     expect(bulk.approved).toHaveLength(1);
     expect(bulk.skipped).toMatchObject([{ candidateId: "secret-candidate" }]);
     expect(JSON.parse((await cli(["candidates", "reject-all", "--output", "json"])).stdout).rejectedCount).toBe(1);
@@ -185,16 +187,39 @@ describe("CLI subprocess and real daemon", { timeout: 90_000 }, () => {
   it("reports safe daemon errors and fails rather than falling back to local stores", async () => {
     const { cli, root } = await setup();
     await expect(cli(["candidates", "approve", "secret-candidate"])).rejects.toMatchObject({
-      code: 1, stderr: expect.stringMatching(/SECRET_CANDIDATE.*diagnostic:/), stdout: "",
+      code: 2, stderr: expect.stringMatching(/SECRET_CANDIDATE.*diagnostic:/), stdout: "",
     });
     await expect(cli(["memory", "update", "missing", "--content", "Missing memories must produce safe errors."])).rejects.toMatchObject({
-      code: 1, stderr: expect.stringMatching(/MEMORY_NOT_FOUND.*diagnostic:/),
+      code: 2, stderr: expect.stringMatching(/MEMORY_NOT_FOUND.*diagnostic:/),
     });
     await expect(cli(["ingest", "--stdin"], "")).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("Input is empty") });
     const missingHome = join(root, "no-daemon");
     await mkdir(missingHome);
     await expect(cli(["context"], undefined, { HOME: missingHome, USERPROFILE: missingHome, XDG_RUNTIME_DIR: missingHome })).rejects.toMatchObject({
-      code: 1, stderr: expect.stringContaining("daemon is not running"), stdout: "",
+      code: 4, stderr: expect.stringContaining("daemon is not running"), stdout: "",
     });
+  });
+
+  it("runs bootstrap commands without a TTY and maps refusals to documented exit codes", async () => {
+    const { cli } = await setup();
+    const token = "a".repeat(64);
+    const status = JSON.parse((await cli(["bootstrap", "status", "--output", "json"])).stdout);
+    expect(status).toMatchObject({ canScan: false, consentToken: expect.any(String) });
+
+    await expect(cli(["bootstrap", "accept", "--files", "a.ts", "--selection-token", token])).rejects.toMatchObject({
+      code: 3, stdout: "", stderr: expect.stringContaining("requires --consent-token"),
+    });
+    await expect(cli(["bootstrap", "retry", "--consent-token", token])).rejects.toMatchObject({
+      code: 3, stderr: expect.stringContaining("bootstrap plan --files"),
+    });
+    const expanded = await cli(["bootstrap", "plan", "--files", "a.ts", "--budget", "expanded", "--output", "json"]).catch((error: { code: number; stdout: string; stderr: string }) => error);
+    expect(expanded).toMatchObject({ code: 3, stdout: "" });
+    expect(JSON.parse(expanded.stderr)).toMatchObject({ error: { code: "BOOTSTRAP_CONSENT_REQUIRED", exitCode: 3 } });
+
+    const blocked = await cli(["bootstrap", "accept", "--consent-token", token, "--selection-token", token, "--files", "a.ts", "--output", "json"])
+      .catch((error: { code: number; stdout: string; stderr: string }) => error);
+    expect(blocked).toMatchObject({ code: 4, stdout: "" });
+    expect(JSON.parse(blocked.stderr)).toMatchObject({ error: { code: "BOOTSTRAP_PREREQUISITE", exitCode: 4, diagnosticId: expect.any(String) } });
+    await expect(cli(["bootstrap", "status", "--unknown"])).rejects.toMatchObject({ code: 2, stderr: expect.stringContaining("Usage:") });
   });
 });
