@@ -24,7 +24,8 @@ export interface AnthropicClient {
       system: string;
       messages: { role: "user"; content: string }[];
       temperature?: number | undefined;
-    }): Promise<{
+      signal?: AbortSignal | undefined;
+    }, options?: { signal?: AbortSignal }): Promise<{
       content: { type: string; text?: string | undefined }[];
       usage?: { input_tokens?: number; output_tokens?: number } | undefined;
     }>;
@@ -78,7 +79,7 @@ export class AnthropicMemoryExtractor implements MemoryExtractor {
           system: systemPrompt,
           messages: [{ role: "user", content: buildUserPrompt(chunk, repository) }],
           temperature: 0.2,
-        });
+        }, input.signal ? { signal: input.signal } : undefined);
 
         const textBlock = response.content.find((block) => block.type === "text");
         const rawContent = textBlock?.text;

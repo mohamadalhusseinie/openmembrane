@@ -2,12 +2,13 @@ import { createHash } from "node:crypto";
 import { OpenMembraneError, SecretDetector } from "@openmembrane/core";
 import type {
   ExtractionConfig, ExtractionDiagnostics, MemoryCandidate, MemoryExtractor, RepositoryBootstrapDecision,
+  RepositoryBootstrapPlan,
   RepositoryBootstrapRecord, RepositoryBootstrapStatus,
 } from "@openmembrane/core";
 import { RepositoryBootstrapStore } from "@openmembrane/storage";
 import { createId, nowIso } from "@openmembrane/shared";
 import type { ProjectState } from "./factory";
-import { RepositoryScanner } from "./RepositoryScanner";
+import { RepositoryScanner, repositoryScanLimits } from "./RepositoryScanner";
 import type { CommandRunner } from "./collaboration/GitHubCli";
 
 type SerializePersistence = <T>(operation: () => Promise<T>) => Promise<T>;
@@ -16,6 +17,7 @@ export class RepositoryBootstrapService {
   private readonly store: RepositoryBootstrapStore;
   private readonly scanner: RepositoryScanner;
   private active = false;
+  private activeRun: { runId: string; controller: AbortController } | undefined;
 
   constructor(
     private readonly project: Pick<ProjectState, "storageDir" | "storageBackend" | "projectRoot" | "defaultProjectId" | "pipeline" | "diagnosticsLogStore" | "relationshipService">,
@@ -27,8 +29,9 @@ export class RepositoryBootstrapService {
     this.scanner = new RepositoryScanner(project.projectRoot, runner);
   }
 
-  async status(): Promise<RepositoryBootstrapStatus> {
+  async status(source: "snapshot" | "working_tree" = "snapshot"): Promise<RepositoryBootstrapStatus> {
     const snapshot = await this.scanner.snapshot();
+    const preview = snapshot ? await this.scanner.previewFiles(snapshot, 128 * 1024, source) : { files: [], omitted: 0 };
     let record = await this.store.read();
     if (record?.state === "running" && !this.active) {
       record = { ...record, state: "failed", updatedAt: nowIso() };
@@ -50,10 +53,11 @@ export class RepositoryBootstrapService {
       running: "Extracting repository facts for review.",
       completed: "Repository scan completed within its file and byte limits. Review the proposed facts before they become active.",
       failed: "Repository scan failed or was interrupted. Partial proposals remain pending; retry explicitly.",
+      cancelled: "Repository scan was cancelled. Partial proposals remain pending for review.",
     };
-    const reportedSnapshot = state === "completed" || state === "running" ? record?.snapshotCommit : snapshot;
+    const reportedSnapshot = ["completed", "running", "failed", "cancelled"].includes(state) ? record?.snapshotCommit : snapshot;
     return {
-      state, consentToken: token,
+      state, ...(record?.runId ? { runId: record.runId } : {}), source, consentToken: token,
       ...(reportedSnapshot ? { snapshotCommit: reportedSnapshot } : {}),
       extractionDestination: destination, canScan: snapshot !== undefined && enabled,
       message: state === "completed" || state === "declined" || state === "failed" ? messages[state]
@@ -62,6 +66,47 @@ export class RepositoryBootstrapService {
           : messages[state],
       scannedFiles: record?.scannedFiles ?? 0, skippedFiles: record?.skippedFiles ?? 0,
       pendingCount: record?.pendingCount ?? 0, rejectedCount: record?.rejectedCount ?? 0,
+      availableFiles: preview.files, omittedFiles: preview.omitted,
+    };
+  }
+
+  async plan(input: {
+    selectedPaths: string[];
+    budget?: "standard" | "expanded";
+    confirmExpandedBudget?: boolean;
+    source?: "snapshot" | "working_tree";
+  }): Promise<RepositoryBootstrapPlan> {
+    const snapshotCommit = await this.scanner.snapshot();
+    if (!snapshotCommit) throw invalid("A committed Git repository root is required before planning a scan.");
+    const budget = input.budget ?? "standard";
+    const source = input.source ?? "snapshot";
+    if (budget === "expanded" && input.confirmExpandedBudget !== true) {
+      throw invalid("Confirm the expanded scan budget explicitly before planning this selection.");
+    }
+    const caps = budget === "expanded"
+      ? { files: 200, fileBytes: 128 * 1024, totalBytes: 4 * 1024 * 1024 }
+      : repositoryScanLimits;
+    if (!Array.isArray(input.selectedPaths) || input.selectedPaths.length === 0 ||
+      input.selectedPaths.length > caps.files || new Set(input.selectedPaths).size !== input.selectedPaths.length) {
+      throw invalid(`Select between 1 and ${caps.files} distinct eligible files.`);
+    }
+    const preview = await this.scanner.previewFiles(snapshotCommit, caps.fileBytes, source);
+    const byPath = new Map(preview.files.map(file => [file.path, file]));
+    const files = input.selectedPaths.map(path => byPath.get(path));
+    if (files.some(file => file === undefined)) {
+      throw invalid("The selected files changed or are no longer eligible. Refresh the scope preview before scanning.");
+    }
+    const selected = files as NonNullable<(typeof files)[number]>[];
+    const inputBytes = selected.reduce((total, file) => total + file.size, 0);
+    if (inputBytes > caps.totalBytes) throw invalid(`The selection exceeds the ${caps.totalBytes}-byte input limit.`);
+    const selectionToken = createHash("sha256").update(JSON.stringify([
+      this.project.projectRoot, this.project.storageDir, this.project.defaultProjectId, this.project.storageBackend,
+      snapshotCommit, this.config.provider, this.config.baseUrl, this.config.model, budget, source,
+      selected.map(({ path, size, contentHash }) => [path, size, contentHash]).sort(([a], [b]) => String(a).localeCompare(String(b))),
+    ])).digest("hex");
+    return {
+      selectionToken, snapshotCommit, files: selected, omittedFiles: preview.omitted,
+      inputBytes, estimatedTokens: Math.ceil(inputBytes / 4), budget, source,
     };
   }
 
@@ -69,17 +114,43 @@ export class RepositoryBootstrapService {
     input: RepositoryBootstrapDecision,
     serialize: SerializePersistence = (operation) => operation(),
   ): Promise<RepositoryBootstrapStatus> {
-    const admitted = await serialize(() => this.admit(input));
+    const status = await this.status(input.source);
+    let plan: RepositoryBootstrapPlan | undefined;
+    if (input.decision !== "decline") {
+      if (!input.selectionToken || !input.selectedPaths) {
+        throw invalid("Preview and confirm a selected file scope before scanning the repository.");
+      }
+      plan = await this.plan({
+        selectedPaths: input.selectedPaths,
+        ...(input.budget === undefined ? {} : { budget: input.budget }),
+        ...(input.confirmExpandedBudget === undefined ? {} : { confirmExpandedBudget: input.confirmExpandedBudget }),
+        ...(input.source === undefined ? {} : { source: input.source }),
+      });
+      if (plan.snapshotCommit !== status.snapshotCommit || plan.selectionToken !== input.selectionToken) {
+        throw invalid("Selected file contents or scope changed. Review the refreshed preview and confirm again.");
+      }
+    }
+    const admitted = await serialize(() => this.admit(input, status, plan));
     if ("status" in admitted) return admitted.status;
     const record = admitted.record;
+    const controller = new AbortController();
+    this.activeRun = { runId: record.runId!, controller };
     try {
-      await this.scan(record, serialize);
+      await this.scan(record, serialize, controller.signal);
       await serialize(async () => {
-        record.state = "completed";
+        record.state = controller.signal.aborted ? "cancelled" : "completed";
         record.updatedAt = nowIso();
         await this.store.save(record);
       });
     } catch (error) {
+      if (controller.signal.aborted) {
+        await serialize(async () => {
+          record.state = "cancelled";
+          record.updatedAt = nowIso();
+          await this.store.save(record);
+        });
+        return this.status(input.source);
+      }
       await serialize(async () => {
         record.state = "failed";
         record.updatedAt = nowIso();
@@ -89,12 +160,32 @@ export class RepositoryBootstrapService {
       throw error;
     } finally {
       this.active = false;
+      this.activeRun = undefined;
     }
-    return serialize(() => this.status());
+    return this.status(input.source);
   }
 
-  private async admit(input: RepositoryBootstrapDecision): Promise<{ status: RepositoryBootstrapStatus } | { record: RepositoryBootstrapRecord }> {
-    const status = await this.status();
+  async cancel(runId: string, serialize: SerializePersistence = operation => operation()): Promise<RepositoryBootstrapStatus> {
+    await serialize(async () => {
+      if (!this.activeRun || this.activeRun.runId !== runId) {
+        throw invalid("The requested repository scan is not currently running.");
+      }
+      this.activeRun.controller.abort();
+      const record = await this.store.read();
+      if (record?.runId === runId && record.state === "running") {
+        record.state = "cancelled";
+        record.updatedAt = nowIso();
+        await this.store.save(record);
+      }
+    });
+    return this.status();
+  }
+
+  private async admit(
+    input: RepositoryBootstrapDecision,
+    status: RepositoryBootstrapStatus,
+    plan?: RepositoryBootstrapPlan,
+  ): Promise<{ status: RepositoryBootstrapStatus } | { record: RepositoryBootstrapRecord }> {
     if (this.active) throw invalid("A repository scan is already running.");
     if (input.decision === "decline") {
       if (status.state === "completed") return { status };
@@ -113,10 +204,15 @@ export class RepositoryBootstrapService {
       throw invalid("Use an explicit retry to resume a failed or previously declined repository scan.");
     }
     const previous = await this.store.read();
-    const resume = previous?.consentToken === status.consentToken;
+    const resume = previous?.consentToken === status.consentToken &&
+      previous.selectionToken === input.selectionToken;
     const record: RepositoryBootstrapRecord = {
       ...(resume && previous ? previous : this.emptyRecord()),
       state: "running", consentToken: status.consentToken, snapshotCommit: status.snapshotCommit,
+      runId: resume && previous?.runId ? previous.runId : createId("run"),
+      selectionToken: plan!.selectionToken, selectedPaths: input.selectedPaths!,
+      contentHashes: Object.fromEntries(plan!.files.map(file => [file.path, file.contentHash])),
+      budget: plan!.budget, source: plan!.source,
       lookupPullRequests: input.lookupPullRequests === true, updatedAt: nowIso(),
     };
     await this.store.save(record);
@@ -124,18 +220,23 @@ export class RepositoryBootstrapService {
     return { record };
   }
 
-  private async scan(record: RepositoryBootstrapRecord, serialize: SerializePersistence): Promise<void> {
+  private async scan(record: RepositoryBootstrapRecord, serialize: SerializePersistence, signal: AbortSignal): Promise<void> {
     const snapshot = record.snapshotCommit!;
-    const { paths, skipped } = await this.scanner.files(snapshot);
-    record.skippedFiles = skipped + record.processedFiles.length - record.scannedFiles;
+    const workingTree = record.source === "working_tree";
+    const paths = record.selectedPaths!;
     const providerDiagnostics: ExtractionDiagnostics[] = [];
     const extractor = this.extractor((diagnostics) => { providerDiagnostics.push(diagnostics); });
     const secretDetector = new SecretDetector();
     const prCache = new Map<string, Awaited<ReturnType<RepositoryScanner["pullRequests"]>>>();
     for (const path of paths) {
+      if (signal.aborted) return;
       if (record.processedFiles.includes(path)) continue;
-      const raw = await this.scanner.read(snapshot, path);
-      if (raw === undefined) {
+      const workingFile = workingTree
+        ? await this.scanner.readWorkingFile(path, record.budget === "expanded" ? 128 * 1024 : repositoryScanLimits.fileBytes)
+        : undefined;
+      const raw = workingTree ? workingFile?.content : await this.scanner.read(snapshot, path);
+      if (raw === undefined || (workingFile && workingFile.contentHash !== record.contentHashes?.[path])) {
+        if (workingTree) throw invalid("A selected file changed after preview. No updated source was submitted; refresh the scope and confirm again.");
         await serialize(async () => {
           record.skippedFiles++;
           record.processedFiles.push(path);
@@ -159,7 +260,7 @@ export class RepositoryBootstrapService {
       try {
         extracted = await extractor.extract({
           projectId: this.project.defaultProjectId, transcript: text,
-          tool: "repository-bootstrap", metadata: { repositoryBootstrap: true },
+          tool: "repository-bootstrap", metadata: { repositoryBootstrap: true }, signal,
         });
       } finally {
         await serialize(async () => {
@@ -177,6 +278,7 @@ export class RepositoryBootstrapService {
           }
         });
       }
+      if (signal.aborted) return;
       const verified: MemoryCandidate[] = [];
       for (const candidate of extracted) {
         const excerpt = candidate.source.excerpt;
@@ -190,7 +292,11 @@ export class RepositoryBootstrapService {
         }
         const startLine = text.slice(0, offset).split("\n").length;
         const endLine = startLine + excerpt.replace(/\n$/, "").split("\n").length - 1;
-        const history = await this.scanner.history(snapshot, path, startLine, endLine);
+        const history = workingFile?.tracked && !workingFile.modified
+          ? await this.scanner.history(snapshot, path, startLine, endLine)
+          : workingFile
+            ? { historyStatus: "unavailable" as const, commits: [] }
+            : await this.scanner.history(snapshot, path, startLine, endLine);
         const prs: NonNullable<MemoryCandidate["source"]["repository"]>["pullRequests"] = [];
         let pullRequestStatus: "resolved" | "not_requested" | "unavailable" = record.lookupPullRequests ? "resolved" : "not_requested";
         if (record.lookupPullRequests) {
@@ -214,7 +320,9 @@ export class RepositoryBootstrapService {
           source: {
             kind: "import", tool: "repository-bootstrap",
             repository: {
+              ...(record.runId ? { runId: record.runId } : {}),
               filePath: path, startLine, endLine, snapshotCommit: snapshot, observedAt: nowIso(),
+              ...(workingFile ? { contentHash: workingFile.contentHash, workingTree: true } : {}),
               attribution: "line_history", ...history, pullRequestStatus, pullRequests: prs,
             },
           },

@@ -176,8 +176,17 @@ entirely — the AI tool provides structured content directly.
 
 ### Repository bootstrap
 
-The daemon-owned `RepositoryBootstrapService` reads a bounded committed `HEAD`
-snapshot through `RepositoryScanner`. It reuses the configured `MemoryExtractor`
+The daemon-owned `RepositoryBootstrapService` previews a bounded set of eligible
+files from committed `HEAD` or the current working tree through
+`RepositoryScanner`. The selected OpenMembrane project may be a repository root
+or a nested monorepo component; Git snapshot paths are translated from the
+component-relative preview paths without expanding the selected project scope.
+Each plan binds the selected project-relative paths,
+content hashes, source, snapshot, budget, project and extractor configuration
+to a selection token. Acceptance requires both the current consent token and
+the selection token. Working-tree content is re-read and hash-checked before
+provider egress; changed selections must be previewed and confirmed again.
+The service reuses the configured `MemoryExtractor`
 with repository-specific prompts treating source as untrusted data and requiring
 an exact, small supporting excerpt. The service validates that excerpt against
 the redacted file. Repository chunking preserves original whitespace and
@@ -195,13 +204,22 @@ observation time, evidence-line commits/dates, merged PR references and explicit
 history/lookup status. Approval copies this provenance into the memory entry.
 User-rejected repository evidence has a durable disposition fingerprint, so
 replaying the same snapshot/evidence/content does not resurrect it.
+Approval rechecks repository proposals against active memories and blocks
+unresolved conflicts; bulk approval reports and skips them rather than
+superseding existing knowledge without a separate resolution.
+
+Each run receives a durable run ID, which lets the review UI filter its pending
+proposals separately from the ordinary candidate queue. The service supports
+explicit cancellation; an extractor's late result is discarded and completed
+file checkpoints remain pending for review.
 
 The local bootstrap state is keyed by project ID, canonical project root and
 memory backend under `bootstrap/`. Root aliases share the same service instance,
 consent and checkpoints; Windows path identities are case-normalized. JSON and
 SQLite databases have separate scan lifecycles, so switching backends cannot
 reuse another database's checkpoints or interrupt its scan. It persists consent,
-snapshot, processed-file checkpoints and counts. The request awaits the bounded
+snapshot, selected source and paths, content hashes, budget, processed-file
+checkpoints and counts. The request awaits the bounded
 scan, but provider calls and the scan's Git reads run outside the daemon store queue.
 Admission, candidate persistence, diagnostics and checkpoints are serialized
 with other store operations so retrieval, status and review remain available

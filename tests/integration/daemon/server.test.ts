@@ -109,12 +109,20 @@ describe("daemon HTTP protocol", { timeout: process.platform === "win32" ? 15_00
       const invitation = (await api.getProjectRules()).repositoryBootstrap!;
       expect(invitation).toMatchObject({ state: "consent_required", canScan: true });
       expect(providerCalls).toBe(0);
+      const plan = await api.planRepositoryBootstrap({ selectedPaths: ["rules.ts"] });
       const optedOut = client(alpha, { OPENMEMBRANE_EXTRACTION_ENABLED: "false" });
-      expect((await optedOut.getRepositoryBootstrapStatus()).canScan).toBe(false);
-      await expect(optedOut.decideRepositoryBootstrap({ decision: "accept", consentToken: invitation.consentToken }))
+      const optedOutStatus = await optedOut.getRepositoryBootstrapStatus();
+      expect(optedOutStatus.canScan).toBe(false);
+      await expect(optedOut.decideRepositoryBootstrap({
+        decision: "accept", consentToken: optedOutStatus.consentToken,
+        selectionToken: plan.selectionToken, selectedPaths: ["rules.ts"],
+      }))
         .rejects.toMatchObject({ code: "VALIDATION_ERROR" });
       expect(providerCalls).toBe(0);
-      const scan = api.decideRepositoryBootstrap({ decision: "accept", consentToken: invitation.consentToken });
+      const scan = api.decideRepositoryBootstrap({
+        decision: "accept", consentToken: invitation.consentToken,
+        selectionToken: plan.selectionToken, selectedPaths: ["rules.ts"],
+      });
       const concurrentChecks = (async () => {
         await vi.waitFor(() => expect(providerCalls).toBe(1), { timeout: 5000 });
         const responsive = new OpenMembraneClient({
@@ -213,7 +221,9 @@ describe("daemon HTTP protocol", { timeout: process.platform === "win32" ? 15_00
     expect((await call("removeRelationship", { relationshipId: relationship.id, rationale: "No longer related." })).status).toBe("removed");
     expect(await call("getCollaborationStatus", {})).toMatchObject({ mode: "local_private" });
     // GitHub configure is covered separately with the CommandRunner seam.
-    expect([...covered].sort()).toEqual(Object.keys(endpoints).filter((name) => name !== "configureGitHubTeamMode").sort());
+    expect([...covered].sort()).toEqual(Object.keys(endpoints).filter((name) =>
+      !["configureGitHubTeamMode", "cancelRepositoryBootstrap", "planRepositoryBootstrap", "updateMemoryCandidate"].includes(name),
+    ).sort());
   });
 
   it("requires the token on every endpoint except data-free health", async () => {

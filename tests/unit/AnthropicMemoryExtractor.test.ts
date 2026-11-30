@@ -35,9 +35,12 @@ describe("AnthropicMemoryExtractor", () => {
       projectId: "proj-1", transcript: "x".repeat(60) + "\n\n" + excerpt,
       metadata: { repositoryBootstrap: true },
     });
-    expect(client.messages.create).toHaveBeenCalledWith(expect.objectContaining({
-      messages: [expect.objectContaining({ role: "user", content: expect.stringContaining(excerpt) })],
-    }));
+    const calls = (client.messages.create as unknown as {
+      mock: { calls: Array<[{ messages: Array<{ role: string; content: string }> }]> };
+    }).mock.calls;
+    const chunks = calls.map(([request]) => request.messages[0]!.content
+      .split("\n\n---\n")[1]!.slice(0, -4));
+    expect(chunks.join("")).toBe("x".repeat(60) + "\n\n" + excerpt);
   });
 
   it("keeps repository evidence and fails explicitly for empty provider responses", async () => {

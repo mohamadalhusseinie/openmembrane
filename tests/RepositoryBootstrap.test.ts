@@ -24,6 +24,26 @@ afterEach(async () => {
 
 const config: ExtractionConfig = { provider: "llm", enabled: true, baseUrl: "http://localhost:11434/v1", model: "local-test" };
 
+function scopedBootstrap(service: RepositoryBootstrapService): RepositoryBootstrapService {
+  return new Proxy(service, {
+    get(target, property, receiver) {
+      if (property === "decide") {
+        return async (input: Parameters<RepositoryBootstrapService["decide"]>[0], serialize?: Parameters<RepositoryBootstrapService["decide"]>[1]) => {
+          if (input.decision === "decline" || input.selectedPaths) return target.decide(input, serialize);
+          const source = input.source ?? "snapshot";
+          const status = await target.status(source);
+          const plan = await target.plan({ selectedPaths: status.availableFiles.map(file => file.path), source });
+          return target.decide({
+            ...input, source, selectedPaths: plan.files.map(file => file.path), selectionToken: plan.selectionToken,
+          }, serialize);
+        };
+      }
+      const value = Reflect.get(target, property, receiver) as unknown;
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+}
+
 async function fixture(backend: "json" | "sqlite" = "json") {
   const root = await mkdtemp(join(tmpdir(), "om-bootstrap-"));
   cleanup.push(() => rm(root, { recursive: true, force: true }));
@@ -53,11 +73,74 @@ async function fixture(backend: "json" | "sqlite" = "json") {
   const run = vi.fn(async (command: Command) => command.executable === "gh"
     ? { exitCode: 0, stdout: JSON.stringify([{ number: 7, html_url: "https://github.com/example/project/pull/7", merged_at: "2020-01-03T00:00:00Z" }]), stderr: "" }
     : realRunner.run(command));
-  const bootstrap = new RepositoryBootstrapService(state, config, () => ({ extract }), { run });
+  const bootstrap = scopedBootstrap(new RepositoryBootstrapService(state, config, () => ({ extract }), { run }));
   return { root, git, sha, service, state, extract, run, bootstrap };
 }
 
 describe("repository bootstrapping", { timeout: 30_000 }, () => {
+  it("plans and scans only the explicitly selected working-tree files", async () => {
+    const { state, root, extract, run } = await fixture();
+    extract.mockResolvedValue([]);
+    const bootstrap = new RepositoryBootstrapService(state, config, () => ({ extract }), { run });
+    const status = await bootstrap.status("working_tree");
+    const selectedPaths = status.availableFiles.map(file => file.path).filter(path => ["rules.ts", "untracked.ts"].includes(path));
+    const plan = await bootstrap.plan({ selectedPaths, source: "working_tree" });
+    expect(plan.files.map(file => file.path)).toEqual(["rules.ts", "untracked.ts"]);
+    expect(plan.source).toBe("working_tree");
+    const result = await bootstrap.decide({
+      decision: "accept", consentToken: status.consentToken, selectionToken: plan.selectionToken,
+      selectedPaths, source: "working_tree",
+    });
+    expect(result).toMatchObject({ state: "completed", scannedFiles: 2, runId: expect.any(String) });
+    expect(extract.mock.calls.map(([input]) => input.transcript)).toEqual(expect.arrayContaining([
+      "export const maxOrderQuantity = 999;\n", "export const untrackedSecret = 123;\n",
+    ]));
+    expect((await state.pendingCandidateStore.list("project-a"))).toEqual([]);
+    expect(root).toBeTruthy();
+  });
+
+  it("refuses a selected working-tree file changed after scope preview", async () => {
+    const { state, root, run, extract } = await fixture();
+    const bootstrap = new RepositoryBootstrapService(state, config, () => ({ extract }), { run });
+    const status = await bootstrap.status("working_tree");
+    const selectedPaths = ["rules.ts"];
+    const plan = await bootstrap.plan({ selectedPaths, source: "working_tree" });
+    await writeFile(join(root, "rules.ts"), "export const maxOrderQuantity = 777;\n");
+    await expect(bootstrap.decide({
+      decision: "accept", consentToken: status.consentToken, selectionToken: plan.selectionToken,
+      selectedPaths, source: "working_tree",
+    })).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+    expect(extract).not.toHaveBeenCalled();
+  });
+
+  it("cancels the provider request and discards its late result", async () => {
+    const { state, run } = await fixture();
+    let finishExtraction!: (value: MemoryCandidate[]) => void;
+    let started!: () => void;
+    const startedPromise = new Promise<void>(resolve => { started = resolve; });
+    const extract = vi.fn<MemoryExtractor["extract"]>(() => {
+      started();
+      return new Promise(resolve => { finishExtraction = resolve; });
+    });
+    const bootstrap = new RepositoryBootstrapService(state, config, () => ({ extract }), { run });
+    const status = await bootstrap.status();
+    const plan = await bootstrap.plan({ selectedPaths: ["rules.ts"] });
+    const decision = bootstrap.decide({
+      decision: "accept", consentToken: status.consentToken, selectionToken: plan.selectionToken,
+      selectedPaths: ["rules.ts"],
+    });
+    await startedPromise;
+    const activeStatus = await bootstrap.status();
+    expect(activeStatus).toMatchObject({ state: "running", runId: expect.any(String) });
+    await bootstrap.cancel(activeStatus.runId!);
+    finishExtraction([candidate({
+      content: "The maximum order quantity is 10.",
+      source: { kind: "session", excerpt: "export const maxOrderQuantity = 10;" },
+    })]);
+    await expect(decision).resolves.toMatchObject({ state: "cancelled" });
+    expect(await state.pendingCandidateStore.list("project-a")).toEqual([]);
+  });
+
   it.each(["llm", "anthropic"] as const)("pins the consented %s SDK endpoint despite hidden environment overrides", async provider => {
     vi.stubEnv("OPENMEMBRANE_EXTRACTION_PROVIDER", provider);
     vi.stubEnv("OPENMEMBRANE_EXTRACTION_ENABLED", "true");
@@ -66,7 +149,7 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
     vi.stubEnv("OPENAI_BASE_URL", "https://unapproved.example.invalid/v1");
     vi.stubEnv("ANTHROPIC_BASE_URL", "https://unapproved.example.invalid");
     const { state } = await fixture();
-    const bootstrap = state.repositoryBootstrap;
+    const bootstrap = scopedBootstrap(state.repositoryBootstrap);
     const endpoint = provider === "anthropic" ? "https://api.anthropic.com" : "https://api.openai.com/v1";
     const status = await bootstrap.status();
     expect(status.extractionDestination).toContain(endpoint);
@@ -93,7 +176,7 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
     vi.stubEnv("OPENMEMBRANE_EXTRACTION_BASE_URL", endpoint);
     vi.stubEnv("ANTHROPIC_BASE_URL", "https://unapproved.example.invalid");
     const { state } = await fixture();
-    const bootstrap = state.repositoryBootstrap;
+    const bootstrap = scopedBootstrap(state.repositoryBootstrap);
     const status = await bootstrap.status();
     expect(status.extractionDestination).toContain(endpoint);
     const extract = vi.spyOn(AnthropicMemoryExtractor.prototype, "extract").mockImplementation(async function (this: AnthropicMemoryExtractor) {
@@ -105,8 +188,8 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
     expect(extract).toHaveBeenCalledOnce();
   });
 
-  it("accepts a canonical repository root alias but refuses a nested directory", async () => {
-    const { root, sha, state, service, bootstrap } = await fixture();
+  it("accepts canonical root aliases and scans monorepo project subdirectories", async () => {
+    const { root, sha, state, service, bootstrap, git } = await fixture();
     const alias = join(root, "root-alias");
     await symlink(root, alias, process.platform === "win32" ? "junction" : "dir");
     cleanup.push(() => unlink(alias));
@@ -129,7 +212,18 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
     expect(await restored.getRepositoryBootstrapStatus()).toMatchObject({ state: "completed", pendingCount: 1 });
     const nested = join(root, "nested");
     await mkdir(nested);
-    expect(await new RepositoryScanner(nested, runner).snapshot()).toBeUndefined();
+    await writeFile(join(nested, "nested-rule.ts"), "export const retryLimit = 3;\n");
+    await git("add", "nested/nested-rule.ts");
+    await git("-c", "commit.gpgSign=false", "commit", "-m", "Add nested project rule");
+    const nestedScanner = new RepositoryScanner(nested, runner);
+    const nestedSnapshot = await nestedScanner.snapshot();
+    expect(nestedSnapshot).toBeDefined();
+    const preview = await nestedScanner.previewFiles(nestedSnapshot!);
+    expect(preview.files.map(file => file.path)).toContain("nested-rule.ts");
+    expect(await nestedScanner.read(nestedSnapshot!, "nested-rule.ts")).toContain("retryLimit");
+    expect(await nestedScanner.history(nestedSnapshot!, "nested-rule.ts", 1, 1)).toMatchObject({
+      historyStatus: "available", commits: [{ sha: nestedSnapshot }],
+    });
   });
 
   it.each(["json", "sqlite"] as const)("requires consent and preserves code/commit/PR evidence through %s approval", async backend => {
@@ -141,7 +235,7 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
     await expect(bootstrap.decide({ decision: "accept", consentToken: "0".repeat(64) })).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
     expect(extract).not.toHaveBeenCalled();
     const result = await bootstrap.decide({ decision: "accept", consentToken: status.consentToken, lookupPullRequests: true });
-    expect(result).toMatchObject({ state: "completed", pendingCount: 1, scannedFiles: 1, skippedFiles: 1 });
+    expect(result).toMatchObject({ state: "completed", pendingCount: 1, scannedFiles: 1, skippedFiles: 0 });
     expect(extract).toHaveBeenCalledWith(expect.objectContaining({ transcript: "export const maxOrderQuantity = 10;\n" }));
     expect(await readFile(join(root, "rules.ts"), "utf8")).toContain("999");
     expect(await state.memoryStore.list("project-a")).toEqual([]);
@@ -163,13 +257,13 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
     const { state, bootstrap, extract, run, git } = await fixture();
     const status = await bootstrap.status();
     await bootstrap.decide({ decision: "decline" });
-    const reopened = new RepositoryBootstrapService(state, config, () => ({ extract }), { run });
+    const reopened = scopedBootstrap(new RepositoryBootstrapService(state, config, () => ({ extract }), { run }));
     expect((await reopened.status()).state).toBe("declined");
     await git("add", "rules.ts");
     await git("-c", "commit.gpgSign=false", "commit", "-m", "Change limit");
     await expect(reopened.decide({ decision: "retry", consentToken: status.consentToken })).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
     expect(extract).not.toHaveBeenCalled();
-    const changedProvider = new RepositoryBootstrapService(state, { ...config, baseUrl: "https://another.example/v1" }, () => ({ extract }), { run });
+    const changedProvider = scopedBootstrap(new RepositoryBootstrapService(state, { ...config, baseUrl: "https://another.example/v1" }, () => ({ extract }), { run }));
     await expect(changedProvider.decide({ decision: "retry", consentToken: (await reopened.status()).consentToken }))
       .rejects.toMatchObject({ code: "VALIDATION_ERROR" });
   });
@@ -248,7 +342,7 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
       ];
     });
 
-    const bootstrap = new RepositoryBootstrapService(state, config, () => ({ extract }), { run });
+    const bootstrap = scopedBootstrap(new RepositoryBootstrapService(state, config, () => ({ extract }), { run }));
     const result = await bootstrap.decide({ decision: "accept", consentToken: (await bootstrap.status()).consentToken });
     expect(result).toMatchObject({ state: "completed", pendingCount: 1, rejectedCount: 2 });
     const pending = await state.pendingCandidateStore.list("project-a");
@@ -303,7 +397,7 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
         source: { kind: "session", excerpt: input.transcript!.trim() },
       })];
     });
-    const bootstrap = new RepositoryBootstrapService(state, config, () => ({ extract }), { run });
+    const bootstrap = scopedBootstrap(new RepositoryBootstrapService(state, config, () => ({ extract }), { run }));
     const status = await bootstrap.status();
     await expect(bootstrap.decide({ decision: "accept", consentToken: status.consentToken })).rejects.toThrow("Provider unavailable");
     expect(await bootstrap.status()).toMatchObject({ state: "failed", pendingCount: 1, scannedFiles: 1 });
@@ -327,7 +421,7 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
         source: { kind: "session", excerpt: "export const maxOrderQuantity = 10;" },
       })];
     });
-    const bootstrap = new RepositoryBootstrapService(state, config, () => ({ extract }), { run });
+    const bootstrap = scopedBootstrap(new RepositoryBootstrapService(state, config, () => ({ extract }), { run }));
     expect(await bootstrap.decide({ decision: "accept", consentToken: (await bootstrap.status()).consentToken }))
       .toMatchObject({ state: "completed", pendingCount: 1 });
     expect((await state.pendingCandidateStore.list("project-a"))[0]?.source.repository)
@@ -359,7 +453,7 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
       await new Promise(resolve => setTimeout(resolve, 5));
       await append(event);
     });
-    const bootstrap = new RepositoryBootstrapService(state, config, onDiagnostics => ({
+    const bootstrap = scopedBootstrap(new RepositoryBootstrapService(state, config, onDiagnostics => ({
       extract: async () => {
         for (let chunk = 0; chunk < 2; chunk++) onDiagnostics({
           chunks: 1, totalPromptTokens: 10, totalCompletionTokens: 5, candidatesExtracted: 0,
@@ -368,7 +462,7 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
         if (failed) throw new Error("Provider unavailable");
         return [];
       },
-    }), { run });
+    }), { run }));
     const scan = bootstrap.decide({ decision: "accept", consentToken: (await bootstrap.status()).consentToken }, serialize);
     if (failed) await expect(scan).rejects.toThrow("Provider unavailable");
     else await expect(scan).resolves.toMatchObject({ state: "completed" });
@@ -391,14 +485,20 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
       `100644 blob ${"a".repeat(40)} ${repositoryScanLimits.fileBytes + 1}\tlarge.ts`,
       ...Array.from({ length: 110 }, (_, i) => `100644 blob ${"a".repeat(40)} 1\tfile${i}.ts`),
     ];
-    const runner: CommandRunner = { run: async () => ({ exitCode: 0, stdout: rows.join("\0"), stderr: "" }) };
+    const runner: CommandRunner = { run: async command => ({
+      exitCode: 0, stderr: "",
+      stdout: command.args.includes("--show-toplevel") ? process.cwd() : rows.join("\0"),
+    }) };
     const files = await new RepositoryScanner(process.cwd(), runner).files("a".repeat(40));
     expect(files).toMatchObject({ paths: expect.any(Array), skipped: 15 });
     expect(files.paths).not.toContain("npm-shrinkwrap.json");
     expect(files.paths).not.toContain("packages/app/npm-shrinkwrap.json");
     expect((await new RepositoryScanner(process.cwd(), runner).files("a".repeat(40))).paths).toHaveLength(100);
     const bigRows = Array.from({ length: 100 }, (_, i) => `100644 blob ${"a".repeat(40)} ${repositoryScanLimits.fileBytes}\tfile${i}.ts`);
-    const bigRunner: CommandRunner = { run: async () => ({ exitCode: 0, stdout: bigRows.join("\0"), stderr: "" }) };
+    const bigRunner: CommandRunner = { run: async command => ({
+      exitCode: 0, stderr: "",
+      stdout: command.args.includes("--show-toplevel") ? process.cwd() : bigRows.join("\0"),
+    }) };
     expect((await new RepositoryScanner(process.cwd(), bigRunner).files("a".repeat(40))).paths).toHaveLength(16);
   });
 });

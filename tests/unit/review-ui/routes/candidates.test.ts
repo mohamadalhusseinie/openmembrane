@@ -19,6 +19,7 @@ describe("candidate routes", () => {
       { id: "cand_1", projectId: "test", type: "coding_rule", content: "Test rule", scope: "global", confidence: "high", sensitivity: "internal", source: { kind: "session" }, reason: "detected", recommendedAction: "ask_user", tags: [], createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" },
     ]),
     approveMemoryCandidate: vi.fn().mockResolvedValue({ id: "mem_1", status: "active" }),
+    updateMemoryCandidate: vi.fn().mockResolvedValue({ id: "cand_1", content: "Updated" }),
     rejectMemoryCandidate: vi.fn().mockResolvedValue(undefined),
     approveAllCandidates: vi.fn().mockResolvedValue({ approved: [{ id: "mem_1" }], skipped: [] }),
     rejectAllCandidates: vi.fn().mockResolvedValue({ rejectedCount: 1 }),

@@ -16,10 +16,20 @@ type Handlers = { [K in ProjectEndpoint]: (project: ProjectService, input: Endpo
 
 const handlers: Handlers = {
   getRepositoryBootstrapStatus: async (project, input) => {
-    const status = await project.getRepositoryBootstrapStatus();
+    const status = await project.getRepositoryBootstrapStatus(
+      input.source === undefined ? {} : { source: input.source },
+    );
     return input.extractionEnabled === false
       ? { ...status, canScan: false, message: "Repository extraction is disabled by this caller's configuration." } : status;
   },
+  planRepositoryBootstrap: (project, input) => project.planRepositoryBootstrap({
+    selectedPaths: input.selectedPaths,
+    ...(input.budget === undefined ? {} : { budget: input.budget }),
+    ...(input.confirmExpandedBudget === undefined ? {} : { confirmExpandedBudget: input.confirmExpandedBudget }),
+    ...(input.source === undefined ? {} : { source: input.source }),
+  }),
+  cancelRepositoryBootstrap: (project, input, _logger, serialize) => project.cancelRepositoryBootstrap(input.runId, serialize),
+  updateMemoryCandidate: (project, input) => project.updateMemoryCandidate(input),
   decideRepositoryBootstrap: (project, input, _logger, serialize) => {
     if (input.extractionEnabled === false && input.decision !== "decline") {
       throw new OpenMembraneError({ code: "VALIDATION_ERROR", message: "Repository extraction is disabled by this caller's configuration." });
@@ -28,6 +38,11 @@ const handlers: Handlers = {
       decision: input.decision,
       ...(input.consentToken === undefined ? {} : { consentToken: input.consentToken }),
       ...(input.lookupPullRequests === undefined ? {} : { lookupPullRequests: input.lookupPullRequests }),
+      ...(input.selectionToken === undefined ? {} : { selectionToken: input.selectionToken }),
+      ...(input.selectedPaths === undefined ? {} : { selectedPaths: input.selectedPaths }),
+      ...(input.budget === undefined ? {} : { budget: input.budget }),
+      ...(input.confirmExpandedBudget === undefined ? {} : { confirmExpandedBudget: input.confirmExpandedBudget }),
+      ...(input.source === undefined ? {} : { source: input.source }),
     }, serialize);
   },
   remember: (project, input) => project.remember(input),

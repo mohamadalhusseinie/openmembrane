@@ -23,11 +23,19 @@ export const proposal: CollaborationProposal = {
 export const protocolFixtures: { [K in EndpointName]: { request: EndpointRequest<K>; response: EndpointResponse<K> } } = {
   getRepositoryBootstrapStatus: {
     request: project,
-    response: { state: "consent_required", consentToken: "a".repeat(64), extractionDestination: "http://localhost:11434/v1", canScan: true, message: "Confirm scan", scannedFiles: 0, skippedFiles: 0, pendingCount: 0, rejectedCount: 0 },
+    response: { state: "consent_required", consentToken: "a".repeat(64), extractionDestination: "http://localhost:11434/v1", canScan: true, message: "Confirm scan", scannedFiles: 0, skippedFiles: 0, pendingCount: 0, rejectedCount: 0, availableFiles: [], omittedFiles: 0 },
+  },
+  planRepositoryBootstrap: {
+    request: { ...project, selectedPaths: ["README.md"] },
+    response: { selectionToken: "b".repeat(64), snapshotCommit: "a".repeat(40), files: [{ path: "README.md", size: 10, contentHash: "c".repeat(64), tracked: true, modified: false, category: "documentation" }], omittedFiles: 0, inputBytes: 10, estimatedTokens: 3, budget: "standard", source: "snapshot" },
+  },
+  cancelRepositoryBootstrap: {
+    request: { ...project, runId: "run_1" },
+    response: { state: "cancelled", runId: "run_1", consentToken: "a".repeat(64), extractionDestination: "http://localhost:11434/v1", canScan: true, message: "Scan cancelled", scannedFiles: 0, skippedFiles: 0, pendingCount: 0, rejectedCount: 0, availableFiles: [], omittedFiles: 0 },
   },
   decideRepositoryBootstrap: {
     request: { ...project, decision: "decline" },
-    response: { state: "declined", consentToken: "a".repeat(64), extractionDestination: "http://localhost:11434/v1", canScan: true, message: "Scan declined", scannedFiles: 0, skippedFiles: 0, pendingCount: 0, rejectedCount: 0 },
+    response: { state: "declined", consentToken: "a".repeat(64), extractionDestination: "http://localhost:11434/v1", canScan: true, message: "Scan declined", scannedFiles: 0, skippedFiles: 0, pendingCount: 0, rejectedCount: 0, availableFiles: [], omittedFiles: 0 },
   },
   remember: { request: { ...project, items: [{ content: "Use standalone components.", type: "coding_rule", scope: "frontend", confidence: "high", tags: ["angular"] }] }, response: ingestion },
   ingest: { request: { ...project, transcript: "Rule: Use standalone components.", summary: "Angular project", tool: "copilot", sessionId: "session-1", metadata: { count: 1, complete: true, label: "test" } }, response: { ...ingestion, proposalCount: 1, proposals: [{ memoryId: "mem_1", state: "retry_scheduled", nextAttemptAt: "2026-05-09" }] } },
@@ -41,6 +49,7 @@ export const protocolFixtures: { [K in EndpointName]: { request: EndpointRequest
   approveMemoryCandidate: { request: { ...project, candidateId: "cand_1" }, response: { ...entry(), kind: "published", proposal } },
   rejectMemoryCandidate: { request: { ...project, candidateId: "cand_1", reason: "Obsolete" }, response: { projectId: "project-a", candidateId: "cand_1", rejected: true } },
   approveAllCandidates: { request: project, response: { projectId: "project-a", approved: [entry(), { ...entry(), kind: "retry_deferred", nextAttemptAt: "2026-05-09" }], skipped: [{ candidateId: "cand_2", reason: "Secret" }] } },
+  updateMemoryCandidate: { request: { ...project, candidateId: "cand_1", runId: "run_1", expectedUpdatedAt: "2026-05-08", content: "Updated proposal" }, response: candidate({ id: "cand_1", content: "Updated proposal" }) },
   rejectAllCandidates: { request: { ...project, reason: "Obsolete" }, response: { projectId: "project-a", rejectedCount: 2 } },
   updateMemory: { request: { ...project, memoryId: "mem_1", content: "New content", type: "project_fact", scope: "tooling", tags: ["tag"] }, response: { ...entry(), kind: "retry_scheduled", code: "GITHUB_PUBLICATION_FAILED", nextAttemptAt: "2026-05-09" } },
   supersedeMemory: { request: { ...project, memoryId: "mem_1", replacementId: "mem_2", reason: "Obsolete" }, response: { ...entry({ status: "superseded", supersededBy: "mem_2", supersededAt: "2026-05-09" }), kind: "rejected", code: "GITHUB_MEMORY_INVALID", message: "Invalid memory" } },

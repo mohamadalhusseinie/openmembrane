@@ -62,6 +62,18 @@ export type GetCollaborationStatusInput = ProjectScopedInput;
 
 export interface ListMemoryCandidatesInput extends ProjectScopedInput {
   limit?: number | null | undefined;
+  runId?: string | undefined;
+}
+
+export interface UpdateMemoryCandidateInput extends ProjectScopedInput {
+  candidateId: string;
+  runId: string;
+  expectedUpdatedAt: string;
+  content?: string | undefined;
+  type?: MemoryType | undefined;
+  scope?: MemoryScope | undefined;
+  reason?: string | undefined;
+  tags?: string[] | undefined;
 }
 
 export interface ApproveMemoryCandidateInput extends ProjectScopedInput {
@@ -109,10 +121,13 @@ export interface ReviewStaleMemoriesInput extends ProjectScopedInput {
   staleAfterMonths?: number | undefined;
 }
 
-export type ApproveAllCandidatesInput = ProjectScopedInput;
+export interface ApproveAllCandidatesInput extends ProjectScopedInput {
+  runId?: string | undefined;
+}
 
 export interface RejectAllCandidatesInput extends ProjectScopedInput {
   reason?: string | undefined;
+  runId?: string | undefined;
 }
 
 export interface RememberItemInput {
@@ -274,8 +289,21 @@ export function createProjectOperations(context: ProjectState) {
       const projectId = resolveProjectId(context, input.projectId);
       const candidates = await context.pendingCandidateStore.list(projectId);
       return candidates
+        .filter(candidate => input.runId === undefined || candidate.source.repository?.runId === input.runId)
         .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
         .slice(0, input.limit === null ? undefined : input.limit ?? 50);
+    },
+
+    updateMemoryCandidate: async (input: UpdateMemoryCandidateInput) => {
+      const projectId = resolveProjectId(context, input.projectId);
+      return context.approvalService.updateRepositoryCandidate(projectId, {
+        candidateId: input.candidateId, runId: input.runId, expectedUpdatedAt: input.expectedUpdatedAt,
+        ...(input.content === undefined ? {} : { content: input.content }),
+        ...(input.type === undefined ? {} : { type: input.type }),
+        ...(input.scope === undefined ? {} : { scope: input.scope }),
+        ...(input.reason === undefined ? {} : { reason: input.reason }),
+        ...(input.tags === undefined ? {} : { tags: input.tags }),
+      });
     },
 
     approveMemoryCandidate: async (input: ApproveMemoryCandidateInput) => {
@@ -397,15 +425,18 @@ export function createProjectOperations(context: ProjectState) {
     approveAllCandidates: async (input: ApproveAllCandidatesInput) => {
       const projectId = resolveProjectId(context, input.projectId);
       return withInferredRelationshipRefresh(context, projectId, async () => {
-        if (!await isGitHubTeamMode(context, projectId)) return context.approvalService.approveAll(projectId);
-        const candidates = await context.pendingCandidateStore.list(projectId);
+        if (!await isGitHubTeamMode(context, projectId)) return context.approvalService.approveAll(projectId, {
+          ...(input.runId === undefined ? {} : { runId: input.runId }),
+        });
+        const candidates = (await context.pendingCandidateStore.list(projectId)).filter(candidate =>
+          input.runId === undefined || candidate.source.repository?.runId === input.runId);
         const approved: unknown[] = [];
         const skipped: Array<{ candidateId: string; reason: string }> = [];
         for (const candidate of candidates) {
           try {
             approved.push(await approveCandidateInGitHubMode(context, projectId, candidate.id));
           } catch (error) {
-            if (error instanceof OpenMembraneError && (error.code === "CANDIDATE_NOT_FOUND" || error.code === "SECRET_CANDIDATE")) {
+            if (error instanceof OpenMembraneError && (error.code === "CANDIDATE_NOT_FOUND" || error.code === "SECRET_CANDIDATE" || error.code === "REPOSITORY_CONFLICT")) {
               skipped.push({ candidateId: candidate.id, reason: error.safeMessage });
             } else {
               throw error;
@@ -419,7 +450,7 @@ export function createProjectOperations(context: ProjectState) {
     rejectAllCandidates: async (input: RejectAllCandidatesInput) => {
       const projectId = resolveProjectId(context, input.projectId);
       return withInferredRelationshipRefresh(context, projectId, () =>
-        context.approvalService.rejectAll(projectId, input.reason));
+        context.approvalService.rejectAll(projectId, input.reason, input.runId));
     },
 
     remember: async (input: RememberInput) => {

@@ -22,7 +22,14 @@ export class RepositoryBootstrapStore {
       ![value.scannedFiles, value.skippedFiles, value.pendingCount, value.rejectedCount].every((count) => Number.isSafeInteger(count) && count >= 0) ||
       (value.consentToken !== undefined && typeof value.consentToken !== "string") ||
       (value.snapshotCommit !== undefined && typeof value.snapshotCommit !== "string") ||
-      (value.lookupPullRequests !== undefined && typeof value.lookupPullRequests !== "boolean")) {
+      (value.lookupPullRequests !== undefined && typeof value.lookupPullRequests !== "boolean") ||
+      (value.runId !== undefined && typeof value.runId !== "string") ||
+      (value.selectedPaths !== undefined && (!Array.isArray(value.selectedPaths) || !value.selectedPaths.every(path => typeof path === "string"))) ||
+      (value.contentHashes !== undefined && (typeof value.contentHashes !== "object" || value.contentHashes === null ||
+        !Object.values(value.contentHashes).every(hash => typeof hash === "string" && /^[a-f0-9]{64}$/.test(hash)))) ||
+      (value.selectionToken !== undefined && typeof value.selectionToken !== "string") ||
+      (value.budget !== undefined && value.budget !== "standard" && value.budget !== "expanded") ||
+      (value.source !== undefined && value.source !== "snapshot" && value.source !== "working_tree")) {
       throw new OpenMembraneError({ code: "STORAGE_INVALID_JSON", message: "The local repository bootstrap state is invalid." });
     }
     return value;

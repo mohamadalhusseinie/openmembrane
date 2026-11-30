@@ -1,5 +1,6 @@
-import { resolve } from "node:path";
-import { realpath } from "node:fs/promises";
+import { isAbsolute, relative, resolve, sep } from "node:path";
+import { lstat, readFile, realpath, stat } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { OpenMembraneError, SecretDetector } from "@openmembrane/core";
 import type { MemorySource } from "@openmembrane/core";
 import type { CommandRunner, CommandResult } from "./collaboration/GitHubCli";
@@ -7,6 +8,18 @@ import type { CommandRunner, CommandResult } from "./collaboration/GitHubCli";
 type Evidence = NonNullable<MemorySource["repository"]>;
 const shaPattern = /^[a-f0-9]{40,64}$/;
 export const repositoryScanLimits = { files: 100, fileBytes: 64 * 1024, totalBytes: 1024 * 1024, treeBytes: 16 * 1024 * 1024 } as const;
+export interface RepositoryPreviewFile {
+  path: string;
+  size: number;
+  contentHash: string;
+  tracked: boolean;
+  modified: boolean;
+  category: string;
+}
+
+export interface RepositoryWorkingFile extends RepositoryPreviewFile {
+  content: string;
+}
 
 function eligible(path: string): boolean {
   if (new SecretDetector().containsSecretInAnyCase(path)) return false;
@@ -29,24 +42,153 @@ export class RepositoryScanner {
     const top = await this.run("git", ["rev-parse", "--show-toplevel"]);
     if (top.exitCode !== 0) return undefined;
     const [gitRoot, projectRoot] = await Promise.all([realpath(resolve(top.stdout.trim())), realpath(resolve(this.root))]);
-    const normalize = (path: string): string => process.platform === "win32" ? path.toLowerCase() : path;
-    if (normalize(gitRoot) !== normalize(projectRoot)) return undefined;
+    const rootRelative = relative(gitRoot, projectRoot);
+    if (rootRelative === ".." || rootRelative.startsWith(`..${sep}`) || isAbsolute(rootRelative)) return undefined;
     const head = await this.run("git", ["rev-parse", "--verify", "HEAD^{commit}"]);
     return head.exitCode === 0 && shaPattern.test(head.stdout.trim()) ? head.stdout.trim() : undefined;
   }
 
+  async previewFiles(
+    snapshot: string,
+    maxFileBytes = repositoryScanLimits.fileBytes,
+    source: "snapshot" | "working_tree" = "snapshot",
+  ): Promise<{ files: RepositoryPreviewFile[]; omitted: number }> {
+    const top = await this.run("git", ["rev-parse", "--show-toplevel"]);
+    if (top.exitCode !== 0) throw scanError();
+    const gitRoot = await realpath(resolve(top.stdout.trim()));
+    const projectRoot = await realpath(resolve(this.root));
+    const prefix = relative(gitRoot, projectRoot).split(sep).filter(Boolean).join("/");
+    if (source === "snapshot") {
+      const tree = await this.runner.run({
+        executable: "git", args: ["ls-tree", "-r", "-l", "-z", "--full-tree", snapshot], cwd: this.root,
+        timeoutMs: 30_000, maxBufferBytes: repositoryScanLimits.treeBytes,
+      });
+      if (tree.exitCode !== 0) throw scanError();
+      const files: RepositoryPreviewFile[] = [];
+      let omitted = 0;
+      for (const record of tree.stdout.split("\0").filter(Boolean)) {
+        const match = record.match(/^(\d+) blob [a-f0-9]+\s+(\d+)\t([\s\S]+)$/);
+        const repoPath = match?.[3];
+        const path = prefix ? repoPath?.startsWith(`${prefix}/`) ? repoPath.slice(prefix.length + 1) : undefined : repoPath;
+        const size = Number(match?.[2]);
+        if (!path || match?.[1] !== "100644" && match?.[1] !== "100755" || !eligible(path) || size > maxFileBytes) continue;
+        if (files.length >= 500) { omitted++; continue; }
+        const content = await this.read(snapshot, path);
+        if (content === undefined) continue;
+        files.push({
+          path, size: Buffer.byteLength(content, "utf8"),
+          contentHash: createHash("sha256").update(content).digest("hex"),
+          tracked: true, modified: false, category: fileCategory(path),
+        });
+      }
+      return { files, omitted };
+    }
+    const runList = async (args: string[]): Promise<string[]> => {
+      const result = await this.runner.run({
+        executable: "git", args, cwd: this.root, timeoutMs: 30_000,
+        maxBufferBytes: repositoryScanLimits.treeBytes,
+      });
+      if (result.exitCode !== 0) throw scanError();
+      return result.stdout.split("\0").filter(Boolean);
+    };
+    const [trackedPaths, untrackedPaths] = await Promise.all([
+      runList(["ls-files", "--cached", "-z", "--full-name"]),
+      runList(["ls-files", "--others", "--exclude-standard", "-z", "--full-name"]),
+    ]);
+    const statusResult = await this.runner.run({
+      executable: "git", args: ["status", "--porcelain", "-z", "--untracked-files=all"],
+      cwd: gitRoot, timeoutMs: 30_000, maxBufferBytes: repositoryScanLimits.treeBytes,
+    });
+    if (statusResult.exitCode !== 0) throw scanError();
+    const modifiedPaths = new Set(statusResult.stdout.split("\0").filter(Boolean).map(record => {
+      const repoPath = record.slice(3);
+      return prefix && repoPath.startsWith(`${prefix}/`) ? repoPath.slice(prefix.length + 1) : repoPath;
+    }));
+    const untracked = new Set(untrackedPaths);
+    const files: RepositoryPreviewFile[] = [];
+    let omitted = 0;
+    const candidates = [...new Set([...trackedPaths, ...untrackedPaths])].sort();
+    for (const repoPath of candidates) {
+      const path = prefix ? repoPath.startsWith(`${prefix}/`) ? repoPath.slice(prefix.length + 1) : undefined : repoPath;
+      if (!path || !eligible(path)) continue;
+      const file = await this.readWorkingFile(path, maxFileBytes, !untracked.has(repoPath), modifiedPaths.has(path) || untracked.has(repoPath));
+      if (!file) continue;
+      if (files.length >= 500) {
+        omitted++;
+        continue;
+      }
+      const tracked = !untracked.has(repoPath);
+      const modified = modifiedPaths.has(path) || !tracked;
+      files.push({
+        path, size: Buffer.byteLength(file.content, "utf8"), contentHash: file.contentHash,
+        tracked, modified, category: fileCategory(path),
+      });
+    }
+    return { files, omitted };
+  }
+
+  async readWorkingFile(
+    path: string,
+    maxFileBytes = repositoryScanLimits.fileBytes,
+    trackedHint?: boolean,
+    modifiedHint?: boolean,
+  ): Promise<RepositoryWorkingFile | undefined> {
+    if (!eligible(path) || path.includes("\0") || path.split(/[\\/]/).some(part => part === "." || part === "..")) return undefined;
+    const root = await realpath(resolve(this.root));
+    const fullPath = resolve(root, ...path.split("/"));
+    const within = (candidate: string): boolean => {
+      const rel = relative(root, candidate);
+      return rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+    };
+    if (!within(fullPath)) return undefined;
+    let current = root;
+    for (const part of path.split("/")) {
+      current = resolve(current, part);
+      const component = await lstat(current);
+      if (component.isSymbolicLink()) return undefined;
+    }
+    const before = await stat(fullPath);
+    if (!before.isFile() || before.size > maxFileBytes) return undefined;
+    const resolved = await realpath(fullPath);
+    if (!within(resolved)) return undefined;
+    const buffer = await readFile(fullPath);
+    const after = await stat(fullPath);
+    const afterRealpath = await realpath(fullPath);
+    if (!within(afterRealpath) || before.size !== after.size || before.mtimeMs !== after.mtimeMs ||
+      before.ino !== after.ino || buffer.length !== after.size || buffer.includes(0)) return undefined;
+    const content = buffer.toString("utf8");
+    const trackedResult = trackedHint === undefined
+      ? await this.run("git", ["ls-files", "--error-unmatch", "--", path]) : undefined;
+    const tracked = trackedHint ?? trackedResult?.exitCode === 0;
+    const status = tracked && modifiedHint === undefined
+      ? await this.run("git", ["status", "--porcelain", "--", path]) : undefined;
+    if (status && status.exitCode !== 0) throw scanError();
+    return {
+      path, content, size: buffer.length,
+      contentHash: createHash("sha256").update(buffer).digest("hex"),
+      tracked, modified: modifiedHint ?? (!tracked || (status?.stdout.length ?? 0) > 0),
+      category: fileCategory(path),
+    };
+  }
+
   async files(snapshot: string): Promise<{ paths: string[]; skipped: number }> {
     const result = await this.runner.run({
-      executable: "git", args: ["ls-tree", "-r", "-l", "-z", snapshot], cwd: this.root,
+      executable: "git", args: ["ls-tree", "-r", "-l", "-z", "--full-tree", snapshot], cwd: this.root,
       timeoutMs: 30_000, maxBufferBytes: repositoryScanLimits.treeBytes,
     });
     if (result.exitCode !== 0) throw scanError();
     const paths: string[] = [];
+    const root = await realpath(resolve(this.root));
+    const top = await this.run("git", ["rev-parse", "--show-toplevel"]);
+    if (top.exitCode !== 0) throw scanError();
+    const gitRoot = await realpath(resolve(top.stdout.trim()));
+    const prefix = relative(gitRoot, root).split(sep).filter(Boolean).join("/");
     let bytes = 0;
     let skipped = 0;
     for (const record of result.stdout.split("\0").filter(Boolean)) {
       const match = record.match(/^(\d+) blob ([a-f0-9]+)\s+(\d+)\t([\s\S]+)$/);
-      const path = match?.[4];
+      const repoPath = match?.[4];
+      const path = prefix ? repoPath?.startsWith(`${prefix}/`) ? repoPath.slice(prefix.length + 1) : undefined : repoPath;
       const size = Number(match?.[3]);
       if (!path || match?.[1] !== "100644" && match?.[1] !== "100755" ||
         !eligible(path) || size > repositoryScanLimits.fileBytes ||
@@ -61,7 +203,13 @@ export class RepositoryScanner {
   }
 
   async read(snapshot: string, path: string): Promise<string | undefined> {
-    const result = await this.run("git", ["show", `${snapshot}:${path}`]);
+    const top = await this.run("git", ["rev-parse", "--show-toplevel"]);
+    if (top.exitCode !== 0) throw scanError();
+    const gitRoot = await realpath(resolve(top.stdout.trim()));
+    const projectRoot = await realpath(resolve(this.root));
+    const projectPath = relative(gitRoot, projectRoot).split(sep).filter(Boolean).join("/");
+    const repositoryPath = projectPath ? `${projectPath}/${path}` : path;
+    const result = await this.run("git", ["show", `${snapshot}:${repositoryPath}`]);
     if (result.exitCode !== 0) throw scanError();
     return result.stdout.includes("\0") ? undefined : result.stdout;
   }
@@ -113,6 +261,15 @@ export class RepositoryScanner {
     }
     return { pullRequests, pullRequestStatus: "resolved" };
   }
+}
+
+function fileCategory(path: string): string {
+  const name = path.split("/").pop() ?? path;
+  const extension = name.includes(".") ? name.slice(name.lastIndexOf(".") + 1).toLowerCase() : name.toLowerCase();
+  if (["md", "mdx"].includes(extension)) return "documentation";
+  if (["json", "yaml", "yml", "toml", "xml", "tf"].includes(extension) ||
+    ["dockerfile", "makefile", "gemfile", "cmakelists.txt"].includes(name.toLowerCase())) return "configuration";
+  return "source";
 }
 
 function scanError(): OpenMembraneError {

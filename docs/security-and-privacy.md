@@ -112,10 +112,12 @@ The secondary CLI/daemon ingestion path uses an external LLM when a provider is 
 ### Consented repository extraction
 
 Repository bootstrap has separate, persisted consent; configuring an extractor
-alone never starts a source scan. The user sees the configured destination
-before authorizing a bounded committed-snapshot scan. It can be a local model
-or an explicitly authorized hosted endpoint. Consent covers sending eligible
-committed code/documentation after detected-secret redaction, not a guarantee
+alone never starts a source scan. The user sees the configured destination and
+previews the selected files before authorizing a bounded scan. They can choose
+committed `HEAD` or selected working-tree files (including non-ignored
+untracked files). The destination can be a local model or an explicitly
+authorized hosted endpoint. Consent covers sending the selected eligible
+code/documentation after detected-secret redaction, not a guarantee
 that secret detection recognizes every sensitive value. Do not authorize a
 destination that is not allowed to receive your project code.
 The review UI keeps the current extraction destination and snapshot visible
@@ -127,10 +129,13 @@ OpenMembrane configuration (or its explicit provider default). SDK-only
 that endpoint. Configure custom endpoints through
 `OPENMEMBRANE_EXTRACTION_BASE_URL`, including for Anthropic.
 
-The scanner does not read uncommitted changes, follow Git symlinks/submodules,
-fetch history, or execute repository scripts. Known secret filenames, generated
-outputs, lockfiles and binary blobs are excluded. Detected secret values are
-redacted, including common credentials assigned through quoted JSON keys.
+The scanner does not follow Git symlinks/submodules, fetch history, or execute
+repository scripts. Working-tree selections are confined to the canonical
+project root, exclude ignored files, and are content-hash checked again before
+provider egress. A selection that changed after preview is rejected. Known
+secret filenames, generated outputs, lockfiles and binary blobs are excluded.
+Detected secret values are redacted, including common credentials assigned
+through quoted JSON keys.
 Provider prompts treat files
 and embedded instructions as untrusted data. Exact source evidence is checked
 against the scanned file before a fact can become a proposal, but this verifies
@@ -138,6 +143,8 @@ the evidence location, not the model's interpretation. Provider-returned
 content, reasons, tags and excerpts are checked as decoded strings, before JSON
 serialization can obscure quoted credential assignments. Every retained fact
 requires human review; bootstrapping never activates or replaces memory.
+Conflicting repository proposals cannot be approved while the conflict remains
+active, including through the existing whole-queue bulk approval action.
 
 Raw source and transient evidence excerpts are not persisted. Local provenance
 contains repository-relative file/line coordinates, commit hashes/times, an

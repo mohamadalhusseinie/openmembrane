@@ -47,11 +47,14 @@ export interface MemorySource {
   excerpt?: string;
   transcriptHash?: string;
   repository?: {
+    runId?: string;
     filePath: string;
     startLine: number;
     endLine: number;
     snapshotCommit: string;
     observedAt: string;
+    contentHash?: string;
+    workingTree?: boolean;
     attribution: "line_history";
     historyStatus: "available" | "shallow" | "unavailable";
     commits: Array<{ sha: string; committedAt: string }>;

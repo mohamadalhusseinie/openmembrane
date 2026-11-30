@@ -42,7 +42,8 @@ export type ManagementOperation = "listMemoryCandidates" | "approveMemoryCandida
   | "approveAllCandidates" | "rejectAllCandidates" | "updateMemory" | "supersedeMemory"
   | "reviewStaleMemories" | "exportStaticMemoryFiles" | "getDiagnostics" | "listAuditLog"
   | "configureGitHubTeamMode" | "getCollaborationStatus"
-  | "getRepositoryBootstrapStatus" | "decideRepositoryBootstrap";
+  | "getRepositoryBootstrapStatus" | "planRepositoryBootstrap" | "cancelRepositoryBootstrap" | "decideRepositoryBootstrap"
+  | "updateMemoryCandidate";
 
 export interface ManagementCommand {
   readonly command: "manage";
@@ -178,11 +179,12 @@ function parseManagement(args: readonly string[]): ParseResult {
   const grouped = args[0] === "candidates" || args[0] === "memory" || args[0] === "team" || args[0] === "bootstrap";
   const key = grouped ? `${args[0]} ${args[1] ?? ""}` : args[0] ?? "";
   const operations: Record<string, { name: ManagementOperation; flags?: string[]; id?: "candidateId" | "memoryId" }> = {
-    "candidates list": { name: "listMemoryCandidates", flags: ["limit"] },
+    "candidates list": { name: "listMemoryCandidates", flags: ["limit", "run-id"] },
+    "candidates update": { name: "updateMemoryCandidate", id: "candidateId", flags: ["run-id", "expected-updated-at", "content", "type", "scope", "reason", "tags"] },
     "candidates approve": { name: "approveMemoryCandidate", id: "candidateId" },
     "candidates reject": { name: "rejectMemoryCandidate", id: "candidateId", flags: ["reason"] },
-    "candidates approve-all": { name: "approveAllCandidates" },
-    "candidates reject-all": { name: "rejectAllCandidates", flags: ["reason"] },
+    "candidates approve-all": { name: "approveAllCandidates", flags: ["run-id"] },
+    "candidates reject-all": { name: "rejectAllCandidates", flags: ["reason", "run-id"] },
     "memory update": { name: "updateMemory", id: "memoryId", flags: ["content", "type", "scope", "tags"] },
     "memory supersede": { name: "supersedeMemory", id: "memoryId", flags: ["reason", "replacement-id"] },
     "memory stale": { name: "reviewStaleMemories", flags: ["stale-after-months"] },
@@ -191,16 +193,18 @@ function parseManagement(args: readonly string[]): ParseResult {
     audit: { name: "listAuditLog", flags: ["limit"] },
     "team configure": { name: "configureGitHubTeamMode", flags: ["host", "owner", "repo"] },
     "team status": { name: "getCollaborationStatus" },
-    "bootstrap status": { name: "getRepositoryBootstrapStatus" },
-    "bootstrap accept": { name: "decideRepositoryBootstrap", flags: ["consent-token", "lookup-pull-requests"] },
+    "bootstrap status": { name: "getRepositoryBootstrapStatus", flags: ["source"] },
+    "bootstrap plan": { name: "planRepositoryBootstrap", flags: ["files", "budget", "source", "confirm-expanded-budget"] },
+    "bootstrap cancel": { name: "cancelRepositoryBootstrap", flags: ["run-id"] },
+    "bootstrap accept": { name: "decideRepositoryBootstrap", flags: ["consent-token", "selection-token", "files", "budget", "source", "confirm-expanded-budget", "lookup-pull-requests"] },
     "bootstrap decline": { name: "decideRepositoryBootstrap" },
-    "bootstrap retry": { name: "decideRepositoryBootstrap", flags: ["consent-token", "lookup-pull-requests"] },
+    "bootstrap retry": { name: "decideRepositoryBootstrap", flags: ["consent-token", "selection-token", "files", "budget", "source", "confirm-expanded-budget", "lookup-pull-requests"] },
   };
   const operation = operations[key];
   if (!operation) return { ok: false, error: `Unknown command: "${key}". Use --help for available commands.` };
   const options: Record<string, { type: "string" | "boolean" }> = {};
   for (const flag of ["project", "output", "timeout-ms", ...(operation.flags ?? [])]) {
-    options[flag] = { type: flag === "preview" || flag === "include-confidential" || flag === "lookup-pull-requests" ? "boolean" : "string" };
+    options[flag] = { type: flag === "preview" || flag === "include-confidential" || flag === "lookup-pull-requests" || flag === "confirm-expanded-budget" ? "boolean" : "string" };
   }
   try {
     const { values, positionals } = parseOptions({ args: args.slice(grouped ? 2 : 1), options, allowPositionals: true });
@@ -219,12 +223,16 @@ function parseManagement(args: readonly string[]): ParseResult {
       "replacement-id": "replacementId", "stale-after-months": "staleAfterMonths",
       "output-dir": "outputDir", "include-confidential": "includeConfidential",
       "consent-token": "consentToken", "lookup-pull-requests": "lookupPullRequests",
+      "selection-token": "selectionToken",       files: "selectedPaths", budget: "budget", source: "source",
+      "confirm-expanded-budget": "confirmExpandedBudget",
+      "run-id": "runId",
+      "expected-updated-at": "expectedUpdatedAt",
     };
     for (const flag of operation.flags ?? []) {
       const value = values[flag];
       if (value === undefined || ["host", "owner", "repo"].includes(flag)) continue;
       input[fields[flag] ?? flag] = flag === "limit" || flag === "stale-after-months"
-        ? Number(value) : (flag === "tags" || flag === "targets") && typeof value === "string"
+        ? Number(value) : (flag === "tags" || flag === "targets" || flag === "files") && typeof value === "string"
           ? value.split(",").map((item) => item.trim()).filter(Boolean) : value;
     }
     if (operation.name === "configureGitHubTeamMode") {
@@ -255,15 +263,18 @@ Commands:
   status                    Check whether the local daemon is running
   ingest                    Submit a session transcript for memory extraction
   context                   Retrieve relevant memories for a project
-  candidates list | approve <id> | reject <id> | approve-all | reject-all
+  candidates list | update <id> | approve <id> | reject <id> | approve-all | reject-all
   memory update <id> | supersede <id> | stale
   export                    Export static memory files (or --preview without writes)
   diagnostics               List local diagnostic events
   audit                     List recent audit events
   team configure | status   Configure or inspect GitHub Team mode
-  bootstrap status | accept | decline | retry
-                            Inspect or consent to the initial repository scan
-                            accept/retry require --consent-token from status
+  bootstrap status | plan | accept | decline | retry | cancel
+                            Inspect, plan selected files and consent to a repository scan
+                            plan requires --files (comma-separated project-relative paths)
+                            --source snapshot|working_tree selects committed or working content
+                            accept/retry require tokens from status and plan
+                            cancel requires --run-id from status
                             --lookup-pull-requests opts in to GitHub metadata queries
 
 Ingest options:

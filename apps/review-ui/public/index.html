@@ -417,6 +417,7 @@ const pendingMemoryMutations = new Map();
 let currentTab = 'overview';
 let candidateMutationPending = false;
 let candidateRequest = 0;
+let candidateRunId;
 let queueBadgeRequest = 0;
 const pageCopy = {
   overview: ['Overview', 'See what needs attention and choose your next step.'],
@@ -465,6 +466,12 @@ function switchTab(name, focus = true) {
   }
 }
 
+function setRepositoryBootstrapSource(value) {
+  bootstrapSource = value === 'working_tree' ? 'working_tree' : 'snapshot';
+  bootstrapPlan = undefined;
+  void loadRepositoryBootstrap();
+}
+
 function refreshCurrentView() {
   tabsLoaded[currentTab] = false;
   switchTab(currentTab, false);
@@ -509,30 +516,76 @@ async function loadOverview() {
 }
 
 let bootstrapStatus;
+let bootstrapPlan;
 let bootstrapRequest = 0;
 let bootstrapMutationPending = false;
+let bootstrapBudget = 'standard';
+let bootstrapSource = 'snapshot';
 async function loadRepositoryBootstrap() {
   if (bootstrapMutationPending) return;
   const request = ++bootstrapRequest;
   const target = document.getElementById('repository-bootstrap');
   try {
-    const status = await apiRequest('/api/repository/bootstrap');
+    const status = await apiRequest('/api/repository/bootstrap?source=' + encodeURIComponent(bootstrapSource));
     if (request !== bootstrapRequest) return;
+    if (bootstrapStatus && bootstrapStatus.consentToken !== status.consentToken) bootstrapPlan = undefined;
     bootstrapStatus = status;
     const finished = status.state === 'completed';
     const decision = status.state === 'consent_required' ? 'accept' : 'retry';
+    const files = status.availableFiles || [];
+    const selected = Array.from(target.querySelectorAll('input[name="bootstrap-file"]:checked')).map(input => input.dataset.path);
+    const selectedSize = files.filter(file => selected.includes(file.path)).reduce((sum, file) => sum + file.size, 0);
     target.innerHTML = `<p>${escapeHtml(status.message)}</p>
       <p class="hint">Extraction destination: <strong>${escapeHtml(status.extractionDestination)}</strong><br>
       Snapshot: <code>${escapeHtml(status.snapshotCommit || 'No committed snapshot')}</code></p>
       ${finished || status.state === 'failed' ? `<p>${status.scannedFiles} files scanned; ${status.skippedFiles} files skipped. ${status.pendingCount} proposals queued; ${status.rejectedCount} extractions rejected. These are scan totals, not the current queue size.</p>` : ''}
-      ${!finished && status.state !== 'running' ? `<p class="hint">Allowing this scan sends committed code and documentation to the extraction destination above after detected secrets are redacted. Up to 100 eligible files, 64 KiB per file and 1 MiB total are examined. Known secret filenames, generated files, binaries, symlinks and uncommitted changes are excluded. Proposals require approval; existing memories are not replaced.</p>
+      ${status.state === 'running' && status.runId ? `<button class="btn btn-danger" type="button" onclick="cancelRepositoryBootstrap()">Cancel this scan</button>` : ''}
+      ${!finished && status.state !== 'running' ? `<p class="hint">Choose the exact project files and source to include. Snapshot scans use committed content; working-tree scans include selected tracked changes and non-ignored untracked files. Ignored files, known secret filenames, generated files, binaries and symlinks are excluded. The standard limit is 100 files, 64 KiB per file and 1 MiB total. Proposals remain pending until approved.</p>
+      <label class="bootstrap-option">Content source <select id="bootstrap-source" onchange="setRepositoryBootstrapSource(this.value)"><option value="snapshot" ${bootstrapSource === 'snapshot' ? 'selected' : ''}>Committed snapshot (HEAD)</option><option value="working_tree" ${bootstrapSource === 'working_tree' ? 'selected' : ''}>Working tree (including selected changes)</option></select></label>
+      <label class="bootstrap-option">Scan budget <select id="bootstrap-budget" onchange="setRepositoryBootstrapBudget(this.value)"><option value="standard" ${bootstrapBudget === 'standard' ? 'selected' : ''}>Standard — 100 files, 64 KiB each, 1 MiB total</option><option value="expanded" ${bootstrapBudget === 'expanded' ? 'selected' : ''}>Expanded — 200 files, 128 KiB each, 4 MiB total</option></select></label>
+      <div class="bootstrap-files" role="group" aria-label="Select repository files">
+        ${files.map(file => `<label class="bootstrap-option"><input type="checkbox" name="bootstrap-file" data-path="${escapeHtml(file.path)}" value="${escapeHtml(file.path)}" ${selected.includes(file.path) && (bootstrapBudget === 'expanded' || file.size <= 64 * 1024) ? 'checked' : ''} ${bootstrapBudget === 'standard' && file.size > 64 * 1024 ? 'disabled' : ''} onchange="invalidateRepositoryBootstrapPlan()">
+        <code>${escapeHtml(file.path)}</code> (${file.size.toLocaleString()} bytes, ${escapeHtml(file.category)}${file.modified ? ', working-tree changes' : ', unchanged'})</label>`).join('')}
+        ${files.length ? '' : '<p>No eligible files are available for selection.</p>'}
+        ${status.omittedFiles ? `<p class="hint">${status.omittedFiles} additional eligible files were omitted from this preview. Narrow the scope or use the CLI to select by path.</p>` : ''}
+      </div>
+      <p class="hint" id="bootstrap-selection-summary">${selected.length} selected; ${selectedSize.toLocaleString()} source bytes before secret redaction.</p>
+      <button class="btn" type="button" onclick="planRepositoryBootstrap()" ${status.canScan && selected.length ? '' : 'disabled'}>Preview selected scope</button>
+      ${bootstrapPlan ? `<div class="card"><strong>Scope preview</strong><p>${bootstrapPlan.files.length} files, ${bootstrapPlan.inputBytes.toLocaleString()} source bytes, approximately ${bootstrapPlan.estimatedTokens.toLocaleString()} input tokens. This estimate excludes provider/system prompt overhead.</p><details><summary>Files included</summary><ul>${bootstrapPlan.files.map(file => `<li><code>${escapeHtml(file.path)}</code></li>`).join('')}</ul></details><p>${bootstrapPlan.omittedFiles} other eligible files excluded by this selection or preview cap.</p></div>` : ''}
       <label class="bootstrap-option"><input id="bootstrap-pr-lookup" type="checkbox"> Look up associated merged PRs via GitHub (sends repository identity and commit hashes; requires gh access)</label>
-      <div class="card-actions"><button class="btn btn-primary" type="button" onclick="decideRepositoryBootstrap('${decision}')" ${status.canScan ? '' : 'disabled'}>${decision === 'retry' ? 'Allow scan retry' : 'Allow scan and extract proposals'}</button>
+      <div class="card-actions"><button class="btn btn-primary" type="button" onclick="decideRepositoryBootstrap('${decision}')" ${status.canScan && bootstrapPlan ? '' : 'disabled'}>${decision === 'retry' ? 'Allow scan retry' : 'Allow scan and extract proposals'}</button>
       ${status.state === 'declined' ? '' : '<button class="btn" type="button" onclick="decideRepositoryBootstrap(\'decline\')">Do not scan</button>'}</div>` : ''}
-      ${finished ? '<button class="btn" type="button" onclick="switchTab(\'pending\')">Review extracted facts</button>' : ''}`;
+      ${status.runId ? `<button class="btn" type="button" onclick="reviewRepositoryBootstrapRun()">Review proposals from this scan</button>` : ''}`;
   } catch (error) {
     if (request !== bootstrapRequest) return;
     target.innerHTML = errorHtml(error, 'loadRepositoryBootstrap()');
+  }
+}
+
+function setRepositoryBootstrapBudget(value) {
+  bootstrapBudget = value === 'expanded' ? 'expanded' : 'standard';
+  invalidateRepositoryBootstrapPlan();
+}
+
+function invalidateRepositoryBootstrapPlan() {
+  bootstrapPlan = undefined;
+  void loadRepositoryBootstrap();
+}
+
+async function planRepositoryBootstrap() {
+  if (!bootstrapStatus || bootstrapMutationPending) return;
+  const selectedPaths = Array.from(document.querySelectorAll('input[name="bootstrap-file"]:checked')).map(input => input.dataset.path);
+  if (!selectedPaths.length) return;
+  if (bootstrapBudget === 'expanded' && !confirm('Use the expanded scan budget (up to 200 files, 128 KiB per file, and 4 MiB total)?')) return;
+  const target = document.getElementById('repository-bootstrap');
+  try {
+    bootstrapPlan = await apiRequest('/api/repository/bootstrap/plan', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ selectedPaths, budget: bootstrapBudget, source: bootstrapSource, ...(bootstrapBudget === 'expanded' ? { confirmExpandedBudget: true } : {}) }),
+    });
+    await loadRepositoryBootstrap();
+  } catch (error) {
+    showToast(error.message, 'error');
   }
 }
 
@@ -540,14 +593,19 @@ async function decideRepositoryBootstrap(decision) {
   if (!bootstrapStatus || bootstrapMutationPending) return;
   const consentToken = bootstrapStatus.consentToken;
   const lookupPullRequests = document.getElementById('bootstrap-pr-lookup')?.checked === true;
+  const selectedPaths = Array.from(document.querySelectorAll('input[name="bootstrap-file"]:checked')).map(input => input.dataset.path);
+  if (decision !== 'decline' && !bootstrapPlan) return;
   bootstrapMutationPending = true;
   ++bootstrapRequest;
   const target = document.getElementById('repository-bootstrap');
-  target.textContent = decision === 'decline' ? 'Saving your decision...' : 'Scanning the committed snapshot. Extracted facts will remain pending for review...';
+  target.textContent = decision === 'decline' ? 'Saving your decision...' : 'Scanning the selected files. Extracted facts will remain pending for review...';
   try {
     await apiRequest('/api/repository/bootstrap', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ decision, consentToken, lookupPullRequests }),
+      body: JSON.stringify({ decision, consentToken, lookupPullRequests, ...(decision === 'decline' ? {} : {
+        selectionToken: bootstrapPlan.selectionToken, selectedPaths, budget: bootstrapBudget, source: bootstrapSource,
+        ...(bootstrapBudget === 'expanded' ? { confirmExpandedBudget: true } : {}),
+      }) }),
     });
     tabsLoaded.pending = false;
     tabsLoaded.overview = false;
@@ -557,8 +615,33 @@ async function decideRepositoryBootstrap(decision) {
     showToast(error.message, 'error');
   } finally {
     bootstrapMutationPending = false;
+    bootstrapPlan = undefined;
     await loadRepositoryBootstrap();
   }
+}
+
+async function cancelRepositoryBootstrap() {
+  const runId = bootstrapStatus?.runId;
+  if (!runId || bootstrapMutationPending) return;
+  bootstrapMutationPending = true;
+  const target = document.getElementById('repository-bootstrap');
+  target.textContent = 'Cancelling the active extraction request...';
+  try {
+    await apiRequest('/api/repository/bootstrap/cancel', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ runId }),
+    });
+  } catch (error) {
+    showToast(error.message, 'error');
+  } finally {
+    bootstrapMutationPending = false;
+    await loadRepositoryBootstrap();
+  }
+}
+
+function reviewRepositoryBootstrapRun() {
+  candidateRunId = bootstrapStatus?.runId;
+  switchTab('pending');
 }
 
 function repositoryEvidenceHtml(source) {
@@ -725,10 +808,16 @@ async function loadCandidates() {
   const target = document.getElementById('pending-content');
   if (!target.innerHTML) target.textContent = 'Loading proposals...';
   try {
-    const items = await apiRequest('/api/candidates');
+    const items = await apiRequest('/api/candidates' + (candidateRunId ? `?runId=${encodeURIComponent(candidateRunId)}` : ''));
     if (request !== candidateRequest) return;
     updateQueueBadge(items.length, badgeRequest);
-    document.getElementById('pending-summary').textContent = `${items.length} ${items.length === 1 ? 'proposal' : 'proposals'} awaiting review`;
+    document.getElementById('pending-summary').innerHTML = `${items.length} ${items.length === 1 ? 'proposal' : 'proposals'} awaiting review${candidateRunId ? ` from this repository scan <button class="btn" type="button" onclick="clearRepositoryBootstrapRun()">Show entire queue</button>` : ''}`;
+    document.querySelector('.bulk-review').hidden = false;
+    document.querySelector('.bulk-review .hint').textContent = candidateRunId
+      ? 'These actions apply only to proposals from this repository scan. Review them first.'
+      : 'These actions apply to the entire queue, not just proposals currently visible on screen. Review the proposals first.';
+    document.getElementById('approve-all').textContent = candidateRunId ? "Approve this scan's eligible" : 'Approve all eligible';
+    document.getElementById('reject-all').textContent = candidateRunId ? "Reject this scan's proposals" : 'Reject entire queue';
     document.getElementById('approve-all').disabled = candidateMutationPending || !items.some(c => c.sensitivity !== 'secret');
     document.getElementById('reject-all').disabled = candidateMutationPending || !items.length;
     if (!items.length) {
@@ -738,6 +827,11 @@ async function loadCandidates() {
     let html = '';
     items.forEach(c => {
       const isSecret = c.sensitivity === 'secret';
+      const repositoryRun = c.source?.repository?.runId;
+      const typeOptions = Array.from(document.getElementById('mem-type').options).filter(option => option.value).map(option =>
+        `<option value="${escapeHtml(option.value)}" ${option.value === c.type ? 'selected' : ''}>${escapeHtml(option.text)}</option>`).join('');
+      const scopeOptions = Array.from(document.getElementById('mem-scope').options).filter(option => option.value).map(option =>
+        `<option value="${escapeHtml(option.value)}" ${option.value === c.scope ? 'selected' : ''}>${escapeHtml(option.text)}</option>`).join('');
       html += `<article class="card" aria-label="Memory proposal">
         <div class="card-meta">
           ${badgeHtml(c.type, true)}
@@ -748,6 +842,14 @@ async function loadCandidates() {
         <div class="card-content">${escapeHtml(c.content)}</div>
         <div class="candidate-reason"><strong>Why this was proposed</strong>${c.reason ? escapeHtml(c.reason) : 'No explanation was provided. Check that this is accurate and useful before approving.'}${c.recommendedAction ? `<p>Suggested action: ${escapeHtml(humanize(c.recommendedAction))}</p>` : ''}</div>
         ${repositoryEvidenceHtml(c.source)}
+        ${repositoryRun ? `<details class="candidate-edit"><summary>Edit this scan proposal</summary><form data-candidate-id="${escapeHtml(c.id)}" data-run-id="${escapeHtml(repositoryRun)}" data-updated-at="${escapeHtml(c.updatedAt)}" onsubmit="event.preventDefault(); updateRepositoryCandidate(this)">
+          <label>Fact<textarea name="content" required>${escapeHtml(c.content)}</textarea></label>
+          <label>Type<select name="type">${typeOptions}</select></label>
+          <label>Scope<select name="scope">${scopeOptions}</select></label>
+          <label>Reason<textarea name="reason">${escapeHtml(c.reason || '')}</textarea></label>
+          <label>Tags (comma-separated)<input name="tags" value="${escapeHtml((c.tags || []).join(', '))}"></label>
+          <button class="btn" type="submit" ${candidateMutationPending ? 'disabled' : ''}>Save edited proposal</button>
+        </form></details>` : ''}
         ${isSecret ? '<p class="candidate-blocked">Approval blocked: this proposal is classified as secret. Reject it rather than saving sensitive information.</p>' : ''}
         <div class="card-actions">
           <button class="btn btn-primary" data-id="${escapeHtml(c.id)}" onclick="approveCandidate(this.dataset.id)" ${isSecret || candidateMutationPending ? 'disabled' : ''}>Approve proposal</button>
@@ -764,6 +866,34 @@ async function loadCandidates() {
     document.getElementById('reject-all').disabled = true;
     target.innerHTML = errorHtml(e, 'loadCandidates()');
   }
+}
+
+async function updateRepositoryCandidate(form) {
+  if (candidateMutationPending) return;
+  const fields = new FormData(form);
+  const tags = String(fields.get('tags') || '').split(',').map(tag => tag.trim()).filter(Boolean);
+  candidateMutationPending = true;
+  try {
+    await apiRequest('/api/candidates/' + encodeURIComponent(form.dataset.candidateId), {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        runId: form.dataset.runId, expectedUpdatedAt: form.dataset.updatedAt,
+        content: fields.get('content'), type: fields.get('type'), scope: fields.get('scope'),
+        reason: fields.get('reason'), tags,
+      }),
+    });
+    showToast('Repository proposal updated. Its source evidence is unchanged.', 'success');
+  } catch (error) {
+    showToast(error.message, 'error');
+  } finally {
+    candidateMutationPending = false;
+    await loadCandidates();
+  }
+}
+
+function clearRepositoryBootstrapRun() {
+  candidateRunId = undefined;
+  loadCandidates();
 }
 
 let auditRequest = 0;
@@ -863,15 +993,19 @@ async function rejectCandidate(id) {
 }
 
 async function approveAllCandidates() {
-  if (candidateMutationPending || !window.confirm('Approve every eligible proposal in the entire queue? Only continue if you have reviewed them all. Secret proposals will be skipped.')) return;
-  return mutateCandidates('/api/candidates/approve-all', undefined, bulkApprovalNotification);
+  const prompt = candidateRunId ? 'Approve every eligible proposal from this repository scan? Secret and conflicting proposals will be skipped.' : 'Approve every eligible proposal in the entire queue? Only continue if you have reviewed them all. Secret proposals will be skipped.';
+  if (candidateMutationPending || !window.confirm(prompt)) return;
+  return mutateCandidates('/api/candidates/approve-all', candidateRunId ? { runId: candidateRunId } : {}, bulkApprovalNotification);
 }
 
 async function rejectAllCandidates() {
-  if (candidateMutationPending || !window.confirm('Reject every proposal in the entire queue? None of these proposals will be saved.')) return;
+  const prompt = candidateRunId ? 'Reject every proposal from this repository scan? None of these proposals will be saved.' : 'Reject every proposal in the entire queue? None of these proposals will be saved.';
+  if (candidateMutationPending || !window.confirm(prompt)) return;
   const reason = window.prompt('Reason for rejecting all:');
   if (reason === null) return;
-  return mutateCandidates('/api/candidates/reject-all', reason ? { reason } : {}, () => ({ type: 'success', message: 'All proposals rejected. They were not saved.' }));
+  return mutateCandidates('/api/candidates/reject-all', {
+    ...(reason ? { reason } : {}), ...(candidateRunId ? { runId: candidateRunId } : {}),
+  }, () => ({ type: 'success', message: candidateRunId ? 'Repository scan proposals rejected. They were not saved.' : 'All proposals rejected. They were not saved.' }));
 }
 
 async function mutateCandidates(path, body, notificationFor) {

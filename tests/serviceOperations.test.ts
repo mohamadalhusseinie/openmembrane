@@ -431,6 +431,30 @@ describe("Project service operations", () => {
     await expect(handlers.getCollaborationStatus({})).resolves.toMatchObject({ proposals: { proposed: 0 } });
   });
 
+  it("skips conflicting repository candidates during GitHub Team bulk approval", async () => {
+    const { context, handlers } = await createHandlers({ githubRunner: new GitHubModeRunner() });
+    await configureGitHubMode(handlers);
+    await context.memoryStore.save(entry({ id: "mem_old", content: "Use React for the frontend UI framework." }));
+    await context.pendingCandidateStore.save(candidate({
+      id: "cand_bootstrap", content: "Use Angular for the frontend UI framework.",
+      source: {
+        kind: "import", tool: "repository-bootstrap",
+        repository: {
+          filePath: "src/rules.ts", startLine: 1, endLine: 1, snapshotCommit: "a".repeat(40),
+          observedAt: "2026-11-28T00:00:00.000Z", attribution: "line_history",
+          historyStatus: "available", commits: [], pullRequestStatus: "not_requested", pullRequests: [],
+        },
+      },
+    }));
+
+    const result = await handlers.approveAllCandidates({});
+    expect(result.approved).toEqual([]);
+    expect(result.skipped).toEqual([{ candidateId: "cand_bootstrap", reason: expect.stringContaining("conflicts") }]);
+    await expect(context.memoryStore.findById("project-a", "mem_old")).resolves.toMatchObject({ status: "active" });
+    await expect(context.pendingCandidateStore.findById("project-a", "cand_bootstrap")).resolves.toBeDefined();
+    await expect(handlers.getCollaborationStatus({})).resolves.toMatchObject({ proposals: { proposed: 0 } });
+  });
+
   it("keeps an active GitHub memory retrievable while an automatic conflicting replacement is proposed", async () => {
     const { context, handlers } = await createHandlers({ githubRunner: new GitHubModeRunner() });
     await configureGitHubMode(handlers);

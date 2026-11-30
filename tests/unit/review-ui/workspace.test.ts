@@ -50,14 +50,22 @@ async function setupWorkspace(captureEvents = false) {
 describe("review workspace", () => {
   it("refreshes the visible overview queue after a bootstrap completes", async () => {
     const { context, api, element } = await setupWorkspace();
+    const file = { path: "rules.ts", size: 20, contentHash: "a".repeat(64), tracked: true, modified: false, category: "source" };
+    context.document.querySelectorAll = (selector: string) => selector === 'input[name="bootstrap-file"]:checked'
+      ? [{ dataset: { path: "rules.ts" } }] : [];
     api.mockImplementation(async (path, options) => {
-      if (path === "/api/repository/bootstrap") return {
-        state: options ? "completed" : "consent_required", canScan: true, consentToken: "a".repeat(64),
-        extractionDestination: "Local model", message: "Repository scan", pendingCount: 1,
+      if (path.startsWith("/api/repository/bootstrap?")) return {
+        state: "consent_required", canScan: true, consentToken: "a".repeat(64), availableFiles: [file],
+        extractionDestination: "Local model", message: "Repository scan",
       };
+      if (path === "/api/repository/bootstrap/plan") return {
+        selectionToken: "b".repeat(64), files: [file], inputBytes: 20, estimatedTokens: 5, omittedFiles: 0,
+      };
+      if (path === "/api/repository/bootstrap" && options) return { state: "completed", pendingCount: 1 };
       return path === "/api/candidates" ? [candidate()] : [];
     });
     await runInContext("loadRepositoryBootstrap();", context);
+    await runInContext("planRepositoryBootstrap()", context);
     await runInContext("decideRepositoryBootstrap('accept')", context);
     expect(element("overview-pending").innerHTML).toContain("1 proposal needs a decision");
   });
@@ -76,7 +84,7 @@ describe("review workspace", () => {
     expect(html).toContain(state === "consent_required" ? "Allow scan and extract proposals" : "Allow scan retry");
     if (state === "declined") expect(html).not.toContain("Do not scan");
     else expect(html).toContain("Do not scan");
-    expect(api.mock.calls).toEqual([["/api/repository/bootstrap"]]);
+    expect(api.mock.calls).toEqual([["/api/repository/bootstrap?source=snapshot"]]);
   });
 
   it("displays evidence as line history, escapes paths, and keeps missing PRs explicit", async () => {

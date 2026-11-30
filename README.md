@@ -305,33 +305,52 @@ Bootstrap requires an explicitly configured, enabled LLM extractor in the
 daemon. A local OpenAI-compatible model is supported; the deterministic fallback
 cannot analyze arbitrary code. An already-running daemon must be restarted to
 adopt extraction configuration changes. Scan consent is separate from configuring
-a provider: allowing it authorizes sending redacted committed files to the
-displayed destination. GitHub PR lookup is a separate, optional opt-in.
+a provider: allowing it authorizes sending selected, redacted files to the
+displayed destination. Choose either committed `HEAD` content or the working
+tree; the latter can include tracked modifications and non-ignored untracked
+files. A content-bound preview shows the paths and size/token estimate before
+scanning. GitHub PR lookup is a separate, optional opt-in.
 
-From the Git repository root, the CLI equivalent is:
+Run the CLI from the Git repository root or from a component subdirectory in a
+monorepo; selection and file previews stay relative to that project directory:
 
 ```sh
 openmembrane start
-openmembrane bootstrap status --output json
-openmembrane bootstrap accept --consent-token <token-from-status>
+openmembrane bootstrap status --source snapshot --output json
+openmembrane bootstrap plan --files README.md,src/rules.ts --source snapshot
+openmembrane bootstrap accept --consent-token <token-from-status> --selection-token <token-from-plan> --files README.md,src/rules.ts
 # Optionally add --lookup-pull-requests for GitHub commit/PR metadata.
 openmembrane candidates list --output json
 ```
 
-`bootstrap decline` persists a refusal. After a failure or a previous decline,
-use `bootstrap retry --consent-token <fresh-token-from-status>` to explicitly
-retry. The token binds consent to the current commit and extraction destination.
-A successful initial scan is not repeated automatically. A timeout does not
-cancel a running scan; inspect status before retrying.
+Use `--source working_tree` on both `plan` and `accept` to include selected
+working-tree contents. The standard budget is 100 files, 64 KiB per file and
+1 MiB total; `--budget expanded --confirm-expanded-budget` opts into limits of
+200 files, 128 KiB per file and 4 MiB total. After acceptance, use
+`openmembrane bootstrap status` to read the run ID and then
+`openmembrane bootstrap cancel --run-id <run-id>` to cancel an active scan.
+Bootstrap proposals stay pending until reviewed; the review UI offers a link
+to the current run's proposals without mixing them with the rest of the queue.
 
-The scan reads a fixed `HEAD` snapshot without modifying working files, fetching
-history, or traversing submodules. It examines up to 100 eligible source,
-configuration, and documentation files, at most 64 KiB each and 1 MiB total.
-The Git tree listing has a separate 16 MiB metadata limit; exceeding it fails
-the scan explicitly rather than reporting a partial listing as complete.
-Recognized secret filenames, lockfiles, common generated/vendor directories,
-symlinks, binaries, and uncommitted files are excluded; detected secrets are
-redacted before extraction. Skipped counts make these limits visible.
+`bootstrap decline` persists a refusal. After a failure or a previous decline,
+use `bootstrap retry` with fresh consent and selection tokens from status and
+plan to explicitly retry. Tokens bind consent to the current commit and
+extraction destination and bind the selected source/files to their preview.
+A successful initial scan is not repeated automatically. A client timeout does
+not itself cancel daemon work; explicitly cancel with the run ID when needed.
+
+Snapshot scans read a fixed `HEAD` without modifying working files, fetching
+history, or traversing submodules. Working-tree scans include only selected
+tracked or non-ignored untracked files. The standard budget examines up to 100
+eligible source, configuration, and documentation files, at most 64 KiB each
+and 1 MiB total. Expanded limits require explicit confirmation and allow 200
+files, 128 KiB each and 4 MiB total. The Git tree listing has a separate 16 MiB
+metadata limit; exceeding it fails the scan explicitly rather than reporting a
+partial listing as complete. Recognized secret filenames, lockfiles, common
+generated/vendor directories, symlinks, binaries, ignored files and out-of-root
+paths are excluded; detected secrets are redacted before extraction. Selected
+working-tree contents are hash-checked again immediately before provider egress.
+Skipped counts make these limits visible.
 This is a bounded initial assessment, not an exhaustive repository audit.
 
 Every retained fact is a **pending proposal**, not active context. Safety and
@@ -339,6 +358,9 @@ deduplication checks still apply, and the scan cannot supersede existing memory.
 BAs and developers can inspect proposals in the local **Review queue**, read
 their code evidence/history, and approve or reject them with a reason.
 Approval preserves provenance in the saved memory.
+If a repository proposal conflicts with active memory, approval is blocked until
+the conflict is resolved. Bulk approval skips conflicting repository proposals;
+the existing bulk action still applies to the whole review queue.
 
 Each proposal records a repository-relative file and line range, snapshot
 commit, observation time, and commits/dates attributed by Git blame to the

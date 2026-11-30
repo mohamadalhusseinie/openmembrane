@@ -36,9 +36,12 @@ describe("LlmMemoryExtractor", () => {
       projectId: "proj-1", transcript: "x".repeat(60) + "\n\n" + excerpt,
       metadata: { repositoryBootstrap: true },
     });
-    expect(client.chat.completions.create).toHaveBeenCalledWith(expect.objectContaining({
-      messages: expect.arrayContaining([expect.objectContaining({ role: "user", content: expect.stringContaining(excerpt) })]),
-    }));
+    const calls = (client.chat.completions.create as unknown as {
+      mock: { calls: Array<[{ messages: Array<{ role: string; content: string }> }]> };
+    }).mock.calls;
+    const chunks = calls.map(([request]) => request.messages.find(message => message.role === "user")!.content
+      .split("\n\n---\n")[1]!.slice(0, -4));
+    expect(chunks.join("")).toBe("x".repeat(60) + "\n\n" + excerpt);
   });
 
   it("requests exact repository evidence and refuses a failed extraction rather than returning empty success", async () => {

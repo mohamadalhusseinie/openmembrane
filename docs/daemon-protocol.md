@@ -64,23 +64,34 @@ audit before retrying a mutation.
 | `team configure --owner <owner> --repo <name> [--host <host>]` | `configureGitHubTeamMode` |
 | `team status` | `getCollaborationStatus` |
 | `bootstrap status` | `getRepositoryBootstrapStatus` |
-| `bootstrap accept` / `retry --consent-token <token> [--lookup-pull-requests]` | `decideRepositoryBootstrap` |
+| `bootstrap plan --files <paths> [--source snapshot|working_tree] [--budget standard|expanded]` | `planRepositoryBootstrap` |
+| `bootstrap accept` / `retry --consent-token <token> --selection-token <token> --files <paths>` | `decideRepositoryBootstrap` |
 | `bootstrap decline` | `decideRepositoryBootstrap` |
+| `bootstrap cancel --run-id <id>` | `cancelRepositoryBootstrap` |
 
-`GET /v1/repository/bootstrap` accepts project routing fields and returns
-`state` (`consent_required`, `declined`, `running`, `completed`, `failed`),
+`GET /v1/repository/bootstrap` accepts project routing fields and optional
+`source: snapshot|working_tree`; it returns the eligible file preview for that
+source, file omissions, active `runId`, and `state` (`consent_required`,
+`declined`, `running`, `completed`, `failed`, `cancelled`),
 `consentToken`, optional `snapshotCommit`, `extractionDestination`, `canScan`,
 `message`, `scannedFiles`, `skippedFiles`, `pendingCount` and `rejectedCount`.
 Counts describe the scan, not the current review queue. Running/completed status reports
 the scanned snapshot even when current `HEAD` has changed.
-`POST` to the same path accepts `decision: accept|decline|retry`, a matching
-`consentToken` for acceptance/retry and optional `lookupPullRequests: true`.
+`POST /v1/repository/bootstrap/plan` accepts a distinct selected path list,
+source and budget and returns a content-bound `selectionToken`, included paths,
+byte count and approximate token estimate. Standard limits are 100 files,
+64 KiB per file and 1 MiB total; expanded limits are 200 files, 128 KiB per
+file and 4 MiB total and require explicit confirmation.
+`POST` to `/v1/repository/bootstrap` accepts `decision: accept|decline|retry`,
+a matching `consentToken`, `selectionToken` and selected file list for
+acceptance/retry, and optional `lookupPullRequests: true`.
 The token binds the canonical project root, project ID, selected database
 backend/storage directory, current snapshot and daemon extractor configuration;
 stale consent fails safely. Acceptance starts a bounded synchronous scan and
-returns its final status. A timed-out client must inspect status rather than
-assuming cancellation. Failed scans preserve partial proposals and checkpoints
-and require explicit retry. Declining and completing are persisted.
+returns its final status. `POST /v1/repository/bootstrap/cancel` aborts an
+active run by ID; late provider output is discarded. Failed or cancelled scans
+preserve partial proposals and checkpoints and require explicit retry.
+Declining, cancellation and completion are persisted.
 Root aliases share decisions and scan ownership. JSON and SQLite databases
 retain separate scan decisions/checkpoints; changing backends requires its own
 consent and cannot reuse proposals/checkpoints from the other database.
@@ -104,6 +115,9 @@ does not extend its inclusive line range into the following line.
 The review UI proxies status and
 decisions at `/api/repository/bootstrap` using its bound project and displays
 this evidence in the queue and saved-memory editor.
+Approving a repository proposal that conflicts with active memory fails with
+`REPOSITORY_CONFLICT` (HTTP 422) until the conflict is resolved. Whole-queue
+bulk approval skips those proposals and reports the reason.
 
 The additive `POST /v1/context/cli` preserves the CLI's existing context
 ranking, filters and untruncated results, with a full pending-candidate

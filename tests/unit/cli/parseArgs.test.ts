@@ -52,11 +52,11 @@ describe("ingest timeout options", () => {
 });
 
 describe("parseArgs", () => {
-  it("requires snapshot/destination consent for bootstrap and makes PR lookup opt-in", () => {
+  it("requires snapshot, destination, and selected-scope consent for bootstrap and makes PR lookup opt-in", () => {
     expect(expectOk(parseArgs(argv("bootstrap", "status")))).toMatchObject({ operation: "getRepositoryBootstrapStatus" });
     expect(expectError(parseArgs(argv("bootstrap", "accept")))).toContain("consent");
-    expect(expectOk(parseArgs(argv("bootstrap", "accept", "--consent-token", "a".repeat(64), "--lookup-pull-requests")))).toMatchObject({
-      operation: "decideRepositoryBootstrap", input: { decision: "accept", consentToken: "a".repeat(64), lookupPullRequests: true },
+    expect(expectOk(parseArgs(argv("bootstrap", "accept", "--consent-token", "a".repeat(64), "--selection-token", "b".repeat(64), "--files", "README.md", "--lookup-pull-requests")))).toMatchObject({
+      operation: "decideRepositoryBootstrap", input: { decision: "accept", consentToken: "a".repeat(64), selectionToken: "b".repeat(64), selectedPaths: ["README.md"], lookupPullRequests: true },
     });
     expect(expectOk(parseArgs(argv("bootstrap", "decline")))).toMatchObject({ input: { decision: "decline" } });
   });

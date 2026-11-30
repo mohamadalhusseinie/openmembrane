@@ -1,4 +1,5 @@
 import OpenAI from "openai";
+import type { ChatCompletionCreateParamsNonStreaming } from "openai/resources/chat/completions";
 import type {
   ExtractionConfig,
   MemoryCandidate,
@@ -59,7 +60,7 @@ export class LlmMemoryExtractor implements MemoryExtractor {
     for (const chunk of chunks) {
       const chunkIndex = chunks.indexOf(chunk);
       try {
-        const response = await this.client.chat.completions.create({
+        const request: ChatCompletionCreateParamsNonStreaming = {
           model: this.model,
           messages: [
             { role: "system", content: systemPrompt },
@@ -67,7 +68,10 @@ export class LlmMemoryExtractor implements MemoryExtractor {
           ],
           ...(this.jsonMode ? { response_format: { type: "json_object" as const } } : {}),
           temperature: 0.2,
-        });
+        };
+        const response = input.signal
+          ? await this.client.chat.completions.create(request, { signal: input.signal })
+          : await this.client.chat.completions.create(request);
 
         const rawContent = response.choices[0]?.message?.content;
         const content = rawContent ? this.extractJson(rawContent) : undefined;

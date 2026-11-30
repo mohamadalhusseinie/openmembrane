@@ -53,7 +53,7 @@ export class OpenMembraneClient {
       ...(this.env.OPENMEMBRANE_PROJECT_ID ? { projectId: this.env.OPENMEMBRANE_PROJECT_ID } : {}),
       ...(this.env.OPENMEMBRANE_STORAGE_BACKEND ? { storageBackend: this.env.OPENMEMBRANE_STORAGE_BACKEND } : {}),
       ...input,
-      ...(["ingest", "getRepositoryBootstrapStatus", "decideRepositoryBootstrap"].includes(name) && (this.env.OPENMEMBRANE_EXTRACTION_ENABLED === "false" || this.env.OPENMEMBRANE_EXTRACTION_PROVIDER === "mock")
+      ...(["ingest", "getRepositoryBootstrapStatus", "planRepositoryBootstrap", "decideRepositoryBootstrap", "cancelRepositoryBootstrap"].includes(name) && (this.env.OPENMEMBRANE_EXTRACTION_ENABLED === "false" || this.env.OPENMEMBRANE_EXTRACTION_PROVIDER === "mock")
         ? { extractionEnabled: false } : {}),
     } : input);
     try {
@@ -145,6 +145,8 @@ export class OpenMembraneClient {
   remember(input: ClientRequest<"remember">): Promise<EndpointResponse<"remember">> { return this.call("remember", input); }
   getRepositoryBootstrapStatus(input: ClientRequest<"getRepositoryBootstrapStatus"> = {}): Promise<EndpointResponse<"getRepositoryBootstrapStatus">> { return this.call("getRepositoryBootstrapStatus", input); }
   decideRepositoryBootstrap(input: ClientRequest<"decideRepositoryBootstrap">): Promise<EndpointResponse<"decideRepositoryBootstrap">> { return this.call("decideRepositoryBootstrap", input); }
+  planRepositoryBootstrap(input: ClientRequest<"planRepositoryBootstrap">): Promise<EndpointResponse<"planRepositoryBootstrap">> { return this.call("planRepositoryBootstrap", input); }
+  cancelRepositoryBootstrap(input: ClientRequest<"cancelRepositoryBootstrap">): Promise<EndpointResponse<"cancelRepositoryBootstrap">> { return this.call("cancelRepositoryBootstrap", input); }
   ingest(input: ClientRequest<"ingest">): Promise<EndpointResponse<"ingest">> { return this.call("ingest", input); }
   getProjectRules(input: ClientRequest<"getProjectRules"> = {}): Promise<EndpointResponse<"getProjectRules">> { return this.call("getProjectRules", input); }
   getRelevantContext(input: ClientRequest<"getRelevantContext">): Promise<EndpointResponse<"getRelevantContext">> { return this.call("getRelevantContext", input); }
@@ -154,6 +156,7 @@ export class OpenMembraneClient {
   getCliContext(input: ClientRequest<"getCliContext"> = {}): Promise<EndpointResponse<"getCliContext">> { return this.call("getCliContext", input); }
   listMemoryCandidates(input: ClientRequest<"listMemoryCandidates"> = {}): Promise<EndpointResponse<"listMemoryCandidates">> { return this.call("listMemoryCandidates", input); }
   approveMemoryCandidate(input: ClientRequest<"approveMemoryCandidate">): Promise<EndpointResponse<"approveMemoryCandidate">> { return this.call("approveMemoryCandidate", input); }
+  updateMemoryCandidate(input: ClientRequest<"updateMemoryCandidate">): Promise<EndpointResponse<"updateMemoryCandidate">> { return this.call("updateMemoryCandidate", input); }
   rejectMemoryCandidate(input: ClientRequest<"rejectMemoryCandidate">): Promise<EndpointResponse<"rejectMemoryCandidate">> { return this.call("rejectMemoryCandidate", input); }
   approveAllCandidates(input: ClientRequest<"approveAllCandidates"> = {}): Promise<EndpointResponse<"approveAllCandidates">> { return this.call("approveAllCandidates", input); }
   rejectAllCandidates(input: ClientRequest<"rejectAllCandidates"> = {}): Promise<EndpointResponse<"rejectAllCandidates">> { return this.call("rejectAllCandidates", input); }

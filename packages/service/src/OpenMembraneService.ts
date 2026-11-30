@@ -14,7 +14,9 @@ import { canonicalStoragePath } from "./storagePath";
 export type ProjectService = ReturnType<typeof createProjectOperations> & {
   projectId: string;
   storageDir: string;
-  getRepositoryBootstrapStatus: ProjectState["repositoryBootstrap"]["status"];
+  getRepositoryBootstrapStatus: (input?: { source?: "snapshot" | "working_tree" }) => ReturnType<ProjectState["repositoryBootstrap"]["status"]>;
+  planRepositoryBootstrap: ProjectState["repositoryBootstrap"]["plan"];
+  cancelRepositoryBootstrap: ProjectState["repositoryBootstrap"]["cancel"];
   decideRepositoryBootstrap: ProjectState["repositoryBootstrap"]["decide"];
   listMemories: (options?: { query?: string; types?: MemoryType[]; scopes?: MemoryScope[]; limit?: number }) => Promise<MemoryEntry[]>;
   getMemory: (id: string) => Promise<MemoryEntry | undefined>;
@@ -100,7 +102,9 @@ export class OpenMembraneService {
           ...operations,
           projectId: resolved.projectId,
           storageDir: resolved.storageDir,
-          getRepositoryBootstrapStatus: () => state.repositoryBootstrap.status(),
+          getRepositoryBootstrapStatus: (input) => state.repositoryBootstrap.status(input?.source),
+          planRepositoryBootstrap: (input) => state.repositoryBootstrap.plan(input),
+          cancelRepositoryBootstrap: (runId, serialize) => state.repositoryBootstrap.cancel(runId, serialize),
           decideRepositoryBootstrap: (input, serialize) => state.repositoryBootstrap.decide(input, serialize),
           async listMemories(options = {}) {
             await state.githubTeamService.refreshBeforeRetrieval(resolved.projectId);
