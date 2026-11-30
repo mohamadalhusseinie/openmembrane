@@ -99,7 +99,9 @@ Candidate and memory `source.repository` optionally contain `filePath`,
 `historyStatus: available|shallow|unavailable`, `commits` (SHA and commit time),
 `pullRequestStatus: resolved|not_requested|unavailable`, and `pullRequests`
 (number, URL, merge time). The evidence identifies changes to supporting lines,
-not a verified requirement-introduction date. The review UI proxies status and
+not a verified requirement-introduction date. A terminating excerpt newline
+does not extend its inclusive line range into the following line.
+The review UI proxies status and
 decisions at `/api/repository/bootstrap` using its bound project and displays
 this evidence in the queue and saved-memory editor.
 

@@ -189,7 +189,7 @@ export class RepositoryBootstrapService {
           continue;
         }
         const startLine = text.slice(0, offset).split("\n").length;
-        const endLine = startLine + excerpt.split("\n").length - 1;
+        const endLine = startLine + excerpt.replace(/\n$/, "").split("\n").length - 1;
         const history = await this.scanner.history(snapshot, path, startLine, endLine);
         const prs: NonNullable<MemoryCandidate["source"]["repository"]>["pullRequests"] = [];
         let pullRequestStatus: "resolved" | "not_requested" | "unavailable" = record.lookupPullRequests ? "resolved" : "not_requested";

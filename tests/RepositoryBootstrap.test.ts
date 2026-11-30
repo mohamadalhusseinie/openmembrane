@@ -174,6 +174,30 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
       .rejects.toMatchObject({ code: "VALIDATION_ERROR" });
   });
 
+  it.each([false, true])("does not attribute a terminating excerpt newline to the following line (following line: %s)", async followingLine => {
+    const { root, git, sha, state, bootstrap, extract, run } = await fixture();
+    const excerpt = "export const maxOrderQuantity = 10;\n";
+    if (followingLine) {
+      await writeFile(join(root, "rules.ts"), excerpt + "export const shippingDays = 3;\n");
+      await git("add", "rules.ts");
+      await git("-c", "commit.gpgSign=false", "commit", "-m", "Add unrelated shipping rule");
+    }
+    extract.mockResolvedValueOnce([candidate({
+      content: "An order's quantity limit is 10.",
+      source: { kind: "session", excerpt },
+    })]);
+    expect(await bootstrap.decide({
+      decision: "accept", consentToken: (await bootstrap.status()).consentToken, lookupPullRequests: true,
+    })).toMatchObject({ state: "completed", pendingCount: 1 });
+    expect((await state.pendingCandidateStore.list("project-a"))[0]?.source.repository).toMatchObject({
+      startLine: 1, endLine: 1, historyStatus: "available",
+      commits: [{ sha, committedAt: "2020-01-02T03:04:05.000Z" }],
+    });
+    const lookups = run.mock.calls.filter(([command]) => command.executable === "gh");
+    expect(lookups).toHaveLength(1);
+    expect(lookups[0]?.[0].args).toContain(`repos/example/project/commits/${sha}/pulls?per_page=100`);
+  });
+
   it("reports the fixed scan snapshot when HEAD changes during extraction", async () => {
     const { state, sha, bootstrap, extract, git } = await fixture();
     extract.mockImplementationOnce(async () => {
