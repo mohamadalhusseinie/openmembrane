@@ -296,7 +296,8 @@ describe("review UI proxy and real daemon", { timeout: 20_000 }, () => {
     expect(await readFile(join(projectRoot, "exported", "AGENTS.md"), "utf8")).toContain("Private deployment architecture");
   });
 
-  it("does not truncate existing memory or candidate listings", async () => {
+  // Seeding 410 JSON records dominates this test and is slow on Windows CI runners.
+  it("does not truncate existing memory or candidate listings", { timeout: 60_000 }, async () => {
     const { request } = await setup(true);
     expect(await (await request("/api/memories")).json()).toHaveLength(207);
     expect(await (await request("/api/candidates")).json()).toHaveLength(209);

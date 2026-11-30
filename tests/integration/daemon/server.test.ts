@@ -225,6 +225,22 @@ describe("daemon HTTP protocol", { timeout: process.platform === "win32" ? 15_00
     expect((await call("removeRelationship", { relationshipId: relationship.id, rationale: "No longer related." })).status).toBe("removed");
     expect(await call("getCollaborationStatus", {})).toMatchObject({ mode: "local_private" });
     expect(await call("listRepositoryBootstrapRuns", { limit: 5 })).toEqual({ runs: [] });
+    const gateMemory = await call("remember", {
+      content: "Run the daemon contract tests before every release.", type: "testing_rule", confidence: "high",
+    });
+    const approved = await call("approveKnowledgeGateRule", { memoryId: gateMemory.saved[0]!.id, paths: ["apps/**"] });
+    expect(approved).toMatchObject({ change: "created", written: true, rule: { level: "advisory" } });
+    expect(await readFile(join(alpha, "openmembrane", "knowledge-gate.json"), "utf8")).toBe(approved.content);
+    const replacementMemory = await call("remember", {
+      content: "Run protocol fixture tests whenever endpoints change.", type: "testing_rule", confidence: "high",
+    });
+    const replacement = await call("approveKnowledgeGateRule", { memoryId: replacementMemory.saved[0]!.id });
+    expect((await call("supersedeKnowledgeGateRule", {
+      ruleId: approved.rule.id, replacementRuleId: replacement.rule.id,
+    })).rule.status).toBe("superseded");
+    expect((await call("revokeKnowledgeGateRule", { ruleId: replacement.rule.id, reason: "Obsolete." })).rule.status).toBe("revoked");
+    await expect(api.call("revokeKnowledgeGateRule", { ruleId: "rule_missing", reason: "Gone." }))
+      .rejects.toMatchObject({ code: "KNOWLEDGE_GATE_RULE_NOT_FOUND" });
     // GitHub configure is covered separately with the CommandRunner seam.
     expect([...covered].sort()).toEqual(Object.keys(endpoints).filter((name) =>
       !["configureGitHubTeamMode", "cancelRepositoryBootstrap", "planRepositoryBootstrap", "updateMemoryCandidate"].includes(name),

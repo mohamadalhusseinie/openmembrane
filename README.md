@@ -90,6 +90,9 @@ openmembrane diagnostics --severity warning --limit 100
 openmembrane audit --limit 100
 openmembrane team configure --owner my-team --repo private-memory
 openmembrane team status
+openmembrane gate approve <memory-id> --paths "src/**"
+openmembrane gate revoke <rule-id> --reason "Obsolete"
+openmembrane gate validate --ref <base-sha>
 ```
 
 All data commands support `--output text|json|markdown`. Ingest defaults to
@@ -98,6 +101,13 @@ lists command-specific filters and options. Bulk approval skips candidates
 that cannot be approved, including secrets, and reports each skipped ID.
 GitHub Team mutations report publication/retry state rather than implying
 that an unmerged proposal is already active.
+
+`gate` commands manage the committed PR knowledge gate snapshot
+(`openmembrane/knowledge-gate.json`). Memories enter it only through explicit
+`gate approve`; rules are advisory unless approved with `--enforceable` and a
+verifiable assertion. `gate validate` reads the snapshot (optionally from a
+pinned git revision) without the daemon and exits `0` when valid, `1` when
+invalid, and `2` when absent. See [Knowledge Gate](docs/knowledge-gate.md).
 
 From this repository, `npm run review-ui -- --no-open` starts the loopback
 review UI. The **Overview** identifies the current project and shows proposals
@@ -579,6 +589,7 @@ npm run build
 
 - [Setup guides](docs/setup/) — per-tool installation for OpenCode, Claude Code, Codex, VS Code/Copilot and Cursor
 - [Daemon Protocol](docs/daemon-protocol.md) — transport, authentication and lifecycle
+- [Knowledge Gate](docs/knowledge-gate.md) — committed PR-gate snapshot schema, approval, and base-revision loading
 - [Architecture](docs/architecture.md) — pipeline design, type schemas, MCP tool surface, package dependencies
 - [Security and Privacy](docs/security-and-privacy.md) — secret handling, data storage rules, LLM usage policy
 - [Product Vision](docs/product-vision.md) — product thesis, UX workflow, memory quality criteria

@@ -69,11 +69,13 @@ Improve retrieval after the MVP loop works end to end.
 
 Initial relevance scoring (multi-signal `RelevanceScorer`) is implemented. Possible further improvements:
 
-- better token ranking
+- better token ranking, starting with shared lexical normalization
+  (morphology, compound tokens, Unicode letters, stop words)
 - scope and type weighting
 - recency weighting
 - project-specific tags
-- optional local embeddings
+- optional local embeddings, deferred behind a measurable adoption gate on a
+  held-out query set (see [Vector Search Evaluation](design/vector-search-evaluation.md))
 - conflict-aware context rendering
 
 ## Phase 6: Local Developer UX
