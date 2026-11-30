@@ -137,9 +137,24 @@ Candidate and memory `source.repository` optionally contain `filePath`,
 (number, URL, merge time). The evidence identifies changes to supporting lines,
 not a verified requirement-introduction date. A terminating excerpt newline
 does not extend its inclusive line range into the following line.
+New proposals also record `evidenceHash`, a SHA-256 fingerprint of the
+secret-redacted, LF-normalized supporting lines (never the lines themselves),
+and `userEditedAt` once a user edits the proposal or the resulting memory.
+Responses that return repository-backed candidates or memories
+(`listMemoryCandidates`, `updateMemoryCandidate`, `approveMemoryCandidate`,
+local `approveAllCandidates`, `listMemories`, `getMemory`, local `updateMemory`,
+`reviewStaleMemories`) add a computed, never-persisted top-level
+`evidenceFreshness: unchanged|changed|missing|unavailable` comparing that
+fingerprint with the current working-tree file. `changed` means the lines no
+longer match (including a shorter file); `missing` means the file or a parent
+directory no longer exists; `unavailable` means no fingerprint was recorded
+(older proposals) or the file cannot be read safely within the project — a
+link or junction in the path, traversal, absolute, ineligible, binary,
+oversized (>1 MiB), or concurrently changing file.
 The review UI proxies status and
 decisions at `/api/repository/bootstrap` using its bound project and displays
-this evidence in the queue and saved-memory editor.
+this evidence, its freshness and any user edit in the queue and saved-memory
+editor; changed, missing or unavailable evidence is labelled as unverified.
 Approving a repository proposal that conflicts with active memory fails with
 `REPOSITORY_CONFLICT` (HTTP 422) until the conflict is resolved. Whole-queue
 bulk approval skips those proposals and reports the reason.

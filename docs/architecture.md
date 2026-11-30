@@ -205,7 +205,14 @@ This disables automatic saving and supersession without bypassing safety,
 confidence or deduplication rules. Raw source and the transient excerpt are not
 persisted. `source.repository` retains file/line coordinates, the scanned commit,
 observation time, evidence-line commits/dates, merged PR references and explicit
-history/lookup status. Approval copies this provenance into the memory entry.
+history/lookup status. It also keeps an `evidenceHash` — a SHA-256 fingerprint
+of the secret-redacted supporting lines — and `userEditedAt` once a user edits
+the proposal or memory. Approval copies this provenance into the memory entry.
+When candidates or memories are returned, `EvidenceFreshnessChecker` re-reads
+the evidence file from the current project working tree (confined to the
+canonical project root, refusing links, junctions, traversal and ineligible
+files) and adds a response-only `evidenceFreshness` of `unchanged`, `changed`,
+`missing` or `unavailable`. Freshness is never persisted.
 User-rejected repository evidence has a durable disposition fingerprint, so
 replaying the same snapshot/evidence/content does not resurrect it.
 Approval rechecks repository proposals against active memories and blocks

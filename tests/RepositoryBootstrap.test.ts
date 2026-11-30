@@ -80,6 +80,47 @@ async function fixture(backend: "json" | "sqlite" = "json") {
 }
 
 describe("repository bootstrapping", { timeout: 30_000 }, () => {
+  it.each(["json", "sqlite"] as const)("reports evidence freshness and user edits on %s proposals and approved memories", async backend => {
+    const { root, git, state, service, bootstrap } = await fixture(backend);
+    await git("checkout", "--", "rules.ts");
+    expect(await bootstrap.decide({ decision: "accept", consentToken: (await bootstrap.status()).consentToken }))
+      .toMatchObject({ state: "completed", pendingCount: 1 });
+    const project = await service.forProject({ projectRoot: root, projectId: "project-a", storageBackend: backend });
+    const [pending] = await project.listMemoryCandidates({});
+    expect(pending?.evidenceFreshness).toBe("unchanged");
+    const stored = (await state.pendingCandidateStore.list("project-a"))[0]!;
+    expect(stored.source.repository?.evidenceHash).toMatch(/^[a-f0-9]{64}$/);
+    expect(stored.source.excerpt).toBeUndefined();
+    expect(JSON.stringify(stored)).not.toContain("maxOrderQuantity");
+    expect(stored).not.toHaveProperty("evidenceFreshness");
+
+    await writeFile(join(root, "rules.ts"), "export const maxOrderQuantity = 25;\n");
+    expect((await project.listMemoryCandidates({}))[0]?.evidenceFreshness).toBe("changed");
+    const edited = await project.updateMemoryCandidate({
+      candidateId: stored.id, runId: stored.source.repository!.runId!, expectedUpdatedAt: stored.updatedAt,
+      content: "An order's quantity limit is 25.",
+    });
+    expect(edited).toMatchObject({ evidenceFreshness: "changed", source: { repository: { userEditedAt: edited.updatedAt } } });
+
+    const approved = await project.approveMemoryCandidate({ candidateId: stored.id });
+    expect(approved).toMatchObject({ evidenceFreshness: "changed", source: { repository: { userEditedAt: edited.updatedAt } } });
+    await git("checkout", "--", "rules.ts");
+    expect((await project.getMemory(approved.id))?.evidenceFreshness).toBe("unchanged");
+    await unlink(join(root, "rules.ts"));
+    expect((await project.getMemory(approved.id))?.evidenceFreshness).toBe("missing");
+    expect((await project.listMemories()).find(memory => memory.id === approved.id)?.evidenceFreshness).toBe("missing");
+    const persisted = await state.memoryStore.findById("project-a", approved.id);
+    expect(persisted).not.toHaveProperty("evidenceFreshness");
+    expect(persisted?.source.repository?.evidenceHash).toBe(stored.source.repository?.evidenceHash);
+
+    const { evidenceHash: _hash, ...withoutHash } = persisted!.source.repository!;
+    await state.memoryStore.save({ ...persisted!, id: "mem_legacy", source: { ...persisted!.source, repository: withoutHash } });
+    expect((await project.getMemory("mem_legacy"))?.evidenceFreshness).toBe("unavailable");
+
+    const updatedMemory = await project.updateMemory({ memoryId: approved.id, content: "An order's quantity limit is 30." });
+    expect(updatedMemory).toMatchObject({ evidenceFreshness: "missing", source: { repository: { userEditedAt: updatedMemory.updatedAt } } });
+  });
+
   it("plans and scans only the explicitly selected working-tree files", async () => {
     const { state, root, extract, run } = await fixture();
     extract.mockResolvedValue([]);
