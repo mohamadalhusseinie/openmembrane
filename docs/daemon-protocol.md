@@ -102,6 +102,10 @@ Status also includes optional `outcome` and `history` (`runCount`,
 `invalid_provider_output`, `rate_limited`, `timeout`, `provider_error`,
 `budget_exhausted`, `cancelled` or `interrupted`; failed decision errors
 carry the same value in `details.outcome` with the `runId` when a run exists.
+A scan with no readable selected files returns a `failed` status with
+`unreadable_files`; a scan that otherwise completes with both analysed and
+unreadable files returns `completed` with `partial`. A confirmed working-tree
+content hash mismatch aborts the scan with `changed_files`.
 `GET /v1/repository/bootstrap/runs` accepts project routing fields, optional
 `limit` (1?50; defaults to all retained runs) and `runId`, and returns `{ runs }` newest first.
 Each run summary contains `runId`, `state`, optional `outcome`, `budgetLimit`,
@@ -110,9 +114,10 @@ Each run summary contains `runId`, `state`, optional `outcome`, `budgetLimit`,
 `coverage` (`planned`, `analysed`, `skipped`, `failed`, `excluded` and
 bounded reason counts), `candidates` (`extracted`, `pending`, `conflicts`,
 `duplicates`, `filtered`), `partialCoverage` and `retryCount`. Summaries
-never contain file paths, source, prompts or provider responses. A run left
-`running` by a daemon crash is reported as `failed` with outcome
-`interrupted`; its pending proposals are kept.
+never contain file paths, source, prompts or provider responses. After a daemon
+crash, a terminal current record repairs its stale history entry. An ownerless
+run still left `running` is reported as `failed` with outcome `interrupted`;
+its pending proposals are kept.
 Status includes processed/selected file counts, extracted output count, attempt
 limits, retry usage, and whether the output or time limit was reached. Standard
 and expanded scans cap provider responses at 2,048 output tokens and allow

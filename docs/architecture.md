@@ -244,9 +244,10 @@ Admission, candidate persistence, diagnostics and checkpoints are serialized
 with other store operations so retrieval, status and review remain available
 during extraction. Sanitized provider diagnostics are buffered and flushed
 through that queue before successful or failed extraction returns.
-A crash/interruption
-becomes a visible failed state with outcome `interrupted` requiring explicit
-retry, never an automatic rescan. Successful initial scans are not repeated; declined consent leaves
+After a crash, bootstrap restores the terminal outcome from the current record
+if history still shows it as running. Runs without a terminal record become
+`interrupted` and require explicit retry, never an automatic rescan.
+Successful initial scans are not repeated; declined consent leaves
 session capture unchanged. Limits, setup and attribution caveats are documented
 in [Existing project bootstrap](../README.md#existing-project-bootstrap).
 

@@ -18,6 +18,7 @@ const bootstrapLimits = {
 } as const;
 const maxRetries = 3;
 const expandedCaps = { files: 200, fileBytes: 128 * 1024, totalBytes: 4 * 1024 * 1024 } as const;
+const unreadableMessage = "None of the selected files could be read. Refresh the scope and retry explicitly.";
 const failureOutcomes: Record<ExtractionFailureKind, BootstrapOutcome> = {
   rate_limited: "rate_limited", timeout: "timeout", unsupported_capability: "unsupported_capability",
   invalid_output: "invalid_provider_output", provider_error: "provider_error",
@@ -32,6 +33,7 @@ const outcomeMessages: Partial<Record<BootstrapOutcome, string>> = {
   rate_limited: "The provider rate-limited repository extraction. Partial proposals remain pending; wait, then retry explicitly.",
   timeout: "A provider request timed out. Partial proposals remain pending; retry explicitly.",
   provider_error: "Repository extraction failed. Partial proposals remain pending; check the extractor and retry.",
+  unreadable_files: unreadableMessage,
   changed_files: "A selected file changed after preview, so the scan stopped. Refresh the scope and confirm again.",
   interrupted: "The repository scan was interrupted (for example by a daemon restart). Partial proposals remain pending; retry explicitly.",
 };
@@ -211,7 +213,10 @@ export class RepositoryBootstrapService {
       await serialize(async () => {
         if (controller.signal.aborted) this.finishAborted(record, run.timedOut);
         else if (record.outputLimitReached) this.finish(record, "failed", "budget_exhausted", "candidates");
-        else this.finish(record, "completed", this.completedOutcome(record));
+        else if (record.scannedFiles === 0 && record.skippedFiles > 0) {
+          this.finish(record, "failed", "unreadable_files");
+          record.diagnosticId = await this.diagnostic("warning", "REPOSITORY_SCAN_FAILED", unreadableMessage, { outcome: "unreadable_files" });
+        } else this.finish(record, "completed", this.completedOutcome(record));
         if (run.timedOut) record.diagnosticId = await this.diagnostic("warning", "REPOSITORY_SCAN_TIME_LIMIT", "Repository extraction reached its time limit. Partial proposals remain pending for review.");
         await this.saveRecord(record);
       });
@@ -230,10 +235,10 @@ export class RepositoryBootstrapService {
           record.outcome ? { outcome: record.outcome } : undefined);
         await this.saveRecord(record);
       });
-      if (error instanceof OpenMembraneError && record.outcome && error.details?.outcome === undefined) {
+      if (error instanceof OpenMembraneError && record.outcome && error.details?.runId === undefined) {
         throw new OpenMembraneError({
           code: error.code, message: error.message, safeMessage: error.safeMessage, cause: error,
-          details: { ...error.details, outcome: record.outcome, runId: record.runId },
+          details: { ...error.details, outcome: error.details?.outcome ?? record.outcome, runId: record.runId },
         });
       }
       throw error;
@@ -329,13 +334,13 @@ export class RepositoryBootstrapService {
         ? await this.scanner.readWorkingFile(path, record.budget === "expanded" ? 128 * 1024 : repositoryScanLimits.fileBytes)
         : undefined;
       const raw = workingTree ? workingFile?.content : await this.scanner.read(snapshot, path);
-      if (raw === undefined || (workingFile && workingFile.contentHash !== record.contentHashes?.[path])) {
-        if (workingTree) {
-          record.skippedFiles++;
-          increment(record.skipReasons ??= {}, raw === undefined ? "unreadable" : "changed");
-          record.outcome = "changed_files";
-          throw invalid("A selected file changed after preview. No updated source was submitted; refresh the scope and confirm again.", "changed_files");
-        }
+      if (workingFile && workingFile.contentHash !== record.contentHashes?.[path]) {
+        record.skippedFiles++;
+        increment(record.skipReasons ??= {}, "changed");
+        record.outcome = "changed_files";
+        throw invalid("A selected file changed after preview. No updated source was submitted; refresh the scope and confirm again.", "changed_files");
+      }
+      if (raw === undefined) {
         await serialize(async () => {
           record.skippedFiles++;
           increment(record.skipReasons ??= {}, "unreadable");
@@ -546,19 +551,28 @@ export class RepositoryBootstrapService {
     };
   }
 
-  /** A daemon restart leaves no in-process owner; such runs are reported as interrupted, keeping their pending candidates. */
+  /** Recover terminal summaries before marking ownerless running entries interrupted. */
   private async reconcileInterrupted(): Promise<RepositoryBootstrapRecord | undefined> {
     const record = await this.store.read();
-    if (record?.state === "running" && !this.active) {
+    if (this.active) return record;
+    if (record?.state === "running") {
       this.finish(record, "failed", "interrupted");
       record.diagnosticId = await this.diagnostic("warning", "REPOSITORY_SCAN_INTERRUPTED", "A repository scan was interrupted. Review its partial proposals and retry explicitly.", { outcome: "interrupted" });
       await this.saveRecord(record);
     }
-    const runs = await this.project.repositoryBootstrapRunStore.list(this.project.defaultProjectId, this.scopeKey);
+    const projectId = this.project.defaultProjectId;
+    const runStore = this.project.repositoryBootstrapRunStore;
+    const runs = await runStore.list(projectId, this.scopeKey);
+    if (this.active) return record;
+    const summary = record && this.summarize(record);
+    if (summary && summary.state !== "running") {
+      const saved = runs.find(run => run.runId === summary.runId);
+      if (!saved || saved.state === "running") await runStore.save(projectId, this.scopeKey, summary);
+    }
     for (const run of runs) {
-      if (run.state !== "running" || (this.active && run.runId === record?.runId)) continue;
+      if (run.state !== "running" || run.runId === summary?.runId) continue;
       const updatedAt = nowIso();
-      await this.project.repositoryBootstrapRunStore.save(this.project.defaultProjectId, this.scopeKey, {
+      await runStore.save(projectId, this.scopeKey, {
         ...run, state: "failed", outcome: "interrupted", updatedAt, endedAt: updatedAt,
         partialCoverage: run.coverage.analysed < run.coverage.planned,
       });

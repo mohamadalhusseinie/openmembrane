@@ -351,12 +351,15 @@ not itself cancel daemon work; explicitly cancel with the run ID when needed.
 runs, newest first. Each run reports a distinct outcome (for example
 `findings`, `no_findings`, `all_filtered`, `partial`, `missing_provider`,
 `unsupported_capability`, `consent_refused`, `no_eligible_files`,
-`changed_files`, `invalid_provider_output`, `rate_limited`, `timeout`,
+`unreadable_files`, `changed_files`, `invalid_provider_output`, `rate_limited`, `timeout`,
 `provider_error`, `budget_exhausted`, `cancelled` or `interrupted`), file
 coverage (planned, analysed, skipped, failed, excluded with reason counts) and
 candidate counts (extracted, pending, conflicts, duplicates, filtered). Status
 also reports the latest outcome and how much repository knowledge already
 exists, so you can tell whether a project has a baseline before rescanning.
+If none of the selected files can be read, the run fails as `unreadable_files`.
+If some are unreadable but others are analysed, the run completes as `partial`.
+A confirmed change to selected working-tree content stops the scan as `changed_files`.
 Run history survives daemon restarts, keeps the newest 50 runs per project
 root and database, and never stores file paths, source, prompts or provider
 responses. The review UI shows the same outcome and scan history.
