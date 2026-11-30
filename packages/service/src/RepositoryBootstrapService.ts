@@ -35,6 +35,13 @@ export class RepositoryBootstrapService {
   }
 
   async status(source: "snapshot" | "working_tree" = "snapshot"): Promise<RepositoryBootstrapStatus> {
+    return (await this.evaluate(source)).status;
+  }
+
+  // Reported status keeps a finished run's snapshot; admission must use the current one.
+  private async evaluate(
+    source: "snapshot" | "working_tree",
+  ): Promise<{ status: RepositoryBootstrapStatus; currentSnapshot: string | undefined }> {
     const snapshot = await this.scanner.snapshot();
     const preview = snapshot ? await this.scanner.previewFiles(snapshot, 128 * 1024, source) : { files: [], omitted: 0 };
     let record = await this.store.read();
@@ -62,7 +69,7 @@ export class RepositoryBootstrapService {
     };
     const limits = bootstrapLimits[record?.budget ?? "standard"];
     const reportedSnapshot = ["completed", "running", "failed", "cancelled"].includes(state) ? record?.snapshotCommit : snapshot;
-    return {
+    return { currentSnapshot: snapshot, status: {
       state, ...(record?.runId ? { runId: record.runId } : {}), source, consentToken: token,
       ...(reportedSnapshot ? { snapshotCommit: reportedSnapshot } : {}),
       extractionDestination: destination, canScan: snapshot !== undefined && enabled,
@@ -84,7 +91,7 @@ export class RepositoryBootstrapService {
       maxRetries,
       outputLimitReached: record?.outputLimitReached ?? false,
       timeLimitExceeded: record?.timeLimitExceeded ?? false,
-    };
+    } };
   }
 
   async plan(input: {
@@ -131,7 +138,7 @@ export class RepositoryBootstrapService {
     input: RepositoryBootstrapDecision,
     serialize: SerializePersistence = (operation) => operation(),
   ): Promise<RepositoryBootstrapStatus> {
-    const status = await this.status(input.source);
+    const { status, currentSnapshot } = await this.evaluate(input.source ?? "snapshot");
     let plan: RepositoryBootstrapPlan | undefined;
     if (input.decision !== "decline") {
       if (!input.selectionToken || !input.selectedPaths) {
@@ -143,7 +150,7 @@ export class RepositoryBootstrapService {
         ...(input.confirmExpandedBudget === undefined ? {} : { confirmExpandedBudget: input.confirmExpandedBudget }),
         ...(input.source === undefined ? {} : { source: input.source }),
       });
-      if (plan.snapshotCommit !== status.snapshotCommit || plan.selectionToken !== input.selectionToken) {
+      if (plan.snapshotCommit !== currentSnapshot || plan.selectionToken !== input.selectionToken) {
         throw invalid("Selected file contents or scope changed. Review the refreshed preview and confirm again.");
       }
     }
@@ -230,7 +237,7 @@ export class RepositoryBootstrapService {
     if (input.consentToken !== status.consentToken) {
       throw invalid("The repository snapshot or extraction destination changed. Read the scan status and confirm consent again.");
     }
-    if (!status.canScan || !status.snapshotCommit) throw invalid(status.message);
+    if (!status.canScan || !plan) throw invalid(status.message);
     if (status.state === "completed" && input.decision !== "retry") return { status };
     if (status.state !== "consent_required" && input.decision !== "retry") {
       throw invalid("Use an explicit retry to start a new repository scan after the initial decision.");
@@ -242,11 +249,11 @@ export class RepositoryBootstrapService {
     if (retryCount > maxRetries) throw invalid(`Repository scans are limited to ${maxRetries} explicit retries.`);
     const record: RepositoryBootstrapRecord = {
       ...this.emptyRecord(),
-      state: "running", consentToken: status.consentToken, snapshotCommit: status.snapshotCommit,
+      state: "running", consentToken: status.consentToken, snapshotCommit: plan.snapshotCommit,
       runId: createId("run"),
-      selectionToken: plan!.selectionToken, selectedPaths: input.selectedPaths!,
-      contentHashes: Object.fromEntries(plan!.files.map(file => [file.path, file.contentHash])),
-      budget: plan!.budget, source: plan!.source,
+      selectionToken: plan.selectionToken, selectedPaths: input.selectedPaths!,
+      contentHashes: Object.fromEntries(plan.files.map(file => [file.path, file.contentHash])),
+      budget: plan.budget, source: plan.source,
       lookupPullRequests: input.lookupPullRequests === true, retryCount,
       updatedAt: nowIso(),
     };

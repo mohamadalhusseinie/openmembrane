@@ -113,6 +113,9 @@ const retrievalOperations = new Set<ProjectEndpoint>([
   "getKnowledgeGraph", "getKnowledgeGraphEntity",
 ]);
 
+// These handlers acquire the store queue themselves through the serialize callback.
+const selfSerialized = new Set<ProjectEndpoint>(["decideRepositoryBootstrap", "cancelRepositoryBootstrap"]);
+
 export async function safeError(
   logger: DaemonLogger, status: number, code: string, safeMessage: string,
   diagnostic?: { project: ProjectService; operation: string },
@@ -236,13 +239,13 @@ export function createDaemonRouter(service: OpenMembraneService, logger: DaemonL
             }
             return response;
           } catch (error) {
-            if (name === "decideRepositoryBootstrap") {
+            if (selfSerialized.has(name)) {
               return withStore(ref, () => operationError(error, name, project));
             }
             return operationError(error, name, project);
           }
         };
-        if (name === "decideRepositoryBootstrap") {
+        if (selfSerialized.has(name)) {
           const project = await withStore(ref, () => service.forProject(ref));
           return await handleProject(project);
         }
