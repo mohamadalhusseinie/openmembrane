@@ -109,8 +109,9 @@ is blocked even when the daemon has a provider configured. The client carries
 to these operations. Callers cannot enable or configure a provider over HTTP.
 MCP rules/context responses include optional `repositoryBootstrap` while a
 committed project awaits its initial consent decision. This is an invitation,
-not scan authorization. The seven MCP tools remain unchanged; consent is a CLI
-or review-UI action.
+not scan authorization. It omits the file-scope preview (`availableFiles` is
+empty) so retrieval stays fast; read the bootstrap status to preview files. The
+seven MCP tools remain unchanged; consent is a CLI or review-UI action.
 
 Candidate and memory `source.repository` optionally contain `filePath`,
 `startLine`, `endLine`, `snapshotCommit`, `observedAt`,

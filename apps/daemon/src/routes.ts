@@ -216,8 +216,8 @@ export function createDaemonRouter(service: OpenMembraneService, logger: DaemonL
             }
             let result = await handlers[name](project, input as EndpointRequest<K>, logger, (operation) => withStore(ref, operation));
             if (name === "getProjectRules" || name === "getRelevantContext") {
-              const bootstrap = await project.getRepositoryBootstrapStatus();
-              if (bootstrap.state === "consent_required" && bootstrap.snapshotCommit) {
+              const bootstrap = await project.getRepositoryBootstrapInvitation();
+              if (bootstrap) {
                 const context = name === "getProjectRules"
                   ? endpoints.getProjectRules.response.parse(result) : endpoints.getRelevantContext.response.parse(result);
                 result = { ...context, repositoryBootstrap: bootstrap };

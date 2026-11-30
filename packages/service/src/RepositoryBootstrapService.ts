@@ -38,12 +38,22 @@ export class RepositoryBootstrapService {
     return (await this.evaluate(source)).status;
   }
 
+  // Retrieval only needs to know whether consent is pending, so skip the file preview.
+  async invitation(): Promise<RepositoryBootstrapStatus | undefined> {
+    const record = await this.store.read();
+    if (record && record.state !== "consent_required") return undefined;
+    const { status } = await this.evaluate("snapshot", false);
+    return status.state === "consent_required" && status.snapshotCommit ? status : undefined;
+  }
+
   // Reported status keeps a finished run's snapshot; admission must use the current one.
   private async evaluate(
     source: "snapshot" | "working_tree",
+    includePreview = true,
   ): Promise<{ status: RepositoryBootstrapStatus; currentSnapshot: string | undefined }> {
     const snapshot = await this.scanner.snapshot();
-    const preview = snapshot ? await this.scanner.previewFiles(snapshot, 128 * 1024, source) : { files: [], omitted: 0 };
+    const preview = snapshot && includePreview
+      ? await this.scanner.previewFiles(snapshot, 128 * 1024, source) : { files: [], omitted: 0 };
     let record = await this.store.read();
     if (record?.state === "running" && !this.active) {
       record = { ...record, state: "failed", updatedAt: nowIso() };
