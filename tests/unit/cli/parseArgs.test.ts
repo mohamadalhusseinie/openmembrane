@@ -71,6 +71,8 @@ describe("parseArgs", () => {
       .toMatchObject({ ok: false, consentRequired: true, error: expect.stringContaining("--confirm-expanded-budget") });
     expect(expectOk(parseArgs(argv("bootstrap", "plan", "--files", "a.ts", "--budget", "expanded", "--confirm-expanded-budget")))).toMatchObject({ operation: "planRepositoryBootstrap" });
     expect(parseArgs(argv("bootstrap", "status", "--bogus"))).not.toHaveProperty("consentRequired");
+    expect(parseArgs(argv("bootstrap", "status", "--bogus", "--output", "json"))).toMatchObject({ ok: false, output: "json" });
+    expect(parseArgs(argv("bootstrap", "cancel", "--output=json"))).toMatchObject({ ok: false, output: "json" });
   });
 
   describe("MCP and daemon lifecycle", () => {

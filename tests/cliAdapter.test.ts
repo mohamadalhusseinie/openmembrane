@@ -221,5 +221,8 @@ describe("CLI subprocess and real daemon", { timeout: 90_000 }, () => {
     expect(blocked).toMatchObject({ code: 4, stdout: "" });
     expect(JSON.parse(blocked.stderr)).toMatchObject({ error: { code: "BOOTSTRAP_PREREQUISITE", exitCode: 4, diagnosticId: expect.any(String) } });
     await expect(cli(["bootstrap", "status", "--unknown"])).rejects.toMatchObject({ code: 2, stderr: expect.stringContaining("Usage:") });
+    const usage = await cli(["bootstrap", "status", "--unknown", "--output", "json"]).catch((error: { code: number; stdout: string; stderr: string }) => error);
+    expect(usage).toMatchObject({ code: 2, stdout: "" });
+    expect(JSON.parse(usage.stderr)).toMatchObject({ error: { code: "VALIDATION_ERROR", exitCode: 2 } });
   });
 });

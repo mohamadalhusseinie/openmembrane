@@ -83,6 +83,22 @@ function hasFlag(args: readonly string[], name: string): boolean {
 }
 
 export function parseArgs(argv: readonly string[]): ParseResult {
+  const result = parseCommand(argv);
+  if (result.ok || result.output !== undefined) return result;
+  const output = requestedOutput(argv.slice(2));
+  return output === undefined ? result : { ...result, output };
+}
+
+function requestedOutput(args: readonly string[]): OutputFormat | undefined {
+  let value: string | undefined;
+  args.forEach((arg, index) => {
+    if (arg === "--output") value = args[index + 1];
+    else if (arg.startsWith("--output=")) value = arg.slice("--output=".length);
+  });
+  return value !== undefined && isOutputFormat(value) ? value : undefined;
+}
+
+function parseCommand(argv: readonly string[]): ParseResult {
   const args = argv.slice(2);
 
   if (args.length === 0) {
