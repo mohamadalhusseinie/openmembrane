@@ -77,6 +77,35 @@ describe("OpenMembraneService", () => {
     expect((await project.listMemories({ query: "sentinel", limit: 1 })).map(memory => memory.id)).toEqual(["active"]);
   });
 
+  it.each(["json", "sqlite"] as const)("ranks all CLI context matches before limiting on %s", async (storageBackend) => {
+    const root = await tempDir();
+    const service = createOpenMembraneService();
+    services.push(service);
+    const ref = { projectRoot: root, projectId: "cli-context-project", storageBackend };
+    const project = await service.forProject(ref);
+    const state = await service.projectState(ref);
+    await state.memoryStore.save(entry({
+      projectId: ref.projectId,
+      id: "relevant",
+      content: "Angular signals forms validation rule.",
+      updatedAt: "2020-01-01T00:00:00.000Z",
+    }));
+    for (let index = 0; index < 25; index += 1) {
+      await state.memoryStore.save(entry({
+        projectId: ref.projectId,
+        id: `newer-${index}`,
+        content: `Angular note ${index}.`,
+        updatedAt: `2025-01-${String(index + 1).padStart(2, "0")}T00:00:00.000Z`,
+      }));
+    }
+
+    const ranked = await project.getCliContext({ query: "Angular signals forms validation" });
+
+    expect(ranked[0]?.id).toBe("relevant");
+    expect(ranked).toHaveLength(20);
+    expect(await project.getCliContext()).toHaveLength(26);
+  });
+
   it("defers invalid extractor configuration for review without masking extraction errors", async () => {
     const root = await tempDir();
     vi.stubEnv("OPENMEMBRANE_EXTRACTION_PROVIDER", "anthropic");
