@@ -433,7 +433,7 @@ npm run build
 
 - [Setup guides](docs/setup/) — per-tool installation for OpenCode, Claude Code, Codex, VS Code/Copilot and Cursor
 - [Daemon Protocol](docs/daemon-protocol.md) — transport, authentication and lifecycle
-- [Knowledge Gate](docs/knowledge-gate.md) — committed PR-gate snapshot schema, approval, and base-revision loading
+- [Knowledge Gate](docs/knowledge-gate.md) — committed PR-gate snapshot schema, approval, base-revision loading, and the core change-evaluation contract
 - [Architecture](docs/architecture.md) — pipeline design, type schemas, MCP tool surface, package dependencies
 - [Security and Privacy](docs/security-and-privacy.md) — secret handling, data storage rules, LLM usage policy
 - [Product Vision](docs/product-vision.md) — product thesis, UX workflow, memory quality criteria

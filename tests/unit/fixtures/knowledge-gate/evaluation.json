@@ -1,0 +1,66 @@
+{
+  "schemaVersion": 1,
+  "rules": [
+    {
+      "id": "rule_console",
+      "revision": 2,
+      "status": "active",
+      "sourceMemoryId": "mem_console",
+      "type": "forbidden_pattern",
+      "content": "Do not call console.log in production code.",
+      "scope": "frontend",
+      "paths": ["src/**"],
+      "level": "enforceable",
+      "assertion": { "kind": "forbidden_regex", "pattern": "console\\.log\\(" },
+      "approval": { "approvedAt": "2026-05-09T00:00:00.000Z", "enforcementApprovedAt": "2026-05-09T00:00:00.000Z" },
+      "history": [
+        { "revision": 1, "change": "created", "at": "2026-05-08T00:00:00.000Z" },
+        { "revision": 2, "change": "updated", "at": "2026-05-09T00:00:00.000Z" }
+      ]
+    },
+    {
+      "id": "rule_old",
+      "revision": 2,
+      "status": "superseded",
+      "sourceMemoryId": "mem_old",
+      "type": "coding_rule",
+      "content": "Use NgModules.",
+      "scope": "frontend",
+      "paths": [],
+      "level": "advisory",
+      "approval": { "approvedAt": "2026-05-01T00:00:00.000Z" },
+      "supersededBy": "rule_standalone",
+      "history": [
+        { "revision": 1, "change": "created", "at": "2026-05-01T00:00:00.000Z" },
+        { "revision": 2, "change": "superseded", "at": "2026-05-09T00:00:00.000Z", "reason": "Migrated to standalone." }
+      ]
+    },
+    {
+      "id": "rule_select_star",
+      "revision": 1,
+      "status": "active",
+      "sourceMemoryId": "mem_sql",
+      "type": "coding_rule",
+      "content": "Name selected columns explicitly instead of SELECT *.",
+      "scope": "database",
+      "paths": ["db/**"],
+      "level": "advisory",
+      "assertion": { "kind": "forbidden_regex", "pattern": "select \\*", "flags": "i" },
+      "approval": { "approvedAt": "2026-05-08T00:00:00.000Z" },
+      "history": [{ "revision": 1, "change": "created", "at": "2026-05-08T00:00:00.000Z" }]
+    },
+    {
+      "id": "rule_standalone",
+      "revision": 1,
+      "status": "active",
+      "sourceMemoryId": "mem_standalone",
+      "type": "architecture_decision",
+      "content": "Prefer standalone components.",
+      "scope": "frontend",
+      "paths": ["src/app/**"],
+      "level": "advisory",
+      "approval": { "approvedAt": "2026-05-09T00:00:00.000Z" },
+      "history": [{ "revision": 1, "change": "created", "at": "2026-05-09T00:00:00.000Z" }]
+    }
+  ]
+}

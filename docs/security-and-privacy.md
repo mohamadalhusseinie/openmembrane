@@ -84,6 +84,12 @@ revision history; session IDs, source excerpts, content hashes, and other
 store metadata are never written. Content and reasons are re-scanned for
 credentials on approval and on every load.
 
+Evaluating a change against the snapshot is read-only and local: it reads the
+supplied diff in memory, writes nothing, never adds the change to approved
+memory, and calls no external model. Findings reference rule IDs, file paths,
+and changed line numbers, and use the approved rule text as rationale; they
+never quote changed source lines.
+
 ## Noise Handling
 
 OpenMembrane should reject:

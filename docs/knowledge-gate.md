@@ -5,9 +5,10 @@ that a pull-request knowledge gate may evaluate. It is distinct from the local
 memory store and from [static exports](../README.md#static-fallback-files):
 memories never enter the snapshot unless a person explicitly approves them.
 
-This document defines snapshot schema version 1 and the commands that read and
-change it. Evaluating pull requests against the snapshot is planned work under
-the PR knowledge gate epic and is not implemented yet.
+This document defines snapshot schema version 1, the commands that read and
+change it, and the core evaluation contract that judges a change against it.
+The evaluation contract is a library API in `@openmembrane/core`; no CLI
+command or GitHub check runs it yet (see [Evaluating Changes](#evaluating-changes)).
 
 ## Source Of Truth
 
@@ -143,6 +144,96 @@ epic. Until then, a repository can run the command above in its own workflow.
 Invalid and absent are distinct non-passing outcomes: a gate must never treat
 either as "no violations". Whether an absent snapshot skips or fails the gate
 is the caller's decision.
+
+## Evaluating Changes
+
+`evaluateKnowledgeGate` in `@openmembrane/core` compares a change against a
+loaded baseline. It is provider-neutral (no GitHub types or API calls),
+read-only (it never touches the memory store, the snapshot file, or approved
+memory, and never treats the change as new knowledge), and works without an
+external model. The `check-pr` CLI and the GitHub check that will call it are
+later stories of the PR knowledge gate epic.
+
+### Input
+
+- `baseline` from `loadKnowledgeGateBaseline`, read from the base revision,
+  and `baselineRevision`, the revision it was read from (reported back).
+- `changeSet`: `baseRevision`, `headRevision`, and `files`. Each file has a
+  repository-relative `path` (the old path for deletions), `status`
+  (`added`, `modified`, `deleted`, `renamed`, `copied`), `previousPath` for
+  renames and copies, optional `binary` and `generated` flags, and `hunks`
+  with numbered `added`, `removed`, and `context` lines. The change set is
+  validated first; inconsistent hunk counts or line numbers are rejected,
+  never repaired.
+- `parseUnifiedDiff(text, { baseRevision, headRevision })` builds a change set
+  from `git diff` output with the default `a/`/`b/` prefixes, including
+  quoted paths, renames, copies, deletions, mode changes, and binary markers.
+  Other diff formats are rejected as unsupported.
+- Optional `scopes` restricts scoped rules (rules scoped `global` or
+  `unknown` always apply), `limits` overrides the bounds below, and
+  `evaluators` replaces the default evaluator list.
+
+### Rule Selection And Evaluation
+
+Only `active` rules are considered, in rule ID order. For each rule:
+
+1. **Applicability.** A rule is skipped with a reason (`scope_excluded`,
+   `no_matching_files`, `generated_files_only`, `no_content_changes`) when it
+   does not apply. Path patterns are anchored to the whole repository path:
+   `*` and `?` stay within one segment, `**` spans segments, and an empty
+   `paths` list matches every file. A renamed or copied file matches through
+   either its new or previous path.
+2. **Evaluator.** The first evaluator whose `supports(rule)` is true judges the
+   rule against the readable applicable files' hunks: changed lines plus the
+   bounded context the diff carries. The default evaluator handles the
+   schema v1 `forbidden_regex` assertion: an *added* line matching the pattern
+   is a violation; removed lines never are, and a change with no added lines is
+   skipped (`no_added_lines`).
+3. **Outcome.** Each rule result reports `skipped`, `compliant`,
+   `violations`, or `unable_to_evaluate`. Skipped rules are never reported as
+   compliant. A relevant rule is `unable_to_evaluate` when no evaluator
+   supports it (`no_evaluator`, for example an advisory rule without an
+   assertion), the evaluator fails (`evaluator_error`), or an applicable file
+   could not be read (`unreadable_files`, listed in `unevaluatedPaths`).
+
+### File Handling
+
+| Case | Coverage | Behavior |
+| --- | --- | --- |
+| Text change within limits | `text` | Evaluated. |
+| Deletion | `text` | Only removed lines exist, so added-content checks skip it. |
+| Pure rename or copy | `no_text_changes` | Matched by both paths; content checks skip it. |
+| Mode-only change | `no_text_changes` | Does not make a rule applicable. |
+| Binary file | `binary` | Never evaluated; applicable rules become `unable_to_evaluate`. |
+| Oversized file (over 5,000 changed lines or a line over 2,000 characters by default) | `oversized` | As binary. |
+| Generated file (`generated: true`, set by the caller) | `generated` | Excluded from evaluation and listed in `files`. |
+| More than 1,000 files by default | — | The whole evaluation is `unable_to_evaluate` (`too_many_files`). |
+
+Every changed file appears in the result's `files` list with its coverage,
+so nothing is silently dropped.
+
+### Output
+
+`state` is:
+
+- `findings` when any rule produced a finding (other rules may still be
+  `unable_to_evaluate`; check `rules`);
+- `unable_to_evaluate` when there are no findings but a relevant rule could
+  not be assessed, or the whole input could not be evaluated (`reason`:
+  `baseline_absent`, `baseline_invalid`, `unsupported_input` with `issues`,
+  or `too_many_files`);
+- `passed` otherwise, including when no rule applies.
+
+Each finding carries a stable `finding_` ID (derived from the rule ID and
+revision, evaluator, location, and evidence), the rule ID, revision, source
+memory ID, type, and level, `severity`, `evaluator`, `location`, a short
+source-free `evidence` description, `rationale` (the approved rule text), and
+`remediation`. A `line` location is used only when the line is an added line
+in the diff; otherwise the finding is attached to the `file` or, without a
+trustworthy file, the whole `change_set`. Findings never quote changed source
+lines. `severity` is `error` only for an `enforceable` rule judged by a
+deterministic evaluator and `warning` otherwise; deciding whether a finding
+blocks a check, and formatting it for people, is left to callers.
 
 ## Migration
 
