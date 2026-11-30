@@ -153,6 +153,16 @@ its evidence interpretation, not verified stakeholder intent or approval.
 Conflicting repository proposals cannot be approved while the conflict remains
 active, including through the existing whole-queue bulk approval action.
 
+Repository provenance stores only a SHA-256 fingerprint of the supporting
+lines, computed after secret redaction, so neither source text nor a
+comparison oracle for detected secrets is persisted. Freshness checks for
+proposals and memories re-read only the recorded file inside the canonical
+project root; links, junctions, traversal, absolute or ineligible paths,
+binary, oversized and concurrently changing files are reported as
+`unavailable` instead of being read. Changed or missing evidence is shown as
+unverified, and user edits are marked so reviewers do not mistake edited
+wording for what the original evidence supported.
+
 Raw source and transient evidence excerpts are not persisted. Local provenance
 contains repository-relative file/line coordinates, commit hashes/times, an
 observation time and optional merged PR references, not Git author identities.

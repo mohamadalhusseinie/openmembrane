@@ -171,12 +171,14 @@ export class MemoryApprovalService {
       code: "CANDIDATE_NOT_FOUND", message: "The pending repository proposal was not found.",
       safeMessage: "The pending proposal was not found.",
     });
-    if (candidate.source.repository?.runId !== input.runId) throw new OpenMembraneError({
+    const repository = candidate.source.repository;
+    if (!repository || repository.runId !== input.runId) throw new OpenMembraneError({
       code: "VALIDATION_ERROR", message: "The proposal does not belong to this repository scan.",
     });
     if (candidate.updatedAt !== input.expectedUpdatedAt) throw new OpenMembraneError({
       code: "VALIDATION_ERROR", message: "The proposal changed since it was loaded. Refresh before editing.",
     });
+    const editedAt = nowIso();
     const edited = {
       ...candidate,
       ...(input.content === undefined ? {} : { content: input.content }),
@@ -184,7 +186,8 @@ export class MemoryApprovalService {
       ...(input.scope === undefined ? {} : { scope: input.scope }),
       ...(input.reason === undefined ? {} : { reason: input.reason }),
       ...(input.tags === undefined ? {} : { tags: input.tags }),
-      updatedAt: nowIso(),
+      source: { ...candidate.source, repository: { ...repository, userEditedAt: editedAt } },
+      updatedAt: editedAt,
     };
     let updated: MemoryCandidate = edited;
     if (input.content !== undefined || input.type !== undefined || input.scope !== undefined) {

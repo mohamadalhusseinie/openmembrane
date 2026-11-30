@@ -1,7 +1,7 @@
 import { env } from "node:process";
 import { realpath } from "node:fs/promises";
 import { normalizeOpenMembraneError, OpenMembraneError, rankMemories } from "@openmembrane/core";
-import type { AuditEvent, CreateManualRelationshipInput, DiagnosticEvent, KnowledgeGraph, KnowledgeGraphEntity, KnowledgeGraphEntityRef, KnowledgeGraphQuery, Relationship, MemoryEntry, MemoryScope, MemorySearchOptions, MemoryType } from "@openmembrane/core";
+import type { AuditEvent, CreateManualRelationshipInput, DiagnosticEvent, EvidenceFreshness, KnowledgeGraph, KnowledgeGraphEntity, KnowledgeGraphEntityRef, KnowledgeGraphQuery, Relationship, MemoryEntry, MemoryScope, MemorySearchOptions, MemoryType } from "@openmembrane/core";
 import { createStores } from "@openmembrane/storage";
 import type { StoreSet, StorageBackend } from "@openmembrane/storage";
 import { createId, nowIso } from "@openmembrane/shared";
@@ -10,6 +10,7 @@ import type { CreateServiceOptions, ProjectRef, ProjectState } from "./factory";
 import { createProjectOperations } from "./operations";
 import { createGraphRelationship, getKnowledgeGraph, getKnowledgeGraphEntity, removeGraphRelationship } from "./knowledgeGraph";
 import { canonicalStoragePath } from "./storagePath";
+import { EvidenceFreshnessChecker } from "./repositoryEvidence";
 
 export type ProjectService = ReturnType<typeof createProjectOperations> & {
   projectId: string;
@@ -20,8 +21,8 @@ export type ProjectService = ReturnType<typeof createProjectOperations> & {
   cancelRepositoryBootstrap: ProjectState["repositoryBootstrap"]["cancel"];
   listRepositoryBootstrapRuns: ProjectState["repositoryBootstrap"]["listRuns"];
   decideRepositoryBootstrap: ProjectState["repositoryBootstrap"]["decide"];
-  listMemories: (options?: { query?: string; types?: MemoryType[]; scopes?: MemoryScope[]; limit?: number }) => Promise<MemoryEntry[]>;
-  getMemory: (id: string) => Promise<MemoryEntry | undefined>;
+  listMemories: (options?: { query?: string; types?: MemoryType[]; scopes?: MemoryScope[]; limit?: number }) => Promise<Array<MemoryEntry & { evidenceFreshness?: EvidenceFreshness }>>;
+  getMemory: (id: string) => Promise<(MemoryEntry & { evidenceFreshness?: EvidenceFreshness }) | undefined>;
   getCliContext: (options?: { query?: string; type?: MemoryType; scope?: MemoryScope }) => Promise<MemoryEntry[]>;
   pendingCandidateCount: () => Promise<number>;
   recordDiagnostic: (event: Omit<DiagnosticEvent, "projectId">) => Promise<void>;
@@ -112,24 +113,27 @@ export class OpenMembraneService {
           decideRepositoryBootstrap: (input, serialize) => state.repositoryBootstrap.decide(input, serialize),
           async listMemories(options = {}) {
             await state.githubTeamService.refreshBeforeRetrieval(resolved.projectId);
+            const freshness = new EvidenceFreshnessChecker(state.projectRoot);
             const query: MemorySearchOptions = {};
             if (options.types) query.types = options.types;
             if (options.scopes) query.scopes = options.scopes;
             if (options.limit !== undefined) query.limit = options.limit;
             if (options.query) {
               const matches = await state.memoryStore.search(resolved.projectId, options.query, { ...query, limit: null });
-              return matches.filter((memory) => memory.status === "active").slice(0, options.limit ?? 20);
+              return Promise.all(matches.filter((memory) => memory.status === "active").slice(0, options.limit ?? 20)
+                .map(memory => freshness.annotate(memory)));
             }
             const memories = await state.memoryStore.list(resolved.projectId);
-            return memories.filter((memory) =>
+            return Promise.all(memories.filter((memory) =>
               memory.status === "active" &&
               (!options.types || options.types.includes(memory.type)) &&
               (!options.scopes || options.scopes.includes(memory.scope))
-            ).slice(0, options.limit);
+            ).slice(0, options.limit).map(memory => freshness.annotate(memory)));
           },
           async getMemory(id) {
             await state.githubTeamService.refreshBeforeRetrieval(resolved.projectId);
-            return state.memoryStore.findById(resolved.projectId, id);
+            const memory = await state.memoryStore.findById(resolved.projectId, id);
+            return memory && new EvidenceFreshnessChecker(state.projectRoot).annotate(memory);
           },
           async getCliContext(options = {}) {
             await state.githubTeamService.refreshBeforeRetrieval(resolved.projectId);
