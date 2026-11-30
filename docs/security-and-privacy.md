@@ -113,9 +113,12 @@ The secondary CLI/daemon ingestion path uses an external LLM when a provider is 
 
 Repository bootstrap has separate, persisted consent; configuring an extractor
 alone never starts a source scan. The user sees the configured destination and
-previews the selected files before authorizing a bounded scan. They can choose
-committed `HEAD` or selected working-tree files (including non-ignored
-untracked files). The destination can be a local model or an explicitly
+previews the selected files before authorizing a bounded scan. Selected
+working-tree files are the default, so uncommitted edits can be sent;
+non-ignored untracked files are only sent when explicitly selected. Committed
+`HEAD` is an explicit alternative. Non-Git folders and repositories without
+commits are never scanned; OpenMembrane shows guidance instead of falling back
+to an unfiltered folder walk. The destination can be a local model or an explicitly
 authorized hosted endpoint. Consent covers sending the selected eligible
 code/documentation after detected-secret redaction, not a guarantee
 that secret detection recognizes every sensitive value. Do not authorize a

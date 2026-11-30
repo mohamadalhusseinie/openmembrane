@@ -308,7 +308,7 @@ Commands:
   bootstrap status | plan | accept | decline | retry | cancel
                             Inspect, plan selected files and consent to a repository scan
                             plan requires --files (comma-separated project-relative paths)
-                            --source snapshot|working_tree selects committed or working content
+                            --source working_tree|snapshot reads current files (default) or HEAD
                             accept/retry require tokens from status and plan
                             cancel requires --run-id from status
                             --lookup-pull-requests opts in to GitHub metadata queries

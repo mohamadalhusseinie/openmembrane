@@ -84,7 +84,21 @@ describe("review workspace", () => {
     expect(html).toContain(state === "consent_required" ? "Allow scan and extract proposals" : "Allow scan retry");
     if (state === "declined") expect(html).not.toContain("Do not scan");
     else expect(html).toContain("Do not scan");
-    expect(api.mock.calls).toEqual([["/api/repository/bootstrap?source=snapshot"]]);
+    expect(api.mock.calls).toEqual([["/api/repository/bootstrap?source=working_tree"]]);
+    expect(html).toContain('<option value="working_tree" selected>');
+  });
+
+  it("labels uncommitted working-tree evidence without claiming Git attribution", async () => {
+    const { context } = await setupWorkspace();
+    context.evidenceSource = { repository: {
+      filePath: "rules.ts", startLine: 1, endLine: 1, snapshotCommit: "a".repeat(40),
+      observedAt: "2026-11-28T00:00:00Z", contentHash: "c".repeat(64), workingTree: true, uncommitted: true,
+      historyStatus: "unavailable", commits: [], pullRequestStatus: "not_requested", pullRequests: [],
+    } };
+    const html = runInContext("repositoryEvidenceHtml({ source: evidenceSource })", context) as string;
+    expect(html).toContain("uncommitted or untracked working-tree content");
+    expect(html).toContain("c".repeat(64));
+    expect(html).toContain("No Git attribution is claimed");
   });
 
   it("displays evidence as line history, escapes paths, and keeps missing PRs explicit", async () => {

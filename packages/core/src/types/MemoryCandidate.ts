@@ -69,6 +69,8 @@ export interface MemorySource {
     /** SHA-256 of the redacted, LF-normalized evidence lines; never the source text itself. */
     evidenceHash?: string;
     workingTree?: boolean;
+    /** True when the evidence came from modified or untracked working-tree content; no Git attribution is claimed. */
+    uncommitted?: boolean;
     /** Set when a user edited the proposal or memory after extraction. */
     userEditedAt?: string;
     attribution: "line_history";

@@ -467,7 +467,7 @@ function switchTab(name, focus = true) {
 }
 
 function setRepositoryBootstrapSource(value) {
-  bootstrapSource = value === 'working_tree' ? 'working_tree' : 'snapshot';
+  bootstrapSource = value === 'snapshot' ? 'snapshot' : 'working_tree';
   bootstrapPlan = undefined;
   void loadRepositoryBootstrap();
 }
@@ -520,7 +520,7 @@ let bootstrapPlan;
 let bootstrapRequest = 0;
 let bootstrapMutationPending = false;
 let bootstrapBudget = 'standard';
-let bootstrapSource = 'snapshot';
+let bootstrapSource = 'working_tree';
 async function loadRepositoryBootstrap() {
   if (bootstrapMutationPending) return;
   const request = ++bootstrapRequest;
@@ -542,12 +542,12 @@ async function loadRepositoryBootstrap() {
       ${status.state === 'running' ? `<div role="status"><p>Processed ${status.processedFileCount || 0} of ${status.plannedFileCount || 0} selected files; ${status.extractedCandidateCount || 0} of ${status.maxCandidates || 400} candidate outputs. Time limit: ${Math.ceil((status.maxDurationSeconds || 300) / 60)} minutes.</p><progress max="${Math.max(1, status.plannedFileCount || 1)}" value="${status.processedFileCount || 0}" aria-label="Repository files processed"></progress></div>` : ''}
       ${status.state === 'failed' || status.state === 'cancelled' ? `<p class="hint">Explicit retries used: ${status.retryCount || 0} of ${status.maxRetries}. Each attempt is bounded by the displayed scan budget.</p>` : ''}
       ${status.state === 'running' && status.runId ? `<button class="btn btn-danger" type="button" onclick="cancelRepositoryBootstrap()">Cancel this scan</button>` : ''}
-      ${status.state !== 'running' ? `${finished ? '<p class="hint">This scan covered only the selected files; it does not certify complete project coverage. You can manually run another bounded scan.</p>' : ''}<p class="hint">Choose the exact project files and source to include. Snapshot scans use committed content; working-tree scans include selected tracked changes and non-ignored untracked files. Ignored files, known secret filenames, generated files, binaries and symlinks are excluded. Proposals remain pending until approved.</p>
-      <label class="bootstrap-option">Content source <select id="bootstrap-source" onchange="setRepositoryBootstrapSource(this.value)"><option value="snapshot" ${bootstrapSource === 'snapshot' ? 'selected' : ''}>Committed snapshot (HEAD)</option><option value="working_tree" ${bootstrapSource === 'working_tree' ? 'selected' : ''}>Working tree (including selected changes)</option></select></label>
+      ${status.state !== 'running' ? `${finished ? '<p class="hint">This scan covered only the selected files; it does not certify complete project coverage. You can manually run another bounded scan.</p>' : ''}      <p class="hint">Choose the exact project files and source to include. By default, scans read the current working-tree contents of tracked files, including uncommitted changes; untracked, non-ignored files are listed but only scanned when you select them. Choose the committed snapshot to analyse HEAD instead. Ignored files, known secret filenames, dependencies, generated files, OpenMembrane data, binaries and symlinks are always excluded. Proposals remain pending until approved.</p>
+            <label class="bootstrap-option">Content source <select id="bootstrap-source" onchange="setRepositoryBootstrapSource(this.value)"><option value="working_tree" ${bootstrapSource === 'working_tree' ? 'selected' : ''}>Working tree (current file contents, default)</option><option value="snapshot" ${bootstrapSource === 'snapshot' ? 'selected' : ''}>Committed snapshot (HEAD)</option></select></label>
       <label class="bootstrap-option">Scan budget <select id="bootstrap-budget" onchange="setRepositoryBootstrapBudget(this.value)"><option value="standard" ${bootstrapBudget === 'standard' ? 'selected' : ''}>Standard — 100 files, 64 KiB each, 1 MiB total, 400 outputs, 5 minutes</option><option value="expanded" ${bootstrapBudget === 'expanded' ? 'selected' : ''}>Expanded — 200 files, 128 KiB each, 4 MiB total, 800 outputs, 10 minutes</option></select></label>
       <div class="bootstrap-files" role="group" aria-label="Select repository files">
         ${files.map(file => `<label class="bootstrap-option"><input type="checkbox" name="bootstrap-file" data-path="${escapeHtml(file.path)}" value="${escapeHtml(file.path)}" ${selected.includes(file.path) && (bootstrapBudget === 'expanded' || file.size <= 64 * 1024) ? 'checked' : ''} ${bootstrapBudget === 'standard' && file.size > 64 * 1024 ? 'disabled' : ''} onchange="invalidateRepositoryBootstrapPlan()">
-        <code>${escapeHtml(file.path)}</code> (${file.size.toLocaleString()} bytes, ${escapeHtml(file.category)}${file.modified ? ', working-tree changes' : ', unchanged'})</label>`).join('')}
+        <code>${escapeHtml(file.path)}</code> (${file.size.toLocaleString()} bytes, ${escapeHtml(file.category)}${!file.tracked ? ', untracked' : file.modified ? ', uncommitted changes' : ', unchanged'})</label>`).join('')}
         ${files.length ? '' : '<p>No eligible files are available for selection.</p>'}
         ${status.omittedFiles ? `<p class="hint">${status.omittedFiles} additional eligible files were omitted from this preview. Narrow the scope or use the CLI to select by path.</p>` : ''}
       </div>
@@ -682,7 +682,7 @@ function repositoryEvidenceHtml(item) {
     <p>Evidence classification: <strong>${escapeHtml(humanize(evidence.evidenceClassification || 'unknown'))}</strong>. This describes whether the source states intent, demonstrates implementation, or supports an inference; it is not stakeholder approval and applies to the original extraction, not later edits.</p>
     <p><code>${escapeHtml(evidence.filePath)}:${evidence.startLine}-${evidence.endLine}</code><br>
     ${freshness === 'unchanged' ? 'Observed' : 'Originally observed'} ${escapeHtml(formatDate(evidence.observedAt))} at snapshot <code>${escapeHtml(evidence.snapshotCommit)}</code>.</p>
-    <p>These commits last changed the supporting lines. They do not prove when the fact or business requirement was first introduced.</p>
+    ${evidence.uncommitted ? `<p>This evidence came from uncommitted or untracked working-tree content${evidence.contentHash ? ` (SHA-256 <code>${escapeHtml(evidence.contentHash)}</code>)` : ''}. No Git attribution is claimed for it.</p>` : ''}    <p>These commits last changed the supporting lines. They do not prove when the fact or business requirement was first introduced.</p>
     ${commits ? `<ul>${commits}</ul>` : '<p>No line-history commits available.</p>'}
     ${evidence.historyStatus === 'shallow' ? '<p>History is shallow; older origins may be missing.</p>' : evidence.historyStatus === 'unavailable' ? '<p>Git attribution was unavailable.</p>' : ''}
     ${prs ? `<p>Associated merged pull requests:</p><ul>${prs}</ul>` : ''}

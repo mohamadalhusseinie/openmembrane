@@ -19,6 +19,10 @@ const bootstrapLimits = {
   expanded: { candidates: 800, durationMs: 10 * 60_000 },
 } as const;
 const maxRetries = 3;
+const prerequisiteMessages = {
+  git_repository: "This project folder is not inside a Git repository, so no files were discovered or scanned. Repository scans rely on Git to apply ignore rules: run `git init` in the project root, commit the files you want analysed, and refresh. OpenMembrane never scans every file in a non-Git folder.",
+  initial_commit: "This Git repository has no commits yet, so no files were scanned. Commit the files you want analysed and refresh.",
+} as const;
 
 export class RepositoryBootstrapService {
   private readonly store: RepositoryBootstrapStore;
@@ -36,7 +40,7 @@ export class RepositoryBootstrapService {
     this.scanner = new RepositoryScanner(project.projectRoot, runner);
   }
 
-  async status(source: "snapshot" | "working_tree" = "snapshot"): Promise<RepositoryBootstrapStatus> {
+  async status(source: "snapshot" | "working_tree" = "working_tree"): Promise<RepositoryBootstrapStatus> {
     return (await this.evaluate(source)).status;
   }
 
@@ -44,7 +48,7 @@ export class RepositoryBootstrapService {
   async invitation(): Promise<RepositoryBootstrapStatus | undefined> {
     const record = await this.store.read();
     if (record && record.state !== "consent_required") return undefined;
-    const { status } = await this.evaluate("snapshot", false);
+    const { status } = await this.evaluate("working_tree", false);
     return status.state === "consent_required" && status.snapshotCommit ? status : undefined;
   }
 
@@ -56,6 +60,7 @@ export class RepositoryBootstrapService {
     const snapshot = await this.scanner.snapshot();
     const preview = snapshot && includePreview
       ? await this.scanner.previewFiles(snapshot, 128 * 1024, source) : { files: [], omitted: 0 };
+    const prerequisite = snapshot ? undefined : await this.scanner.prerequisite();
     let record = await this.store.read();
     if (record?.state === "running" && !this.active) {
       record = { ...record, state: "failed", updatedAt: nowIso() };
@@ -68,11 +73,13 @@ export class RepositoryBootstrapService {
     const token = createHash("sha256").update(JSON.stringify([
       process.platform === "win32" ? this.project.projectRoot.toLowerCase() : this.project.projectRoot,
       process.platform === "win32" ? this.project.storageDir.toLowerCase() : this.project.storageDir,
-      this.project.defaultProjectId, this.project.storageBackend, snapshot,
+      this.project.defaultProjectId, this.project.storageBackend, snapshot, source,
       this.config.provider, this.config.baseUrl, this.config.model, enabled,
     ])).digest("hex");
     const messages = {
-      consent_required: "Scan committed code and documentation to propose existing facts? Nothing becomes active until approved.",
+      consent_required: source === "working_tree"
+        ? "Scan selected working-tree code and documentation to propose existing facts? Nothing becomes active until approved."
+        : "Scan selected committed code and documentation to propose existing facts? Nothing becomes active until approved.",
       declined: "Repository scanning was declined. Session memory continues normally.",
       running: "Extracting repository facts for review.",
       completed: "Repository scan completed within its file and byte limits. Review the proposed facts before they become active.",
@@ -85,10 +92,11 @@ export class RepositoryBootstrapService {
       state, ...(record?.runId ? { runId: record.runId } : {}), source, consentToken: token,
       ...(reportedSnapshot ? { snapshotCommit: reportedSnapshot } : {}),
       extractionDestination: destination, canScan: snapshot !== undefined && enabled,
+      ...(prerequisite ? { prerequisite } : {}),
       message: record?.timeLimitExceeded ? "Repository scan reached its time limit. Partial proposals remain pending; retry explicitly."
         : record?.outputLimitReached ? "Repository scan reached its candidate limit. Partial proposals remain pending; review them or retry explicitly."
         : state === "completed" || state === "declined" || state === "failed" ? messages[state]
-        : !snapshot ? "A committed Git repository root is required; no repository scan was performed."
+        : prerequisite ? prerequisiteMessages[prerequisite]
         : !enabled ? "Configure a local or explicitly authorized LLM extractor in the daemon, then return to approve the repository scan."
           : messages[state],
       scannedFiles: record?.scannedFiles ?? 0, skippedFiles: record?.skippedFiles ?? 0,
@@ -113,9 +121,9 @@ export class RepositoryBootstrapService {
     source?: "snapshot" | "working_tree";
   }): Promise<RepositoryBootstrapPlan> {
     const snapshotCommit = await this.scanner.snapshot();
-    if (!snapshotCommit) throw invalid("A committed Git repository root is required before planning a scan.", "BOOTSTRAP_PREREQUISITE");
+    if (!snapshotCommit) throw invalid(prerequisiteMessages[await this.scanner.prerequisite()], "BOOTSTRAP_PREREQUISITE");
     const budget = input.budget ?? "standard";
-    const source = input.source ?? "snapshot";
+    const source = input.source ?? "working_tree";
     if (budget === "expanded" && input.confirmExpandedBudget !== true) {
       throw invalid("Confirm the expanded scan budget explicitly before planning this selection.", "BOOTSTRAP_CONSENT_REQUIRED");
     }
@@ -150,7 +158,7 @@ export class RepositoryBootstrapService {
     input: RepositoryBootstrapDecision,
     serialize: SerializePersistence = (operation) => operation(),
   ): Promise<RepositoryBootstrapStatus> {
-    const { status, currentSnapshot } = await this.evaluate(input.source ?? "snapshot");
+    const { status, currentSnapshot } = await this.evaluate(input.source ?? "working_tree");
     let plan: RepositoryBootstrapPlan | undefined;
     if (input.decision !== "decline") {
       if (!input.selectionToken || !input.selectedPaths) {
@@ -304,6 +312,11 @@ export class RepositoryBootstrapService {
         });
         continue;
       }
+      // git status can miss tracked edits (e.g. assume-unchanged), so attribute only content matching the snapshot blob.
+      const committed = workingFile?.tracked && !workingFile.modified
+        ? await this.scanner.read(snapshot, path).catch(() => undefined)
+        : undefined;
+      const matchesSnapshot = committed !== undefined && committed.replace(/\r\n/g, "\n") === raw.replace(/\r\n/g, "\n");
       const text = redactRepositoryText(raw, secretDetector);
       let extracted: MemoryCandidate[];
       try {
@@ -346,11 +359,9 @@ export class RepositoryBootstrapService {
         const startLine = text.slice(0, offset).split("\n").length;
         const endLine = startLine + excerpt.replace(/\n$/, "").split("\n").length - 1;
         const evidenceHash = evidenceFingerprint(text, startLine, endLine);
-        const history = workingFile?.tracked && !workingFile.modified
+        const history = !workingFile || matchesSnapshot
           ? await this.scanner.history(snapshot, path, startLine, endLine)
-          : workingFile
-            ? { historyStatus: "unavailable" as const, commits: [] }
-            : await this.scanner.history(snapshot, path, startLine, endLine);
+          : { historyStatus: "unavailable" as const, commits: [] };
         const prs: NonNullable<MemoryCandidate["source"]["repository"]>["pullRequests"] = [];
         let pullRequestStatus: "resolved" | "not_requested" | "unavailable" = record.lookupPullRequests ? "resolved" : "not_requested";
         if (record.lookupPullRequests) {
@@ -377,7 +388,10 @@ export class RepositoryBootstrapService {
               ...(record.runId ? { runId: record.runId } : {}),
               evidenceClassification: candidate.source.evidenceClassification,
               filePath: path, startLine, endLine, snapshotCommit: snapshot, observedAt: nowIso(),
-              ...(workingFile ? { contentHash: workingFile.contentHash, workingTree: true } : {}),
+              ...(workingFile ? {
+                contentHash: workingFile.contentHash, workingTree: true,
+                ...(matchesSnapshot ? {} : { uncommitted: true }),
+              } : {}),
               ...(evidenceHash ? { evidenceHash } : {}),
               attribution: "line_history", ...history, pullRequestStatus, pullRequests: prs,
             },

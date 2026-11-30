@@ -78,18 +78,25 @@ audit before retrying a mutation.
 | `audit [--limit <n>]` | `listAuditLog` |
 | `team configure --owner <owner> --repo <name> [--host <host>]` | `configureGitHubTeamMode` |
 | `team status` | `getCollaborationStatus` |
-| `bootstrap status` | `getRepositoryBootstrapStatus` |
-| `bootstrap plan --files <paths> [--source snapshot|working_tree] [--budget standard|expanded]` | `planRepositoryBootstrap` |
+| `bootstrap status [--source working_tree|snapshot]` | `getRepositoryBootstrapStatus` |
+| `bootstrap plan --files <paths> [--source working_tree|snapshot] [--budget standard|expanded]` | `planRepositoryBootstrap` |
 | `bootstrap accept` / `retry --consent-token <token> --selection-token <token> --files <paths>` | `decideRepositoryBootstrap` |
 | `bootstrap decline` | `decideRepositoryBootstrap` |
 | `bootstrap cancel --run-id <id>` | `cancelRepositoryBootstrap` |
 
 `GET /v1/repository/bootstrap` accepts project routing fields and optional
-`source: snapshot|working_tree`; it returns the eligible file preview for that
+`source: working_tree|snapshot` (default `working_tree`; the plan and decision
+requests use the same default); it returns the eligible file preview for that
 source, file omissions, active `runId`, and `state` (`consent_required`,
 `declined`, `running`, `completed`, `failed`, `cancelled`),
-`consentToken`, optional `snapshotCommit`, `extractionDestination`, `canScan`,
-`message`, `scannedFiles`, `skippedFiles`, `pendingCount` and `rejectedCount`.
+`consentToken` (bound to the source), optional `snapshotCommit`,
+`extractionDestination`, `canScan`, `message`, optional `prerequisite`
+(`git_repository` for a non-Git folder, `initial_commit` for a repository
+without commits; no files are listed or scanned and planning fails with
+`BOOTSTRAP_PREREQUISITE` and the same guidance), `scannedFiles`, `skippedFiles`, `pendingCount` and
+`rejectedCount`. Repository evidence may carry `uncommitted: true` when it came
+from a modified or untracked working-tree file; such evidence has a
+`contentHash`, `historyStatus: "unavailable"` and no commits.
 Counts describe the scan, not the current review queue. Running/completed status reports
 the scanned snapshot even when current `HEAD` has changed.
 `POST /v1/repository/bootstrap/plan` accepts a distinct selected path list,
