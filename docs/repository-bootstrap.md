@@ -144,6 +144,10 @@ In [GitHub Team mode](deployment-modes.md#github-team), bootstrap stays local:
 - Local-only repository provenance (file paths, line ranges, evidence hashes,
   snapshot commits, PR references and absolute paths) is stripped from the
   shared memory. Teammates see the memory content, not your scan evidence.
+- Only active memory can enter the [knowledge gate](knowledge-gate.md). A
+  bootstrap proposal must be approved first, and in Team mode its pull request
+  must be merged. The gate snapshot copies the rule text, never the repository
+  provenance, and is never written to the team repository.
 
 ## Review UI accessibility
 

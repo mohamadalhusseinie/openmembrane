@@ -1,5 +1,5 @@
 import { resolve } from "node:path";
-import type { CollaborationProposal, IngestionResult } from "@openmembrane/core";
+import type { CollaborationProposal, IngestionResult, KnowledgeGateRule } from "@openmembrane/core";
 import type { EndpointName, EndpointRequest, EndpointResponse } from "@openmembrane/protocol";
 import { candidate, entry } from "./helpers";
 
@@ -24,6 +24,15 @@ export const proposal: CollaborationProposal = {
   review: { provider: "github", id: "123", url: "https://github.com/example/memory/pull/123", branch: "proposal", mergedAt: "2026-05-08", mergedCommit: "abc", closedAt: "2026-05-09", closedBy: "owner" },
   retry: { status: "scheduled", attempts: 2, lastAttemptAt: "2026-05-08", nextAttemptAt: "2026-05-09", failureCode: "GITHUB_PUBLICATION_FAILED" },
   createdAt: "2026-05-08", updatedAt: "2026-05-08",
+};
+const gateRule: KnowledgeGateRule = {
+  id: "rule_1", revision: 2, status: "active", sourceMemoryId: "mem_1", type: "coding_rule", content: "Do not log.",
+  scope: "frontend", paths: ["src/**"], level: "enforceable", assertion: { kind: "forbidden_regex", pattern: "console\\.log", flags: "i" },
+  approval: { approvedAt: "2026-05-09T00:00:00.000Z", enforcementApprovedAt: "2026-05-09T00:00:00.000Z" },
+  history: [
+    { revision: 1, change: "created", at: "2026-05-08T00:00:00.000Z" },
+    { revision: 2, change: "updated", at: "2026-05-09T00:00:00.000Z" },
+  ],
 };
 
 export const protocolFixtures: { [K in EndpointName]: { request: EndpointRequest<K>; response: EndpointResponse<K> } } = {
@@ -72,6 +81,18 @@ export const protocolFixtures: { [K in EndpointName]: { request: EndpointRequest
   supersedeMemory: { request: { ...project, memoryId: "mem_1", replacementId: "mem_2", reason: "Obsolete" }, response: { ...entry({ status: "superseded", supersededBy: "mem_2", supersededAt: "2026-05-09" }), kind: "rejected", code: "GITHUB_MEMORY_INVALID", message: "Invalid memory" } },
   reviewStaleMemories: { request: { ...project, staleAfterMonths: 12 }, response: [entry()] },
   exportStaticMemoryFiles: { request: { ...project, targets: ["agents", "claude", "copilot", "cursor", "project_memory"], outputDir: "docs", includeConfidential: true }, response: { projectId: "project-a", files: [{ target: "agents", path: "AGENTS.md", content: "Project instructions", memoryCount: 1 }] } },
+  approveKnowledgeGateRule: {
+    request: { ...project, memoryId: "mem_1", paths: ["src/**"], level: "enforceable", assertion: { kind: "forbidden_regex", pattern: "console\\.log", flags: "i" }, preview: true },
+    response: { path: "openmembrane/knowledge-gate.json", change: "updated", written: false, rule: gateRule, content: "{}\n" },
+  },
+  revokeKnowledgeGateRule: {
+    request: { ...project, ruleId: "rule_1", reason: "Obsolete", preview: true },
+    response: { path: "openmembrane/knowledge-gate.json", change: "revoked", written: true, rule: { ...gateRule, revision: 3, status: "revoked", history: [...gateRule.history, { revision: 3, change: "revoked", at: "2026-05-10T00:00:00.000Z", reason: "Obsolete" }] }, content: "{}\n" },
+  },
+  supersedeKnowledgeGateRule: {
+    request: { ...project, ruleId: "rule_1", replacementRuleId: "rule_2", reason: "Replaced", preview: false },
+    response: { path: "openmembrane/knowledge-gate.json", change: "superseded", written: true, rule: { ...gateRule, revision: 3, status: "superseded", supersededBy: "rule_2", history: [...gateRule.history, { revision: 3, change: "superseded", at: "2026-05-10T00:00:00.000Z" }] }, content: "{}\n" },
+  },
   getDiagnostics: { request: { ...project, severity: "warning", code: "EXTRACTION_PROVIDER_ERROR", limit: 500 }, response: [{ id: "diag_1", projectId: "project-a", severity: "warning", code: "EXTRACTION_PROVIDER_ERROR", message: "Extraction failed", operation: "ingest", source: "core", entityId: "session_1", createdAt: "2026-05-08", details: { count: 1 } }] },
   listAuditLog: { request: { ...project, limit: 500 }, response: [{ id: "audit_1", projectId: "project-a", type: "memory_saved", entityId: "mem_1", createdAt: "2026-05-08", details: { manual: true } }] },
   getKnowledgeGraph: {

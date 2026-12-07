@@ -2,7 +2,8 @@ import { isAbsolute } from "node:path";
 import { z } from "zod";
 import {
   bootstrapOutcomes, bootstrapRunStates, bootstrapStates, collaborationModes, collaborationReviewProviders, confidenceValues, conflictKinds,
-  diagnosticSeverities, entityKinds, evidenceFreshnessStates, MAX_SUMMARY_LENGTH, MAX_TRANSCRIPT_LENGTH, memoryScopes,
+  diagnosticSeverities, entityKinds, evidenceFreshnessStates, knowledgeGateAssertionKinds, knowledgeGateChanges, knowledgeGateLevels,
+  knowledgeGateRuleStatuses, knowledgeGateRuleTypes, MAX_SUMMARY_LENGTH, MAX_TRANSCRIPT_LENGTH, memoryScopes,
   memoryStatuses, memoryTypes, proposalStates, recommendedActions, relationshipOrigins, relationshipStatuses,
   relationshipTypes, retryStatuses, sensitivityValues,
 } from "@openmembrane/core";
@@ -291,6 +292,33 @@ export const exportRequestSchema = projectRequestSchema.extend({
 export const exportResponseSchema = z.object({
   projectId: text,
   files: z.array(z.object({ target: z.enum(exportTargets), path: text, content: z.string(), memoryCount: count })),
+});
+const knowledgeGateAssertionSchema = z.object({
+  kind: z.enum(knowledgeGateAssertionKinds), pattern: text, flags: text.optional(),
+});
+export const knowledgeGateRuleSchema = z.object({
+  id: text, revision: z.number().int().positive(), status: z.enum(knowledgeGateRuleStatuses), sourceMemoryId: text,
+  type: z.enum(knowledgeGateRuleTypes), content: text, scope: z.enum(memoryScopes), paths: z.array(text),
+  level: z.enum(knowledgeGateLevels), assertion: knowledgeGateAssertionSchema.optional(),
+  approval: z.object({ approvedAt: text, enforcementApprovedAt: text.optional() }),
+  supersededBy: text.optional(),
+  history: z.array(z.object({
+    revision: z.number().int().positive(), change: z.enum(knowledgeGateChanges), at: text, reason: text.optional(),
+  })),
+});
+export const approveKnowledgeGateRuleRequestSchema = projectRequestSchema.extend({
+  memoryId: text, paths: z.array(text).max(50).optional(), level: z.enum(knowledgeGateLevels).optional(),
+  assertion: knowledgeGateAssertionSchema.optional(), preview: z.boolean().optional(),
+});
+export const revokeKnowledgeGateRuleRequestSchema = projectRequestSchema.extend({
+  ruleId: text, reason: text, preview: z.boolean().optional(),
+});
+export const supersedeKnowledgeGateRuleRequestSchema = projectRequestSchema.extend({
+  ruleId: text, replacementRuleId: text, reason: text.optional(), preview: z.boolean().optional(),
+});
+export const knowledgeGateUpdateResponseSchema = z.object({
+  path: text, change: z.enum([...knowledgeGateChanges, "unchanged"]), written: z.boolean(),
+  rule: knowledgeGateRuleSchema, content: text,
 });
 export const diagnosticEventSchema = z.object({
   id: text, projectId: text, severity: z.enum(diagnosticSeverities), code: text, message: z.string(),

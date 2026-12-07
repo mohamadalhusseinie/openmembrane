@@ -84,6 +84,9 @@ audit before retrying a mutation.
 | `bootstrap decline` | `decideRepositoryBootstrap` |
 | `bootstrap cancel --run-id <id>` | `cancelRepositoryBootstrap` |
 | `bootstrap runs [--limit <n>] [--run-id <id>]` | `listRepositoryBootstrapRuns` |
+| `gate approve <memoryId> [--paths <a,b>] [--enforceable --forbidden-regex <pattern> [--regex-flags <imsu>]] [--preview]` | `approveKnowledgeGateRule` |
+| `gate revoke <ruleId> --reason <text> [--preview]` | `revokeKnowledgeGateRule` |
+| `gate supersede <ruleId> --replacement-id <ruleId> [--reason <text>] [--preview]` | `supersedeKnowledgeGateRule` |
 
 `GET /v1/repository/bootstrap` accepts project routing fields and optional
 `source: working_tree|snapshot` (default `working_tree`; the plan and decision
@@ -191,6 +194,22 @@ changed, missing or unavailable evidence is labelled as unverified.
 Approving a repository proposal that conflicts with active memory fails with
 `REPOSITORY_CONFLICT` (HTTP 422) until the conflict is resolved. Whole-queue
 bulk approval skips those proposals and reports the reason.
+
+`gate validate [--ref <rev> | --file <path>]` is the only command that does
+not use the daemon: it reads and validates the snapshot locally (from git when
+`--ref` is given) so CI can load the base-revision baseline without project
+memory. See [Knowledge Gate](knowledge-gate.md).
+
+`POST /v1/knowledge-gate/rules`, `/v1/knowledge-gate/rules/revoke`, and
+`/v1/knowledge-gate/rules/supersede` mutate the project's
+`openmembrane/knowledge-gate.json`. Each accepts `preview` and returns the
+repository-relative `path`, the `change` (`created`, `updated`, `superseded`,
+`revoked`, or `unchanged`), whether the file was `written`, the resulting
+`rule`, and the full serialized `content`. Approval reads the memory through
+the daemon's store (`MEMORY_NOT_FOUND` when missing); rejected approvals and
+transitions return `KNOWLEDGE_GATE_REJECTED`, an existing invalid file returns
+`KNOWLEDGE_GATE_INVALID` without being overwritten, and an unknown rule ID
+returns 404 `KNOWLEDGE_GATE_RULE_NOT_FOUND`.
 
 The additive `POST /v1/context/cli` preserves the CLI's existing context
 ranking, filters and untruncated results, with a full pending-candidate

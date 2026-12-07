@@ -5,6 +5,7 @@ import { createId, nowIso } from "@openmembrane/shared";
 import type { CollaborationProposal, MemoryEntry } from "@openmembrane/core";
 import type { PublishAcceptedMemoryResult } from "./collaboration/GitHubTeamService";
 import type { ProjectState } from "./factory";
+import { createKnowledgeGateOperations } from "./knowledgeGate";
 import { EvidenceFreshnessChecker } from "./repositoryEvidence";
 
 type OpenMembraneMcpContext = ProjectState;
@@ -526,7 +527,9 @@ export function createProjectOperations(context: ProjectState) {
         .filter((memory) => memory.updatedAt < cutoffIso)
         .sort((left, right) => left.updatedAt.localeCompare(right.updatedAt))
         .map(memory => freshness.annotate(memory)));
-    }
+    },
+
+    ...createKnowledgeGateOperations(context),
   };
 }
 

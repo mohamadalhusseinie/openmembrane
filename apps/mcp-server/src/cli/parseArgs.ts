@@ -44,7 +44,8 @@ export type ManagementOperation = "listMemoryCandidates" | "approveMemoryCandida
   | "configureGitHubTeamMode" | "getCollaborationStatus"
   | "getRepositoryBootstrapStatus" | "planRepositoryBootstrap" | "cancelRepositoryBootstrap" | "decideRepositoryBootstrap"
   | "listRepositoryBootstrapRuns"
-  | "updateMemoryCandidate";
+  | "updateMemoryCandidate"
+  | "approveKnowledgeGateRule" | "revokeKnowledgeGateRule" | "supersedeKnowledgeGateRule";
 
 export interface ManagementCommand {
   readonly command: "manage";
@@ -54,7 +55,15 @@ export interface ManagementCommand {
   readonly timeoutMs?: number;
 }
 
-export type CliCommand = ServeCommand | McpCommand | DaemonCommand | IngestCommand | ContextCommand | HelpCommand | ManagementCommand;
+export interface GateValidateCommand {
+  readonly command: "gate-validate";
+  readonly ref?: string | undefined;
+  readonly file?: string | undefined;
+  readonly output: OutputFormat;
+}
+
+export type CliCommand = ServeCommand | McpCommand | DaemonCommand | IngestCommand | ContextCommand | HelpCommand | ManagementCommand
+  | GateValidateCommand;
 
 export interface ParseError {
   readonly ok: false;
@@ -177,10 +186,36 @@ function parseCommand(argv: readonly string[]): ParseResult {
     };
   }
 
-  if (subcommand && ["candidates", "memory", "export", "diagnostics", "audit", "team", "bootstrap"].includes(subcommand)) {
+  if (subcommand === "gate" && args[1] === "validate") {
+    return parseGateValidate(args.slice(2));
+  }
+
+  if (subcommand && ["candidates", "memory", "export", "diagnostics", "audit", "team", "bootstrap", "gate"].includes(subcommand)) {
     return parseManagement(args);
   }
   return { ok: false, error: `Unknown command: "${subcommand}". Use --help for available commands.` };
+}
+
+function parseGateValidate(args: readonly string[]): ParseResult {
+  try {
+    const { values, positionals } = parseOptions({
+      args: [...args],
+      options: { ref: { type: "string" }, file: { type: "string" }, output: { type: "string" } },
+      allowPositionals: true,
+    });
+    if (positionals.length > 0) return { ok: false, error: "gate validate does not accept positional arguments." };
+    if (values.ref !== undefined && values.file !== undefined) return { ok: false, error: "gate validate accepts --ref or --file, not both." };
+    if (values.ref !== undefined && (values.ref.trim() === "" || values.ref.startsWith("-"))) {
+      return { ok: false, error: "--ref requires a git revision that does not start with \"-\"." };
+    }
+    if (values.file !== undefined && values.file.trim() === "") return { ok: false, error: "--file requires a non-empty path." };
+    const output = values.output ?? "text";
+    if (!isOutputFormat(output)) return { ok: false, error: "Invalid output format. Must be one of: text, json, markdown" };
+    return { ok: true, value: { command: "gate-validate", ref: values.ref, file: values.file, output } };
+  } catch (error) {
+    if (error instanceof TypeError) return { ok: false, error: error.message };
+    throw error;
+  }
 }
 
 function isOutputFormat(value: string): value is OutputFormat {
@@ -196,9 +231,9 @@ function isMemoryScope(value: string): value is MemoryScope {
 }
 
 function parseManagement(args: readonly string[]): ParseResult {
-  const grouped = args[0] === "candidates" || args[0] === "memory" || args[0] === "team" || args[0] === "bootstrap";
+  const grouped = args[0] === "candidates" || args[0] === "memory" || args[0] === "team" || args[0] === "bootstrap" || args[0] === "gate";
   const key = grouped ? `${args[0]} ${args[1] ?? ""}` : args[0] ?? "";
-  const operations: Record<string, { name: ManagementOperation; flags?: string[]; id?: "candidateId" | "memoryId" }> = {
+  const operations: Record<string, { name: ManagementOperation; flags?: string[]; id?: "candidateId" | "memoryId" | "ruleId" }> = {
     "candidates list": { name: "listMemoryCandidates", flags: ["limit", "run-id"] },
     "candidates update": { name: "updateMemoryCandidate", id: "candidateId", flags: ["run-id", "expected-updated-at", "content", "type", "scope", "reason", "tags"] },
     "candidates approve": { name: "approveMemoryCandidate", id: "candidateId" },
@@ -220,12 +255,16 @@ function parseManagement(args: readonly string[]): ParseResult {
     "bootstrap accept": { name: "decideRepositoryBootstrap", flags: ["consent-token", "selection-token", "files", "budget", "source", "confirm-expanded-budget", "lookup-pull-requests"] },
     "bootstrap decline": { name: "decideRepositoryBootstrap" },
     "bootstrap retry": { name: "decideRepositoryBootstrap", flags: ["consent-token", "selection-token", "files", "budget", "source", "confirm-expanded-budget", "lookup-pull-requests"] },
+    "gate approve": { name: "approveKnowledgeGateRule", id: "memoryId", flags: ["paths", "enforceable", "forbidden-regex", "regex-flags", "preview"] },
+    "gate revoke": { name: "revokeKnowledgeGateRule", id: "ruleId", flags: ["reason", "preview"] },
+    "gate supersede": { name: "supersedeKnowledgeGateRule", id: "ruleId", flags: ["replacement-id", "reason", "preview"] },
   };
   const operation = operations[key];
   if (!operation) return { ok: false, error: `Unknown command: "${key}". Use --help for available commands.` };
+  const booleanFlags = ["preview", "include-confidential", "enforceable", "lookup-pull-requests", "confirm-expanded-budget"];
   const options: Record<string, { type: "string" | "boolean" }> = {};
   for (const flag of ["project", "output", "timeout-ms", ...(operation.flags ?? [])]) {
-    options[flag] = { type: flag === "preview" || flag === "include-confidential" || flag === "lookup-pull-requests" || flag === "confirm-expanded-budget" ? "boolean" : "string" };
+    options[flag] = { type: booleanFlags.includes(flag) ? "boolean" : "string" };
   }
   try {
     const { values, positionals } = parseOptions({ args: args.slice(grouped ? 2 : 1), options, allowPositionals: true });
@@ -241,7 +280,8 @@ function parseManagement(args: readonly string[]): ParseResult {
     if (values.project !== undefined) input.projectId = values.project;
     if (operation.id) input[operation.id] = positionals[0];
     const fields: Record<string, string> = {
-      "replacement-id": "replacementId", "stale-after-months": "staleAfterMonths",
+      "replacement-id": operation.name === "supersedeKnowledgeGateRule" ? "replacementRuleId" : "replacementId",
+      "stale-after-months": "staleAfterMonths",
       "output-dir": "outputDir", "include-confidential": "includeConfidential",
       "consent-token": "consentToken", "lookup-pull-requests": "lookupPullRequests",
       "selection-token": "selectionToken",       files: "selectedPaths", budget: "budget", source: "source",
@@ -251,10 +291,17 @@ function parseManagement(args: readonly string[]): ParseResult {
     };
     for (const flag of operation.flags ?? []) {
       const value = values[flag];
-      if (value === undefined || ["host", "owner", "repo"].includes(flag)) continue;
+      if (value === undefined || ["host", "owner", "repo", "enforceable", "forbidden-regex", "regex-flags"].includes(flag)) continue;
       input[fields[flag] ?? flag] = flag === "limit" || flag === "stale-after-months"
-        ? Number(value) : (flag === "tags" || flag === "targets" || flag === "files") && typeof value === "string"
+        ? Number(value) : (flag === "tags" || flag === "targets" || flag === "files" || flag === "paths") && typeof value === "string"
           ? value.split(",").map((item) => item.trim()).filter(Boolean) : value;
+    }
+    if (operation.name === "approveKnowledgeGateRule") {
+      const pattern = values["forbidden-regex"];
+      const flags = values["regex-flags"];
+      if (flags !== undefined && pattern === undefined) return { ok: false, error: "--regex-flags requires --forbidden-regex." };
+      if (values.enforceable === true) input.level = "enforceable";
+      if (pattern !== undefined) input.assertion = { kind: "forbidden_regex", pattern, ...(flags !== undefined ? { flags } : {}) };
     }
     if (operation.name === "configureGitHubTeamMode") {
       input.repository = { host: values.host ?? "github.com", owner: values.owner, name: values.repo };
@@ -315,6 +362,9 @@ Commands:
                             cancel requires --run-id from status
                             runs lists bounded run history (--limit 1-50, --run-id)
                             --lookup-pull-requests opts in to GitHub metadata queries
+  gate approve <memoryId> | revoke <ruleId> | supersede <ruleId>
+                            Explicitly manage openmembrane/knowledge-gate.json
+  gate validate             Validate the knowledge-gate snapshot locally (no daemon)
 
 Ingest options:
   --file <path>             Path to session transcript file
@@ -354,6 +404,17 @@ Management options:
   --host <host>             team configure: GitHub host (default: github.com)
   --owner <owner>           team configure: private repository owner (required)
   --repo <name>             team configure: private repository name (required)
+
+Knowledge gate options:
+  --paths <a,b>             gate approve: repo-relative path globs the rule applies to
+  --enforceable             gate approve: approve as enforceable (requires --forbidden-regex)
+  --forbidden-regex <re>    gate approve: verifiable assertion; matching changes fail
+  --regex-flags <flags>     gate approve: regex flags from "imsu"
+  --reason <text>           gate revoke (required) or gate supersede
+  --replacement-id <id>     gate supersede: replacement rule ID (required)
+  --preview                 gate approve | revoke | supersede: show the snapshot without writing
+  --ref <git-rev>           gate validate: read the snapshot at a git revision (e.g. PR base)
+  --file <path>             gate validate: read a snapshot file instead of the working tree
 
 Start the daemon with "openmembrane start" before using client commands.
 Commands never prompt; consent and expanded budgets require explicit flags.

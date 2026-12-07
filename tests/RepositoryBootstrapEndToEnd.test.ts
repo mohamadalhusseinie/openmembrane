@@ -135,6 +135,8 @@ describe("repository bootstrap end to end", { timeout: 60_000 }, () => {
     expect(unrelated).toHaveLength(ingested.pendingCount);
 
     const [first] = proposals;
+    // Pending proposals are not memories, so they cannot enter the committed knowledge gate.
+    await expect(project.approveKnowledgeGateRule({ memoryId: first!.id })).rejects.toMatchObject({ code: "MEMORY_NOT_FOUND" });
     const edited = await project.updateMemoryCandidate({
       candidateId: first!.id, runId, expectedUpdatedAt: first!.updatedAt, tags: ["onboarding"],
     });
@@ -150,6 +152,15 @@ describe("repository bootstrap end to end", { timeout: 60_000 }, () => {
     expect((await bootstrap.listRuns()).runs).toHaveLength(2);
     const repositoryMemories = (await project.listMemories({})).filter((memory: MemoryEntry) => memory.source.repository !== undefined);
     expect(repositoryMemories).toHaveLength(fixture.selection.length);
+
+    // Approving a bootstrapped memory into the gate snapshot copies its rule text, never its local provenance.
+    const gated = repositoryMemories[0]!;
+    const gate = await project.approveKnowledgeGateRule({ memoryId: gated.id });
+    expect(gate).toMatchObject({ change: "created", written: true, rule: { sourceMemoryId: gated.id, content: gated.content } });
+    const snapshot = await readFile(join(repository.projectRoot, gate.path), "utf8");
+    expect(snapshot).toBe(gate.content);
+    expectNoLocalProvenance(snapshot, provenanceValues(gated, [repository.repositoryRoot, repository.projectRoot, storageDir]));
+    expect(snapshot).not.toContain(runId);
 
     // Manual remember, ordinary review, and retrieval keep working alongside bootstrapped knowledge.
     expect((await project.remember({
@@ -226,16 +237,7 @@ describe("repository bootstrap end to end", { timeout: 60_000 }, () => {
 
     const written = await checkoutFiles();
     expect(written.some(file => file.endsWith(".json"))).toBe(true);
-    const provenance = proposal!.source.repository!;
-    const roots = [
-      repository.repositoryRoot,
-      repository.projectRoot,
-      storageDir,
-      provenance.contentHash,
-      provenance.evidenceHash,
-      provenance.snapshotCommit,
-      provenance.filePath
-    ].filter((value): value is string => typeof value === "string" && value.length > 0);
+    const roots = provenanceValues(proposal!, [repository.repositoryRoot, repository.projectRoot, storageDir]);
     for (const file of written) {
       const content = await readFile(file, "utf8");
       expectNoLocalProvenance(content, roots);
@@ -248,5 +250,17 @@ describe("repository bootstrap end to end", { timeout: 60_000 }, () => {
     const [shared] = await state.collaborationStore.listProposals("fixture-project");
     expectNoLocalProvenance(JSON.stringify(shared?.memory), roots);
     expect(shared?.memory.content).toBe(proposal!.content);
+
+    // An unmerged Team proposal is not active shared memory, so the gate refuses it and the attempt publishes nothing.
+    await expect(project.approveKnowledgeGateRule({ memoryId: shared!.memory.id })).rejects.toMatchObject({ code: "KNOWLEDGE_GATE_REJECTED" });
+    await expect(readFile(join(repository.projectRoot, "openmembrane", "knowledge-gate.json"), "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+    expect(publications()).toHaveLength(1);
+    expect((await checkoutFiles()).some(file => file.endsWith("knowledge-gate.json"))).toBe(false);
   });
 });
+
+function provenanceValues(item: Pick<MemoryEntry, "source">, roots: readonly string[]): string[] {
+  const provenance = item.source.repository;
+  return [...roots, provenance?.contentHash, provenance?.evidenceHash, provenance?.snapshotCommit, provenance?.filePath]
+    .filter((value): value is string => typeof value === "string" && value.length > 0);
+}
