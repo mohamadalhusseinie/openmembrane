@@ -13,8 +13,15 @@ interface FileHeader {
   headerPaths?: [string, string] | undefined;
   status: ChangedFile["status"];
   binary: boolean;
+  /** Head blob ID from the `index` line, when present. */
+  newBlob?: string | undefined;
   hunks: DiffHunk[];
 }
+
+const emptyBlobIds = [
+  "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+  "473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813"
+];
 
 /**
  * Parses `git diff` output with the default `a/` and `b/` prefixes into a {@link ChangeSet}.
@@ -91,7 +98,11 @@ function applyHeaderLine(header: FileHeader, line: string): string | undefined {
   } else if (line.startsWith("Binary files ") || line === "GIT binary patch") header.binary = true;
   else if (header.binary && (line.startsWith("literal ") || line.startsWith("delta ") || /^[A-Za-z][0-9A-Za-z!#$%&()*+;<=>?@^_`{|}~-]*$/.test(line) || line === "")) {
     // Base85 payload of a binary patch carries no evaluable text.
-  } else if (!/^(index |old mode |new mode |similarity index |dissimilarity index )/.test(line)) {
+  } else if (line.startsWith("index ")) {
+    const match = /^index [0-9a-f]+\.\.([0-9a-f]+)(?: [0-7]+)?$/.exec(line);
+    if (!match) return "Malformed index line.";
+    header.newBlob = match[1];
+  } else if (!/^(old mode |new mode |similarity index |dissimilarity index )/.test(line)) {
     return `Unsupported diff header line: ${line.slice(0, 80)}`;
   }
   return undefined;
@@ -102,7 +113,7 @@ function toChangedFile(header: FileHeader): ChangedFile | string {
   const headerNew = header.headerPaths?.[1];
   const oldPath = header.oldPath ?? headerOld;
   const newPath = header.newPath ?? headerNew;
-  const base = { binary: header.binary, hunks: header.hunks };
+  const base = { binary: header.binary, hunks: header.hunks, ...(provesNoTextChanges(header) ? { noTextChanges: true } : {}) };
   switch (header.status) {
     case "added":
       return newPath ? { path: newPath, status: "added", ...base } : "Could not determine the added file path.";
@@ -115,6 +126,20 @@ function toChangedFile(header: FileHeader): ChangedFile | string {
       if (!newPath || (oldPath !== undefined && oldPath !== newPath)) return "Could not determine the modified file path.";
       return { path: newPath, status: "modified", ...base };
   }
+}
+
+/**
+ * Git omits the `index` line only when content is unchanged (mode-only changes and pure renames or
+ * copies), and a new empty file points at the empty blob. Any other hunk-less text entry may be a
+ * truncated or omitted patch and stays unasserted.
+ */
+function provesNoTextChanges(header: FileHeader): boolean {
+  if (header.binary || header.hunks.length > 0 || header.status === "deleted") return false;
+  if (header.status === "added") {
+    const blob = header.newBlob;
+    return blob !== undefined && blob.length >= 7 && emptyBlobIds.some((id) => id.startsWith(blob));
+  }
+  return header.newBlob === undefined;
 }
 
 function parseHunk(lines: readonly string[], index: number): { hunk: DiffHunk; next: number } | { problem: string } {

@@ -140,6 +140,40 @@ describe("knowledge gate evaluation boundaries", () => {
     await evaluateKnowledgeGate({ baseline: loaded, baselineRevision: "base123", changeSet });
     expect(JSON.stringify([loaded, changeSet])).toBe(before);
   });
+
+  it("isolates approved rules from evaluators that try to mutate them", async () => {
+    const loaded = baseline();
+    const before = JSON.stringify(loaded);
+    const mutating: KnowledgeGateRuleEvaluator = {
+      id: "mutating", deterministic: true,
+      supports: () => true,
+      evaluate: (rule) => {
+        try { (rule as { revision: number }).revision = 99; } catch { /* frozen */ }
+        return { outcome: "compliant" };
+      }
+    };
+    const result = await evaluateKnowledgeGate({ baseline: loaded, baselineRevision: "base123", changeSet: diffFixture("compliant"), evaluators: [mutating] });
+    expect(JSON.stringify(loaded)).toBe(before);
+    expect(ruleResult(result, "rule_console")?.ruleRevision).toBe(2);
+  });
+
+  it("refuses a baseline loaded from a different revision than the change base", async () => {
+    const result = await evaluateKnowledgeGate({ baseline: baseline(), baselineRevision: "other", changeSet: diffFixture("violating") });
+    expect(result).toMatchObject({ state: "unable_to_evaluate", reason: "baseline_revision_mismatch", findings: [], rules: [] });
+  });
+
+  it("reports omitted patches and files moved into rule paths as unassessed", async () => {
+    const omitted = await evaluate({ ...revisions, files: [{ path: "src/a.ts", status: "modified", hunks: [] }] });
+    expect(omitted.files[0]?.coverage).toBe("unavailable");
+    expect(ruleResult(omitted, "rule_console")).toMatchObject({ outcome: "unable_to_evaluate", unevaluatedPaths: ["src/a.ts"] });
+
+    const modeOnly = await evaluate({ ...revisions, files: [{ path: "src/a.ts", status: "modified", noTextChanges: true, hunks: [] }] });
+    expect(modeOnly).toMatchObject({ state: "passed" });
+
+    const moved = await evaluate({ ...revisions, files: [{ path: "src/util/a.ts", previousPath: "tools/a.ts", status: "renamed", noTextChanges: true, hunks: [] }] });
+    expect(moved.state).toBe("unable_to_evaluate");
+    expect(ruleResult(moved, "rule_console")).toMatchObject({ outcome: "unable_to_evaluate", reason: "unreadable_files", unevaluatedPaths: ["src/util/a.ts"] });
+  });
 });
 
 describe("unified diff parsing", () => {
@@ -162,8 +196,24 @@ describe("unified diff parsing", () => {
     const parsed = parseUnifiedDiff(text, revisions);
     expect(parsed.ok && parsed.changeSet.files).toEqual([
       { path: "src/café x.ts", status: "modified", binary: false, hunks: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: [{ kind: "removed", content: "a", oldLine: 1 }, { kind: "added", content: "b", newLine: 1 }] }] },
-      { path: "run.sh", status: "modified", binary: false, hunks: [] }
+      { path: "run.sh", status: "modified", binary: false, noTextChanges: true, hunks: [] }
     ]);
+  });
+
+  it("asserts no text changes only when git proves the content is unchanged", () => {
+    const parse = (lines: string[]) => {
+      const parsed = parseUnifiedDiff(lines.join("\n"), revisions);
+      if (!parsed.ok) throw new Error(JSON.stringify(parsed.issues));
+      return parsed.changeSet.files[0];
+    };
+    expect(parse(["diff --git a/src/a.ts b/src/a.ts", "index 1111111..2222222 100644"])).not.toHaveProperty("noTextChanges");
+    expect(parse(["diff --git a/src/a.ts b/src/a.ts", "new file mode 100644", "index 0000000..e69de29"])).toMatchObject({ noTextChanges: true });
+    expect(parse(["diff --git a/src/a.ts b/src/a.ts", "new file mode 100644", "index 0000000..1234567"])).not.toHaveProperty("noTextChanges");
+  });
+
+  it("rejects hunk coordinates that cannot address real lines", () => {
+    expect(parseUnifiedDiff("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -0,0 +0 @@\n+a\n", revisions).ok).toBe(false);
+    expect(parseUnifiedDiff("diff --git a/x b/x\nnew file mode 100644\n--- /dev/null\n+++ b/x\n@@ -0,0 +1 @@\n+a\n", revisions).ok).toBe(true);
   });
 
   it("rejects non-git diffs and truncated hunks instead of guessing", () => {

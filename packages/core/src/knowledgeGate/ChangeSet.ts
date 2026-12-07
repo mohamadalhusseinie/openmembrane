@@ -35,6 +35,11 @@ export interface ChangedFile {
   binary?: boolean;
   /** Generated output (for example lock files or build artifacts) marked by the caller. */
   generated?: boolean;
+  /**
+   * Asserts that the file's text did not change (a mode-only change, a pure rename or copy, or a new
+   * empty file). Without it, a non-deleted text file with no hunks is treated as an omitted patch.
+   */
+  noTextChanges?: boolean;
   hunks: DiffHunk[];
 }
 
@@ -108,6 +113,13 @@ function validateFile(issues: ChangeSetIssue[], raw: unknown, path: string): voi
     return;
   }
   if (raw.binary === true && raw.hunks.length > 0) issues.push({ path: `${path}.hunks`, message: "Binary files must not carry text hunks." });
+  if (raw.noTextChanges !== undefined) {
+    if (typeof raw.noTextChanges !== "boolean") {
+      issues.push({ path: `${path}.noTextChanges`, message: "noTextChanges must be a boolean." });
+    } else if (raw.noTextChanges && (raw.hunks.length > 0 || raw.binary === true || raw.status === "deleted")) {
+      issues.push({ path: `${path}.noTextChanges`, message: "noTextChanges is only allowed for non-deleted text files without hunks." });
+    }
+  }
   raw.hunks.forEach((hunk: unknown, index: number) => validateHunk(issues, hunk, `${path}.hunks[${index}]`, raw.status));
 }
 
@@ -125,6 +137,11 @@ function validateHunk(issues: ChangeSetIssue[], raw: unknown, path: string, stat
     return;
   }
   if (!isNonNegativeInteger(oldStart) || !isNonNegativeInteger(oldLines) || !isNonNegativeInteger(newStart) || !isNonNegativeInteger(newLines)) return;
+  if (oldLines > 0 && oldStart < 1) issues.push({ path: `${path}.oldStart`, message: "oldStart must be at least 1 when the hunk has base lines." });
+  if (newLines > 0 && newStart < 1) issues.push({ path: `${path}.newStart`, message: "newStart must be at least 1 when the hunk has head lines." });
+  if (!Number.isSafeInteger(oldStart + oldLines) || !Number.isSafeInteger(newStart + newLines)) {
+    issues.push({ path, message: "Hunk ranges must stay within safe integer line numbers." });
+  }
   if (status === "added" && oldLines !== 0) issues.push({ path: `${path}.oldLines`, message: "Added files cannot remove lines." });
   if (status === "deleted" && newLines !== 0) issues.push({ path: `${path}.newLines`, message: "Deleted files cannot add lines." });
 
@@ -187,7 +204,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function isNonNegativeInteger(value: unknown): value is number {
-  return typeof value === "number" && Number.isInteger(value) && value >= 0;
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
 function includes<T extends string>(values: readonly T[], value: unknown): value is T {

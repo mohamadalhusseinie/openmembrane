@@ -157,18 +157,26 @@ later stories of the PR knowledge gate epic.
 ### Input
 
 - `baseline` from `loadKnowledgeGateBaseline`, read from the base revision,
-  and `baselineRevision`, the revision it was read from (reported back).
+  and `baselineRevision`, the revision it was read from. It must equal the
+  change set's `baseRevision`; otherwise the evaluation is
+  `unable_to_evaluate` (`baseline_revision_mismatch`).
 - `changeSet`: `baseRevision`, `headRevision`, and `files`. Each file has a
   repository-relative `path` (the old path for deletions), `status`
   (`added`, `modified`, `deleted`, `renamed`, `copied`), `previousPath` for
-  renames and copies, optional `binary` and `generated` flags, and `hunks`
-  with numbered `added`, `removed`, and `context` lines. The change set is
-  validated first; inconsistent hunk counts or line numbers are rejected,
-  never repaired.
+  renames and copies, optional `binary` and `generated` flags, an optional
+  `noTextChanges` assertion, and `hunks` with numbered `added`, `removed`,
+  and `context` lines. Set `noTextChanges: true` only when the file's
+  content is known to be unchanged (mode-only change, pure rename or copy,
+  or new empty file); a non-deleted text file with no hunks and no assertion
+  is treated as an omitted patch. The change set is validated first;
+  inconsistent hunk counts, line numbers, or coordinates (a start of `0` is
+  only valid for an empty side) are rejected, never repaired.
 - `parseUnifiedDiff(text, { baseRevision, headRevision })` builds a change set
   from `git diff` output with the default `a/`/`b/` prefixes, including
   quoted paths, renames, copies, deletions, mode changes, and binary markers.
-  Other diff formats are rejected as unsupported.
+  It sets `noTextChanges` only when git proves the content is unchanged: no
+  `index` line, or a new file pointing at the empty blob. Other diff formats
+  are rejected as unsupported.
 - Optional `scopes` restricts scoped rules (rules scoped `global` or
   `unknown` always apply), `limits` overrides the bounds below, and
   `evaluators` replaces the default evaluator list.
@@ -185,7 +193,9 @@ Only `active` rules are considered, in rule ID order. For each rule:
    either its new or previous path.
 2. **Evaluator.** The first evaluator whose `supports(rule)` is true judges the
    rule against the readable applicable files' hunks: changed lines plus the
-   bounded context the diff carries. The default evaluator handles the
+   bounded context the diff carries. Evaluators receive a deeply frozen copy
+   of the rule, so they cannot alter approved knowledge. The default
+   evaluator handles the
    schema v1 `forbidden_regex` assertion: an *added* line matching the pattern
    is a violation; removed lines never are, and a change with no added lines is
    skipped (`no_added_lines`).
@@ -194,7 +204,10 @@ Only `active` rules are considered, in rule ID order. For each rule:
    compliant. A relevant rule is `unable_to_evaluate` when no evaluator
    supports it (`no_evaluator`, for example an advisory rule without an
    assertion), the evaluator fails (`evaluator_error`), or an applicable file
-   could not be read (`unreadable_files`, listed in `unevaluatedPaths`).
+   could not be assessed (`unreadable_files`, listed in `unevaluatedPaths`):
+   binary, oversized, or omitted content, or a file renamed or copied into
+   the rule's paths from outside them, whose unchanged content is not in the
+   diff.
 
 ### File Handling
 
@@ -202,8 +215,9 @@ Only `active` rules are considered, in rule ID order. For each rule:
 | --- | --- | --- |
 | Text change within limits | `text` | Evaluated. |
 | Deletion | `text` | Only removed lines exist, so added-content checks skip it. |
-| Pure rename or copy | `no_text_changes` | Matched by both paths; content checks skip it. |
-| Mode-only change | `no_text_changes` | Does not make a rule applicable. |
+| Pure rename or copy (`noTextChanges`) | `no_text_changes` | Matched by both paths; content checks skip it when both paths are in scope. Moving into a rule's paths from outside them is `unable_to_evaluate`. |
+| Mode-only change (`noTextChanges`) | `no_text_changes` | Does not make a rule applicable. |
+| Text file without hunks and without `noTextChanges` | `unavailable` | Treated as an omitted patch; applicable rules become `unable_to_evaluate`. |
 | Binary file | `binary` | Never evaluated; applicable rules become `unable_to_evaluate`. |
 | Oversized file (over 5,000 changed lines or a line over 2,000 characters by default) | `oversized` | As binary. |
 | Generated file (`generated: true`, set by the caller) | `generated` | Excluded from evaluation and listed in `files`. |
@@ -220,8 +234,8 @@ so nothing is silently dropped.
   `unable_to_evaluate`; check `rules`);
 - `unable_to_evaluate` when there are no findings but a relevant rule could
   not be assessed, or the whole input could not be evaluated (`reason`:
-  `baseline_absent`, `baseline_invalid`, `unsupported_input` with `issues`,
-  or `too_many_files`);
+  `baseline_absent`, `baseline_invalid`, `baseline_revision_mismatch`,
+  `unsupported_input` with `issues`, or `too_many_files`);
 - `passed` otherwise, including when no rule applies.
 
 Each finding carries a stable `finding_` ID (derived from the rule ID and

@@ -8,7 +8,7 @@ import { defaultKnowledgeGateEvaluators, type KnowledgeGateRuleEvaluator, type R
 export const knowledgeGateEvaluationStates = ["passed", "findings", "unable_to_evaluate"] as const;
 export type KnowledgeGateEvaluationState = (typeof knowledgeGateEvaluationStates)[number];
 
-export const fileCoverages = ["text", "no_text_changes", "binary", "generated", "oversized"] as const;
+export const fileCoverages = ["text", "no_text_changes", "unavailable", "binary", "generated", "oversized"] as const;
 export type FileCoverage = (typeof fileCoverages)[number];
 
 export interface KnowledgeGateEvaluationLimits {
@@ -26,7 +26,7 @@ export const defaultKnowledgeGateEvaluationLimits: KnowledgeGateEvaluationLimits
 export interface EvaluateKnowledgeGateInput {
   /** Snapshot loaded from the change's base revision. */
   baseline: KnowledgeGateBaseline;
-  /** Revision the baseline was loaded from; normally the change set's base revision. */
+  /** Revision the baseline was loaded from; must equal the change set's base revision. */
   baselineRevision: string;
   /** Untrusted change set; validated before evaluation. */
   changeSet: unknown;
@@ -73,7 +73,10 @@ export interface KnowledgeGateRuleResult {
   outcome: "skipped" | "compliant" | "violations" | "unable_to_evaluate";
   reason?: string;
   evaluator?: string;
-  /** Applicable files whose content could not be read (binary or oversized). */
+  /**
+   * Applicable files whose relevant content is not in the evaluated diff: binary, oversized or
+   * omitted patches, and renamed or copied files that moved into the rule's paths.
+   */
   unevaluatedPaths?: string[];
 }
 
@@ -87,7 +90,7 @@ export interface KnowledgeGateFileCoverage {
 export interface KnowledgeGateEvaluation {
   state: KnowledgeGateEvaluationState;
   /** Set when the whole change set could not be evaluated. */
-  reason?: "baseline_absent" | "baseline_invalid" | "unsupported_input" | "too_many_files";
+  reason?: "baseline_absent" | "baseline_invalid" | "baseline_revision_mismatch" | "unsupported_input" | "too_many_files";
   issues?: ChangeSetIssue[];
   baselineRevision: string;
   baseRevision?: string;
@@ -112,6 +115,9 @@ export async function evaluateKnowledgeGate(input: EvaluateKnowledgeGateInput): 
   if (!validated.ok) return { state: "unable_to_evaluate", reason: "unsupported_input", issues: validated.issues, ...empty };
   const changeSet = deepFreeze(structuredClone(validated.changeSet));
   const revisions = { baseRevision: changeSet.baseRevision, headRevision: changeSet.headRevision };
+  if (input.baselineRevision !== changeSet.baseRevision) {
+    return { state: "unable_to_evaluate", reason: "baseline_revision_mismatch", ...empty, ...revisions };
+  }
   const limits = { ...defaultKnowledgeGateEvaluationLimits, ...input.limits };
   if (changeSet.files.length > limits.maxFiles) {
     return { state: "unable_to_evaluate", reason: "too_many_files", ...empty, ...revisions };
@@ -148,25 +154,29 @@ async function evaluateRule(
   if (scopes && rule.scope !== "global" && rule.scope !== "unknown" && !scopes.includes(rule.scope)) return skip("scope_excluded");
   const matched = files.filter((file) => matchesAnyPathPattern(file.path, rule.paths)
     || (file.previousPath !== undefined && matchesAnyPathPattern(file.previousPath, rule.paths)));
-  const relevant = matched.filter((file) => coverage.get(file) !== "generated" && !isModeOnly(file, coverage.get(file)));
+  const relevant = matched.filter((file) => coverage.get(file) !== "generated" && !isModeOnly(file));
   if (matched.length === 0) return skip("no_matching_files");
   if (relevant.length === 0) return skip(matched.every((file) => coverage.get(file) === "generated") ? "generated_files_only" : "no_content_changes");
 
   const readable = relevant.filter((file) => isReadable(coverage.get(file)));
-  const unreadable = relevant.filter((file) => !isReadable(coverage.get(file))).map((file) => file.path);
+  const unreadable = relevant
+    .filter((file) => !isReadable(coverage.get(file)) || movedIntoPaths(file, rule.paths))
+    .map((file) => file.path);
   const applicable = {
     ...base,
     applicability: { status: "applicable", paths: relevant.map((file) => file.path) } as RuleApplicability,
     ...(unreadable.length > 0 ? { unevaluatedPaths: unreadable } : {})
   };
-  const evaluator = evaluators.find((candidate) => candidate.supports(rule));
+  // Evaluators are untrusted callbacks; they must never be able to alter the approved rule.
+  const isolatedRule = deepFreeze(structuredClone(rule));
+  const evaluator = evaluators.find((candidate) => candidate.supports(isolatedRule));
   if (!evaluator) return { ...applicable, outcome: "unable_to_evaluate", reason: "no_evaluator" };
 
   const withEvaluator = { ...applicable, evaluator: evaluator.id };
   if (readable.length === 0) return { ...withEvaluator, outcome: "unable_to_evaluate", reason: "unreadable_files" };
   let outcome: RuleEvaluatorOutcome;
   try {
-    outcome = await evaluator.evaluate(rule, readable);
+    outcome = await evaluator.evaluate(isolatedRule, readable);
   } catch {
     return { ...withEvaluator, outcome: "unable_to_evaluate", reason: "evaluator_error" };
   }
@@ -226,6 +236,7 @@ function toFinding(
 function classifyFile(file: ChangedFile, limits: KnowledgeGateEvaluationLimits): FileCoverage {
   if (file.binary) return "binary";
   if (file.generated) return "generated";
+  if (file.hunks.length === 0 && file.status !== "deleted" && file.noTextChanges !== true) return "unavailable";
   const changed = file.hunks.flatMap((hunk) => hunk.lines).filter((line) => line.kind !== "context");
   if (changed.length === 0) return "no_text_changes";
   if (changed.length > limits.maxChangedLinesPerFile) return "oversized";
@@ -237,9 +248,16 @@ function isReadable(coverage: FileCoverage | undefined): boolean {
   return coverage === "text" || coverage === "no_text_changes";
 }
 
-/** A modified file without text changes only changed its mode. */
-function isModeOnly(file: ChangedFile, coverage: FileCoverage | undefined): boolean {
-  return file.status === "modified" && coverage === "no_text_changes";
+/** A modified file asserted to have no text changes only changed its mode. */
+function isModeOnly(file: ChangedFile): boolean {
+  return file.status === "modified" && file.noTextChanges === true;
+}
+
+/** Unchanged content of a file renamed or copied into the rule's paths is not part of the diff. */
+function movedIntoPaths(file: ChangedFile, paths: readonly string[]): boolean {
+  return file.previousPath !== undefined
+    && matchesAnyPathPattern(file.path, paths)
+    && !matchesAnyPathPattern(file.previousPath, paths);
 }
 
 function fileCoverageEntry(file: ChangedFile, coverage: FileCoverage): KnowledgeGateFileCoverage {
