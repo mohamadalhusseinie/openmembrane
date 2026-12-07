@@ -15,6 +15,11 @@ interface FileHeader {
   binary: boolean;
   /** Head blob ID from the `index` line, when present. */
   newBlob?: string | undefined;
+  modeChanged: { old: boolean; new: boolean };
+  /** Set by `similarity index 100%`. */
+  identical: boolean;
+  /** Set by both `rename from`/`rename to` or `copy from`/`copy to` lines. */
+  movePaths: { from: boolean; to: boolean };
   hunks: DiffHunk[];
 }
 
@@ -39,10 +44,17 @@ export function parseUnifiedDiff(text: string, options: ParseUnifiedDiffOptions)
     }
     return issues.length > 0 ? { ok: false, issues } : validateChangeSet({ ...options, files });
   }
+  const leading = lines.slice(0, index).findIndex((line) => line.trim().length > 0);
+  if (leading !== -1) {
+    return { ok: false, issues: [{ path: `$.diff[line ${leading + 1}]`, message: "Unsupported content before the first \"diff --git\" header." }] };
+  }
 
   while (index < lines.length) {
     const start = index;
-    const header: FileHeader = { status: "modified", binary: false, hunks: [], headerPaths: parseHeaderPaths(lines[index] ?? "") };
+    const header: FileHeader = {
+      status: "modified", binary: false, hunks: [], headerPaths: parseHeaderPaths(lines[index] ?? ""),
+      modeChanged: { old: false, new: false }, identical: false, movePaths: { from: false, to: false }
+    };
     index += 1;
     let problem: string | undefined;
     while (index < lines.length && !(lines[index] ?? "").startsWith("diff --git ")) {
@@ -82,12 +94,18 @@ function applyHeaderLine(header: FileHeader, line: string): string | undefined {
   else if (line.startsWith("rename from ")) {
     header.status = "renamed";
     header.oldPath = unquote(line.slice(12));
-  } else if (line.startsWith("rename to ")) header.newPath = unquote(line.slice(10));
-  else if (line.startsWith("copy from ")) {
+    header.movePaths.from = true;
+  } else if (line.startsWith("rename to ")) {
+    header.newPath = unquote(line.slice(10));
+    header.movePaths.to = true;
+  } else if (line.startsWith("copy from ")) {
     header.status = "copied";
     header.oldPath = unquote(line.slice(10));
-  } else if (line.startsWith("copy to ")) header.newPath = unquote(line.slice(8));
-  else if (line.startsWith("--- ")) {
+    header.movePaths.from = true;
+  } else if (line.startsWith("copy to ")) {
+    header.newPath = unquote(line.slice(8));
+    header.movePaths.to = true;
+  } else if (line.startsWith("--- ")) {
     const path = prefixedPath(line.slice(4), "a/");
     if (path === null) return "Unsupported \"---\" path; use git diff with the default a/ and b/ prefixes.";
     if (path !== undefined) header.oldPath = path;
@@ -102,7 +120,10 @@ function applyHeaderLine(header: FileHeader, line: string): string | undefined {
     const match = /^index [0-9a-f]+\.\.([0-9a-f]+)(?: [0-7]+)?$/.exec(line);
     if (!match) return "Malformed index line.";
     header.newBlob = match[1];
-  } else if (!/^(old mode |new mode |similarity index |dissimilarity index )/.test(line)) {
+  } else if (line.startsWith("old mode ")) header.modeChanged.old = true;
+  else if (line.startsWith("new mode ")) header.modeChanged.new = true;
+  else if (line === "similarity index 100%") header.identical = true;
+  else if (!/^(similarity index |dissimilarity index )/.test(line)) {
     return `Unsupported diff header line: ${line.slice(0, 80)}`;
   }
   return undefined;
@@ -129,17 +150,26 @@ function toChangedFile(header: FileHeader): ChangedFile | string {
 }
 
 /**
- * Git omits the `index` line only when content is unchanged (mode-only changes and pure renames or
- * copies), and a new empty file points at the empty blob. Any other hunk-less text entry may be a
- * truncated or omitted patch and stays unasserted.
+ * Asserts unchanged content only from complete git metadata: a mode-only change (`old mode` and
+ * `new mode`, no `index`), a 100% similar rename or copy (both path lines, no `index`), or a new file
+ * pointing at the empty blob. Anything else without hunks, such as a truncated header, stays
+ * unasserted and is reported as unavailable.
  */
 function provesNoTextChanges(header: FileHeader): boolean {
-  if (header.binary || header.hunks.length > 0 || header.status === "deleted") return false;
-  if (header.status === "added") {
-    const blob = header.newBlob;
-    return blob !== undefined && blob.length >= 7 && emptyBlobIds.some((id) => id.startsWith(blob));
+  if (header.binary || header.hunks.length > 0) return false;
+  switch (header.status) {
+    case "added": {
+      const blob = header.newBlob;
+      return blob !== undefined && blob.length >= 7 && emptyBlobIds.some((id) => id.startsWith(blob));
+    }
+    case "modified":
+      return header.newBlob === undefined && header.modeChanged.old && header.modeChanged.new;
+    case "renamed":
+    case "copied":
+      return header.newBlob === undefined && header.identical && header.movePaths.from && header.movePaths.to;
+    default:
+      return false;
   }
-  return header.newBlob === undefined;
 }
 
 function parseHunk(lines: readonly string[], index: number): { hunk: DiffHunk; next: number } | { problem: string } {

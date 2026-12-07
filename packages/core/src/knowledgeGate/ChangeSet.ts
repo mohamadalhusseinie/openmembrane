@@ -121,6 +121,32 @@ function validateFile(issues: ChangeSetIssue[], raw: unknown, path: string): voi
     }
   }
   raw.hunks.forEach((hunk: unknown, index: number) => validateHunk(issues, hunk, `${path}.hunks[${index}]`, raw.status));
+  validateHunkOrder(issues, raw.hunks, path);
+}
+
+/**
+ * Hunks must be ordered and must not overlap on either side. A zero-length side starts after its
+ * `start` line, so its span begins at `start + 1`.
+ */
+function validateHunkOrder(issues: ChangeSetIssue[], hunks: unknown[], path: string): void {
+  const spans = hunks.map((hunk) => {
+    if (!isRecord(hunk)) return undefined;
+    const { oldStart, oldLines, newStart, newLines } = hunk;
+    if (!isNonNegativeInteger(oldStart) || !isNonNegativeInteger(oldLines) || !isNonNegativeInteger(newStart) || !isNonNegativeInteger(newLines)) return undefined;
+    const span = (start: number, count: number) => {
+      const begin = count === 0 ? start + 1 : start;
+      return { begin, end: begin + count };
+    };
+    return { old: span(oldStart, oldLines), new: span(newStart, newLines) };
+  });
+  for (let index = 1; index < spans.length; index += 1) {
+    const previous = spans[index - 1];
+    const current = spans[index];
+    if (!previous || !current) continue;
+    if (current.old.begin < previous.old.end || current.new.begin < previous.new.end) {
+      issues.push({ path: `${path}.hunks[${index}]`, message: "Hunks must be ordered and must not overlap." });
+    }
+  }
 }
 
 function validateHunk(issues: ChangeSetIssue[], raw: unknown, path: string, status: unknown): void {

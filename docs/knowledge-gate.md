@@ -170,13 +170,16 @@ later stories of the PR knowledge gate epic.
   or new empty file); a non-deleted text file with no hunks and no assertion
   is treated as an omitted patch. The change set is validated first;
   inconsistent hunk counts, line numbers, or coordinates (a start of `0` is
-  only valid for an empty side) are rejected, never repaired.
+  only valid for an empty side), and hunks that are out of order or overlap
+  on either side, are rejected, never repaired.
 - `parseUnifiedDiff(text, { baseRevision, headRevision })` builds a change set
   from `git diff` output with the default `a/`/`b/` prefixes, including
   quoted paths, renames, copies, deletions, mode changes, and binary markers.
-  It sets `noTextChanges` only when git proves the content is unchanged: no
-  `index` line, or a new file pointing at the empty blob. Other diff formats
-  are rejected as unsupported.
+  It sets `noTextChanges` only from complete git metadata: a mode-only change
+  (`old mode` and `new mode` without an `index` line), a 100% similar rename
+  or copy (without an `index` line), or a new file pointing at the empty
+  blob. Other diff formats, and any content before the first
+  `diff --git` header, are rejected as unsupported.
 - Optional `scopes` restricts scoped rules (rules scoped `global` or
   `unknown` always apply), `limits` overrides the bounds below, and
   `evaluators` replaces the default evaluator list.
@@ -194,16 +197,20 @@ Only `active` rules are considered, in rule ID order. For each rule:
 2. **Evaluator.** The first evaluator whose `supports(rule)` is true judges the
    rule against the readable applicable files' hunks: changed lines plus the
    bounded context the diff carries. Evaluators receive a deeply frozen copy
-   of the rule, so they cannot alter approved knowledge. The default
-   evaluator handles the
+   of the rule and a frozen file list, so they cannot alter approved
+   knowledge or the evaluated input. The default evaluator handles the
    schema v1 `forbidden_regex` assertion: an *added* line matching the pattern
    is a violation; removed lines never are, and a change with no added lines is
-   skipped (`no_added_lines`).
+   skipped (`no_added_lines`). Matching runs in a separate V8 context with a
+   one-second budget per rule; a pattern that exceeds it (for example through
+   catastrophic backtracking) makes the rule `unable_to_evaluate`
+   (`evaluation_timeout`).
 3. **Outcome.** Each rule result reports `skipped`, `compliant`,
    `violations`, or `unable_to_evaluate`. Skipped rules are never reported as
    compliant. A relevant rule is `unable_to_evaluate` when no evaluator
    supports it (`no_evaluator`, for example an advisory rule without an
-   assertion), the evaluator fails (`evaluator_error`), or an applicable file
+   assertion), the evaluator's `supports` or `evaluate` throws
+   (`evaluator_error`), or an applicable file
    could not be assessed (`unreadable_files`, listed in `unevaluatedPaths`):
    binary, oversized, or omitted content, or a file renamed or copied into
    the rule's paths from outside them, whose unchanged content is not in the
@@ -220,8 +227,9 @@ Only `active` rules are considered, in rule ID order. For each rule:
 | Text file without hunks and without `noTextChanges` | `unavailable` | Treated as an omitted patch; applicable rules become `unable_to_evaluate`. |
 | Binary file | `binary` | Never evaluated; applicable rules become `unable_to_evaluate`. |
 | Oversized file (over 5,000 changed lines or a line over 2,000 characters by default) | `oversized` | As binary. |
-| Generated file (`generated: true`, set by the caller) | `generated` | Excluded from evaluation and listed in `files`. |
+| Generated file (`generated: true`, set by the caller, including generated binaries) | `generated` | Excluded from evaluation and listed in `files`. |
 | More than 1,000 files by default | — | The whole evaluation is `unable_to_evaluate` (`too_many_files`). |
+| More than 100,000 hunk lines (added, removed, and context) by default | — | The whole evaluation is `unable_to_evaluate` (`too_many_lines`). |
 
 Every changed file appears in the result's `files` list with its coverage,
 so nothing is silently dropped.
@@ -235,7 +243,7 @@ so nothing is silently dropped.
 - `unable_to_evaluate` when there are no findings but a relevant rule could
   not be assessed, or the whole input could not be evaluated (`reason`:
   `baseline_absent`, `baseline_invalid`, `baseline_revision_mismatch`,
-  `unsupported_input` with `issues`, or `too_many_files`);
+  `unsupported_input` with `issues`, `too_many_files`, or `too_many_lines`);
 - `passed` otherwise, including when no rule applies.
 
 Each finding carries a stable `finding_` ID (derived from the rule ID and
@@ -245,7 +253,9 @@ source-free `evidence` description, `rationale` (the approved rule text), and
 `remediation`. A `line` location is used only when the line is an added line
 in the diff; otherwise the finding is attached to the `file` or, without a
 trustworthy file, the whole `change_set`. Findings never quote changed source
-lines. `severity` is `error` only for an `enforceable` rule judged by a
+lines: evaluator-provided `evidence` and `remediation` text that repeats a
+diff line (8 or more characters), matches the secret detector, or exceeds
+500 characters is replaced with a generic message. `severity` is `error` only for an `enforceable` rule judged by a
 deterministic evaluator and `warning` otherwise; deciding whether a finding
 blocks a check, and formatting it for people, is left to callers.
 

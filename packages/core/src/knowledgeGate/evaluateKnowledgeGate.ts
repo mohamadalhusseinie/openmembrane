@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { SecretDetector } from "../filtering/SecretDetector";
 import type { MemoryScope } from "../types/MemoryCandidate";
 import { type ChangedFile, type ChangedFileStatus, type ChangeSetIssue, validateChangeSet } from "./ChangeSet";
 import type { KnowledgeGateBaseline, KnowledgeGateLevel, KnowledgeGateRule, KnowledgeGateRuleType } from "./KnowledgeGate";
@@ -13,12 +14,15 @@ export type FileCoverage = (typeof fileCoverages)[number];
 
 export interface KnowledgeGateEvaluationLimits {
   maxFiles: number;
+  /** Total hunk lines (added, removed, and context) across the whole change set. */
+  maxTotalDiffLines: number;
   maxChangedLinesPerFile: number;
   maxLineLength: number;
 }
 
 export const defaultKnowledgeGateEvaluationLimits: KnowledgeGateEvaluationLimits = {
   maxFiles: 1000,
+  maxTotalDiffLines: 100_000,
   maxChangedLinesPerFile: 5000,
   maxLineLength: 2000
 };
@@ -90,7 +94,7 @@ export interface KnowledgeGateFileCoverage {
 export interface KnowledgeGateEvaluation {
   state: KnowledgeGateEvaluationState;
   /** Set when the whole change set could not be evaluated. */
-  reason?: "baseline_absent" | "baseline_invalid" | "baseline_revision_mismatch" | "unsupported_input" | "too_many_files";
+  reason?: "baseline_absent" | "baseline_invalid" | "baseline_revision_mismatch" | "unsupported_input" | "too_many_files" | "too_many_lines";
   issues?: ChangeSetIssue[];
   baselineRevision: string;
   baseRevision?: string;
@@ -101,6 +105,11 @@ export interface KnowledgeGateEvaluation {
 }
 
 const defaultRemediation = "Change the code to follow the approved rule, or propose a reviewed revision of the rule.";
+const defaultEvidence = "The evaluator reported a violation of this rule.";
+const maxOutputLength = 500;
+/** Shorter diff lines (braces, keywords) are too generic to identify quoted source. */
+const minQuotedLineLength = 8;
+const secretDetector = new SecretDetector();
 
 /**
  * Read-only evaluation of a change set against an approved baseline. It never writes to storage,
@@ -113,15 +122,19 @@ export async function evaluateKnowledgeGate(input: EvaluateKnowledgeGateInput): 
 
   const validated = validateChangeSet(input.changeSet);
   if (!validated.ok) return { state: "unable_to_evaluate", reason: "unsupported_input", issues: validated.issues, ...empty };
-  const changeSet = deepFreeze(structuredClone(validated.changeSet));
-  const revisions = { baseRevision: changeSet.baseRevision, headRevision: changeSet.headRevision };
-  if (input.baselineRevision !== changeSet.baseRevision) {
+  const revisions = { baseRevision: validated.changeSet.baseRevision, headRevision: validated.changeSet.headRevision };
+  if (input.baselineRevision !== revisions.baseRevision) {
     return { state: "unable_to_evaluate", reason: "baseline_revision_mismatch", ...empty, ...revisions };
   }
   const limits = { ...defaultKnowledgeGateEvaluationLimits, ...input.limits };
-  if (changeSet.files.length > limits.maxFiles) {
+  if (validated.changeSet.files.length > limits.maxFiles) {
     return { state: "unable_to_evaluate", reason: "too_many_files", ...empty, ...revisions };
   }
+  const totalLines = validated.changeSet.files.reduce((sum, file) => sum + file.hunks.reduce((lines, hunk) => lines + hunk.lines.length, 0), 0);
+  if (totalLines > limits.maxTotalDiffLines) {
+    return { state: "unable_to_evaluate", reason: "too_many_lines", ...empty, ...revisions };
+  }
+  const changeSet = deepFreeze(structuredClone(validated.changeSet));
 
   const coverage = new Map(changeSet.files.map((file) => [file, classifyFile(file, limits)]));
   const files = changeSet.files.map((file) => fileCoverageEntry(file, coverage.get(file) ?? "text"));
@@ -158,7 +171,7 @@ async function evaluateRule(
   if (matched.length === 0) return skip("no_matching_files");
   if (relevant.length === 0) return skip(matched.every((file) => coverage.get(file) === "generated") ? "generated_files_only" : "no_content_changes");
 
-  const readable = relevant.filter((file) => isReadable(coverage.get(file)));
+  const readable = Object.freeze(relevant.filter((file) => isReadable(coverage.get(file))));
   const unreadable = relevant
     .filter((file) => !isReadable(coverage.get(file)) || movedIntoPaths(file, rule.paths))
     .map((file) => file.path);
@@ -169,7 +182,12 @@ async function evaluateRule(
   };
   // Evaluators are untrusted callbacks; they must never be able to alter the approved rule.
   const isolatedRule = deepFreeze(structuredClone(rule));
-  const evaluator = evaluators.find((candidate) => candidate.supports(isolatedRule));
+  let evaluator: KnowledgeGateRuleEvaluator | undefined;
+  try {
+    evaluator = evaluators.find((candidate) => candidate.supports(isolatedRule));
+  } catch {
+    return { ...applicable, outcome: "unable_to_evaluate", reason: "evaluator_error" };
+  }
   if (!evaluator) return { ...applicable, outcome: "unable_to_evaluate", reason: "no_evaluator" };
 
   const withEvaluator = { ...applicable, evaluator: evaluator.id };
@@ -184,8 +202,10 @@ async function evaluateRule(
   switch (outcome.outcome) {
     case "violations": {
       if (outcome.evidence.length === 0) return { ...withEvaluator, outcome: "unable_to_evaluate", reason: "violation_without_evidence" };
+      const safe = safeOutput(readable);
+      const remediation = safe(outcome.remediation, defaultRemediation);
       for (const evidence of outcome.evidence) {
-        findings.push(toFinding(rule, evaluator, locate(evidence.path, evidence.line, readable), evidence.detail, outcome.remediation));
+        findings.push(toFinding(rule, evaluator, locate(evidence.path, evidence.line, readable), safe(evidence.detail, defaultEvidence), remediation));
       }
       return { ...withEvaluator, outcome: "violations" };
     }
@@ -198,6 +218,25 @@ async function evaluateRule(
         ? { ...withEvaluator, outcome: "compliant" }
         : { ...withEvaluator, outcome: "skipped", reason: outcome.reason };
   }
+}
+
+/**
+ * Findings must stay source-free and secret-free even when an evaluator misbehaves: evaluator text
+ * that quotes a diff line, looks like a credential, or is not a short string is replaced.
+ */
+function safeOutput(files: readonly ChangedFile[]): (text: string | undefined, fallback: string) => string {
+  const quoted = [...new Set(files.flatMap((file) => file.hunks.flatMap((hunk) => hunk.lines.map((line) => line.content.trim()))))]
+    .filter((content) => content.length >= minQuotedLineLength);
+  const cache = new Map<string, boolean>();
+  return (text, fallback) => {
+    if (typeof text !== "string" || text.trim().length === 0 || text.length > maxOutputLength) return fallback;
+    let safe = cache.get(text);
+    if (safe === undefined) {
+      safe = !secretDetector.containsSecret(text) && !quoted.some((content) => text.includes(content));
+      cache.set(text, safe);
+    }
+    return safe ? text : fallback;
+  };
 }
 
 /** Keeps exact coordinates only when they point at an added line of an evaluated file. */
@@ -234,8 +273,8 @@ function toFinding(
 }
 
 function classifyFile(file: ChangedFile, limits: KnowledgeGateEvaluationLimits): FileCoverage {
-  if (file.binary) return "binary";
   if (file.generated) return "generated";
+  if (file.binary) return "binary";
   if (file.hunks.length === 0 && file.status !== "deleted" && file.noTextChanges !== true) return "unavailable";
   const changed = file.hunks.flatMap((hunk) => hunk.lines).filter((line) => line.kind !== "context");
   if (changed.length === 0) return "no_text_changes";

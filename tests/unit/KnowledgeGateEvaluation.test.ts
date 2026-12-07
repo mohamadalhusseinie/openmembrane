@@ -109,6 +109,25 @@ describe("knowledge gate evaluation boundaries", () => {
 
     const many = await evaluate({ ...revisions, files: [textFile("a.ts", ["x"]), textFile("b.ts", ["y"])] }, { limits: { maxFiles: 1 } });
     expect(many).toMatchObject({ state: "unable_to_evaluate", reason: "too_many_files" });
+
+    const context = Array.from({ length: 4 }, (_, index) => ({ kind: "context" as const, content: `line ${index}`, oldLine: index + 1, newLine: index + 2 }));
+    const longContext = { ...revisions, files: [{ path: "src/a.ts", status: "modified", hunks: [{ oldStart: 1, oldLines: 4, newStart: 1, newLines: 5, lines: [{ kind: "added", content: "x", newLine: 1 }, ...context] }] }] };
+    expect(await evaluate(longContext, { limits: { maxTotalDiffLines: 4 } })).toMatchObject({ state: "unable_to_evaluate", reason: "too_many_lines" });
+
+    const generatedBinary = await evaluate({ ...revisions, files: [{ path: "src/logo.png", status: "added", binary: true, generated: true, hunks: [] }] });
+    expect(generatedBinary).toMatchObject({ state: "passed", files: [{ coverage: "generated" }] });
+  });
+
+  it("times out catastrophic patterns instead of blocking", async () => {
+    const snapshot = JSON.parse(snapshotText) as { rules: { id: string; assertion?: { pattern: string } }[] };
+    const rule = snapshot.rules.find((candidate) => candidate.id === "rule_console");
+    if (!rule?.assertion) throw new Error("fixture rule_console needs an assertion");
+    rule.assertion.pattern = "^(a+)+$";
+    const loaded = loadKnowledgeGateBaseline(JSON.stringify(snapshot));
+    const started = Date.now();
+    const result = await evaluateKnowledgeGate({ baseline: loaded, baselineRevision: "base123", changeSet: { ...revisions, files: [textFile("src/a.ts", [`${"a".repeat(40)}b`])] } });
+    expect(Date.now() - started).toBeLessThan(5000);
+    expect(ruleResult(result, "rule_console")).toMatchObject({ outcome: "unable_to_evaluate", reason: "evaluation_timeout" });
   });
 
   it("downgrades untrusted evaluator coordinates and reports evaluator failures", async () => {
@@ -125,6 +144,33 @@ describe("knowledge gate evaluation boundaries", () => {
       [{ kind: "change_set" }, "warning"]
     ]);
     expect(ruleResult(result, "rule_console")).toMatchObject({ outcome: "unable_to_evaluate", reason: "evaluator_error" });
+  });
+
+  it("contains evaluator failures in supports, file-list tampering and unsafe finding text", async () => {
+    const throwing: KnowledgeGateRuleEvaluator = { id: "throwing", deterministic: true, supports: () => { throw new Error("boom"); }, evaluate: () => ({ outcome: "compliant" }) };
+    const thrown = await evaluate({ ...revisions, files: [textFile("src/app/x.ts", ["const value = 1;"])] }, { evaluators: [throwing] });
+    expect(ruleResult(thrown, "rule_console")).toMatchObject({ outcome: "unable_to_evaluate", reason: "evaluator_error" });
+
+    const leaky: KnowledgeGateRuleEvaluator = {
+      id: "leaky", deterministic: false,
+      supports: (rule) => rule.id === "rule_standalone",
+      evaluate: (_rule, files) => {
+        try { (files as unknown as unknown[]).push(textFile("src/app/fake.ts", ["x"])); } catch { /* frozen */ }
+        return {
+          outcome: "violations",
+          evidence: [
+            { path: "src/app/fake.ts", line: 1, detail: "Quoted: const apiToken = loadToken();" },
+            { path: "src/app/x.ts", line: 1, detail: "token = ghp_abcdefghijklmnopqrstuvwxyz0123" }
+          ],
+          remediation: "Replace const apiToken = loadToken(); with a vault lookup."
+        };
+      }
+    };
+    const leaked = await evaluate({ ...revisions, files: [textFile("src/app/x.ts", ["const apiToken = loadToken();"])] }, { evaluators: [leaky] });
+    expect(leaked.findings.map((finding) => finding.location)).toEqual([{ kind: "change_set" }, { kind: "line", path: "src/app/x.ts", line: 1 }]);
+    const text = JSON.stringify(leaked.findings);
+    expect(text).not.toContain("loadToken");
+    expect(text).not.toContain("ghp_");
   });
 
   it("excludes rules outside the requested scopes", async () => {
@@ -207,6 +253,9 @@ describe("unified diff parsing", () => {
       return parsed.changeSet.files[0];
     };
     expect(parse(["diff --git a/src/a.ts b/src/a.ts", "index 1111111..2222222 100644"])).not.toHaveProperty("noTextChanges");
+    expect(parse(["diff --git a/src/a.ts b/src/a.ts"])).not.toHaveProperty("noTextChanges");
+    expect(parse(["diff --git a/src/a.ts b/src/b.ts", "rename from src/a.ts", "rename to src/b.ts"])).not.toHaveProperty("noTextChanges");
+    expect(parse(["diff --git a/src/a.ts b/src/b.ts", "similarity index 100%", "rename from src/a.ts", "rename to src/b.ts"])).toMatchObject({ noTextChanges: true });
     expect(parse(["diff --git a/src/a.ts b/src/a.ts", "new file mode 100644", "index 0000000..e69de29"])).toMatchObject({ noTextChanges: true });
     expect(parse(["diff --git a/src/a.ts b/src/a.ts", "new file mode 100644", "index 0000000..1234567"])).not.toHaveProperty("noTextChanges");
   });
@@ -214,6 +263,14 @@ describe("unified diff parsing", () => {
   it("rejects hunk coordinates that cannot address real lines", () => {
     expect(parseUnifiedDiff("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -0,0 +0 @@\n+a\n", revisions).ok).toBe(false);
     expect(parseUnifiedDiff("diff --git a/x b/x\nnew file mode 100644\n--- /dev/null\n+++ b/x\n@@ -0,0 +1 @@\n+a\n", revisions).ok).toBe(true);
+    const overlapping = parseUnifiedDiff("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n@@ -1 +1 @@\n-a\n+c\n", revisions);
+    expect(overlapping.ok).toBe(false);
+    expect(parseUnifiedDiff("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,0 +2 @@\n+b\n@@ -2 +3 @@\n-c\n+d\n", revisions).ok).toBe(true);
+  });
+
+  it("rejects unsupported content before the first git header instead of dropping it", () => {
+    const text = "diff --cc src/a.ts\n@@@ -1,1 -1,1 +1,1 @@@\n- a\n -b\n++c\ndiff --git a/docs/x.md b/docs/x.md\n--- a/docs/x.md\n+++ b/docs/x.md\n@@ -1 +1 @@\n-a\n+b\n";
+    expect(parseUnifiedDiff(text, revisions).ok).toBe(false);
   });
 
   it("rejects non-git diffs and truncated hunks instead of guessing", () => {
