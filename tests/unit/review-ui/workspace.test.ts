@@ -324,6 +324,46 @@ describe("review workspace", () => {
     },
   );
 
+  it("guides team connection with escaped repository data, disclosures, and replacement confirmation", async () => {
+    const { context, api, element } = await setupWorkspace();
+    api.mockImplementation(async (path, options) => {
+      if (path === "/api/team/onboarding") return {
+        gh: { available: true }, git: { available: true }, authenticated: true, account: "octocat",
+        loginCommand: "gh auth login --hostname github.com --web",
+        connection: { repository: { owner: "acme", name: "old" }, repositoryInitialized: true },
+      };
+      if (String(path).startsWith("/api/team/repositories")) return {
+        kind: "listed", page: 1, nextPage: 2, complete: false,
+        repositories: [{ owner: "acme", name: "<new>", archived: false, canPush: true }],
+      };
+      if (path === "/api/team/status") return { mode: "github_team", repository: { owner: "acme", name: "old" }, repositoryInitialized: true };
+      if (path === "/api/team/validate") return {
+        kind: "valid", state: "empty", repository: { host: "github.com", owner: "acme", name: "<new>", defaultBranch: "main" },
+      };
+      if (path === "/api/team/connect") return { kind: "connected", config: {}, sent: (options as { body: string }).body };
+      return [];
+    });
+    await runInContext("loadTeam()", context);
+    expect(element("team-repositories").innerHTML).toContain("acme/&lt;new&gt;");
+    expect(element("team-repositories").innerHTML).toContain("Next page");
+    expect(element("team-status").innerHTML).toContain("Shared memory available: yes");
+    await runInContext("validateTeamRepository('acme/<new>')", context);
+    const review = element("team-validation").innerHTML;
+    expect(review).toContain("never reads, stores, or transmits your GitHub token");
+    expect(review).toContain("currently connected to acme/old");
+    expect(review).not.toContain("<new>");
+    context.window.confirm.mockReturnValueOnce(false);
+    const button = { disabled: false };
+    context.button = button;
+    await runInContext("connectTeamRepository(button, true)", context);
+    expect(api).not.toHaveBeenCalledWith("/api/team/connect", expect.anything());
+    await runInContext("connectTeamRepository(button, true)", context);
+    const connect = api.mock.calls.find(([path]) => path === "/api/team/connect");
+    expect(JSON.parse((connect?.[1] as { body: string }).body)).toEqual({
+      repository: { host: "github.com", owner: "acme", name: "<new>" }, confirmReplace: true,
+    });
+  });
+
   it("updates navigation and focus without discarding existing views", async () => {
     const { context, element, nav } = await setupWorkspace();
     runInContext("tabsLoaded.memories = true; switchTab('memories')", context);

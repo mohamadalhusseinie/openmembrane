@@ -51,7 +51,15 @@ export interface ManagementCommand {
   readonly timeoutMs?: number;
 }
 
-export type CliCommand = ServeCommand | McpCommand | DaemonCommand | IngestCommand | ContextCommand | HelpCommand | ManagementCommand;
+export interface TeamConnectCommand {
+  readonly command: "team-connect";
+  readonly project?: string;
+  readonly repository?: string;
+  readonly timeoutMs?: number;
+}
+
+export type CliCommand = ServeCommand | McpCommand | DaemonCommand | IngestCommand | ContextCommand | HelpCommand | ManagementCommand
+  | TeamConnectCommand;
 
 export interface ParseError {
   readonly ok: false;
@@ -155,10 +163,39 @@ export function parseArgs(argv: readonly string[]): ParseResult {
     };
   }
 
+  if (subcommand === "team" && args[1] === "connect") return parseTeamConnect(args.slice(2));
   if (subcommand && ["candidates", "memory", "export", "diagnostics", "audit", "team"].includes(subcommand)) {
     return parseManagement(args);
   }
   return { ok: false, error: `Unknown command: "${subcommand}". Use --help for available commands.` };
+}
+
+function parseTeamConnect(args: readonly string[]): ParseResult {
+  try {
+    const { values, positionals } = parseOptions({
+      args: [...args],
+      options: { project: { type: "string" }, repo: { type: "string" }, "timeout-ms": { type: "string" } },
+      allowPositionals: true,
+    });
+    if (positionals.length > 0) return { ok: false, error: "team connect does not accept positional arguments. Use --repo owner/name." };
+    const timeoutRaw = values["timeout-ms"];
+    const timeoutMs = timeoutRaw === undefined ? undefined : Number(timeoutRaw);
+    if (timeoutMs !== undefined && (!Number.isInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2_147_483_647)) {
+      return { ok: false, error: "--timeout-ms requires an integer between 1 and 2147483647." };
+    }
+    return {
+      ok: true,
+      value: {
+        command: "team-connect",
+        ...(values.project === undefined ? {} : { project: values.project }),
+        ...(values.repo === undefined ? {} : { repository: values.repo }),
+        ...(timeoutMs === undefined ? {} : { timeoutMs }),
+      },
+    };
+  } catch (error) {
+    if (error instanceof TypeError) return { ok: false, error: error.message };
+    throw error;
+  }
 }
 
 function isOutputFormat(value: string): value is OutputFormat {
@@ -253,6 +290,7 @@ Commands:
   export                    Export static memory files (or --preview without writes)
   diagnostics               List local diagnostic events
   audit                     List recent audit events
+  team connect              Guided GitHub.com Team connection (interactive)
   team configure | status   Configure or inspect GitHub Team mode
 
 Ingest options:
@@ -293,6 +331,11 @@ Management options:
   --host <host>             team configure: GitHub host (default: github.com)
   --owner <owner>           team configure: private repository owner (required)
   --repo <name>             team configure: private repository name (required)
+
+Team connect options:
+  --repo <owner/name|url>   Preselect a GitHub.com repository instead of picking one
+  --project <id>            Override the project ID
+  --timeout-ms <ms>         Request deadline (default: 1800000, or 30 minutes)
 
 Start the daemon with "openmembrane start" before using client commands.
 

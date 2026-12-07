@@ -10,6 +10,8 @@ import { createAuditRoutes } from "./routes/audit.js";
 import { createDiagnosticsRoutes } from "./routes/diagnostics.js";
 import { createGraphRoutes } from "./routes/graph.js";
 import { createExportRoutes } from "./routes/export.js";
+import { createTeamRoutes } from "./routes/team.js";
+import { createGitHubLoginLauncher, type GitHubLoginResult } from "./githubLogin.js";
 import { serveStatic } from "./static.js";
 import type { ReviewUiContext } from "./context.js";
 
@@ -40,7 +42,11 @@ export function isAllowedReviewOrigin(host: string | undefined, origin: string |
   return origin === undefined || origin === new URL(`http://${host}`).origin;
 }
 
-export function createReviewServer(ctx: ReviewUiContext): Server {
+export interface ReviewServerOptions {
+  launchGitHubLogin?: () => Promise<GitHubLoginResult>;
+}
+
+export function createReviewServer(ctx: ReviewUiContext, options: ReviewServerOptions = {}): Server {
   const router = new Router();
 
   // Register routes
@@ -50,6 +56,7 @@ export function createReviewServer(ctx: ReviewUiContext): Server {
   const diagnosticsRoutes = createDiagnosticsRoutes(ctx.project);
   const graphRoutes = createGraphRoutes(ctx.project);
   const exportRoutes = createExportRoutes(ctx.project);
+  const teamRoutes = createTeamRoutes(ctx.project, options.launchGitHubLogin ?? createGitHubLoginLauncher());
 
   router.get("/api/project", async () => ({ status: 200, body: { projectId: ctx.projectId } }));
   router.get("/api/memories", memoryRoutes.listMemories);
@@ -71,6 +78,12 @@ export function createReviewServer(ctx: ReviewUiContext): Server {
   router.post("/api/graph/relationships/remove", graphRoutes.removeRelationship);
   router.post("/api/export/preview", exportRoutes.preview);
   router.post("/api/export", exportRoutes.write);
+  router.get("/api/team/status", teamRoutes.status);
+  router.get("/api/team/onboarding", teamRoutes.onboarding);
+  router.get("/api/team/repositories", teamRoutes.repositories);
+  router.post("/api/team/validate", teamRoutes.validate);
+  router.post("/api/team/connect", teamRoutes.connect);
+  router.post("/api/team/login", teamRoutes.login);
 
   const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
     const host = req.headers.host;

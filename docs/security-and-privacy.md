@@ -61,6 +61,17 @@ is retained. Daemon GitHub Team authentication therefore requires the user's
 stored `gh` login rather than a shell-provided token. Other in-process
 surfaces retain their existing environment behavior.
 
+Guided GitHub Team connection (`openmembrane team connect` and the Review UI
+**Team repository** view) never collects credentials. Login is delegated to
+`gh auth login --hostname github.com --web`, started only after the user
+asks: the CLI runs it in the user's terminal, and the loopback Review UI
+opens a separate visible terminal window (single-flight with a cooldown) or
+shows the command to run manually. Before connecting, both surfaces disclose
+that `gh` authentication may grant access beyond the selected repository,
+that `gh` may store credentials in plain text without a system keyring, that
+OpenMembrane never reads or stores the token, and that cancelling does not
+revoke the login (`gh auth logout --hostname github.com`).
+
 Rule-based filters should detect:
 
 - API keys

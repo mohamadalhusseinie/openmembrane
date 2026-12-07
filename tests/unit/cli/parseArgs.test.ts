@@ -15,6 +15,14 @@ function expectError(result: ParseResult): string {
   return (result as { ok: false; error: string }).error;
 }
 
+describe("team connect", () => {
+  it("parses guided connection options", () => {
+    expect(expectOk(parseArgs(argv("team", "connect")))).toEqual({ command: "team-connect" });
+    expect(expectOk(parseArgs(argv("team", "connect", "--repo", "acme/memory", "--project", "p", "--timeout-ms", "5000"))))
+      .toEqual({ command: "team-connect", repository: "acme/memory", project: "p", timeoutMs: 5000 });
+  });
+});
+
 describe("ingest timeout options", () => {
   it("accepts a stable source session ID", () => {
     expect(expectOk(parseArgs(argv("ingest", "--stdin", "--session-id", "claude-session")))).toMatchObject({
@@ -230,6 +238,7 @@ describe("parseArgs", () => {
         ["export", "--targets", "invalid"], ["export", "--output-dir"], ["audit", "--limit", "NaN"],
         ["diagnostics", "--severity", "invalid"], ["team", "configure", "--owner", "team"],
         ["team", "status", "--unknown"], ["team", "invalid"], ["audit", "--output", "yaml"],
+        ["team", "connect", "extra"], ["team", "connect", "--timeout-ms", "0"], ["team", "connect", "--unknown"],
       ])("rejects malformed management command %j", (...args) => {
         expect(parseArgs(argv(...args)).ok).toBe(false);
       });

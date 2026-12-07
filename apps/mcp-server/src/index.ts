@@ -56,6 +56,12 @@ if (!result.ok) {
         await runManagement(cmd);
         break;
       }
+
+      case "team-connect": {
+        const { runTeamConnect } = await import("./cli/teamConnect");
+        process.exitCode = await runTeamConnect(cmd);
+        break;
+      }
     }
   } catch (error) {
     const { OpenMembraneClientError } = await import("@openmembrane/client");

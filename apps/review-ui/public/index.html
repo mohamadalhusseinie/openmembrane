@@ -232,6 +232,8 @@ FORM: Familiar developer-tool conventions, explicitly selected by the user; no d
     <button class="tab-btn" onclick="switchTab('stale')">Older memories</button>
     <button class="tab-btn" onclick="switchTab('graph')">Knowledge graph</button>
     <button class="tab-btn" onclick="switchTab('export')">Export files</button>
+    <span class="nav-group">Collaboration</span>
+    <button class="tab-btn" onclick="switchTab('team')">Team repository</button>
     <span class="nav-group">Troubleshooting</span>
     <button class="tab-btn" onclick="switchTab('audit')">Activity history</button>
     <button class="tab-btn" onclick="switchTab('diagnostics')">Diagnostics</button>
@@ -403,11 +405,31 @@ FORM: Familiar developer-tool conventions, explicitly selected by the user; no d
   <div id="export-content" aria-live="polite"></div>
 </div>
 
+<section id="tab-team" class="tab-content" aria-label="Team repository">
+  <p class="hint">Connect an existing private GitHub.com repository to share approved memories with your team. OpenMembrane uses your GitHub CLI (gh) login and never reads or stores your GitHub token.</p>
+  <h2>1. Prerequisites</h2>
+  <div id="team-prerequisites" aria-live="polite">Loading prerequisites...</div>
+  <h2>2. Choose a repository</h2>
+  <form class="review-form" id="team-search-form" onsubmit="event.preventDefault(); loadTeamRepositories(1)">
+    <label>Search your private repositories<input id="team-search" placeholder="memory"></label>
+    <div class="card-actions"><button class="btn" type="submit">Search</button></div>
+  </form>
+  <div id="team-repositories" aria-live="polite"></div>
+  <form class="review-form" onsubmit="event.preventDefault(); validateTeamRepository(this.elements.repository.value)">
+    <label>Or enter owner/name or a GitHub.com URL<input name="repository" required placeholder="acme/team-memory"></label>
+    <div class="card-actions"><button class="btn" type="submit">Check repository</button></div>
+  </form>
+  <h2>3. Review and connect</h2>
+  <div id="team-validation" aria-live="polite"><p class="hint">Select a repository to check it.</p></div>
+  <h2>Status</h2>
+  <div id="team-status" aria-live="polite"></div>
+</section>
+
 </main>
 <div id="toast-container" role="status" aria-live="polite"></div>
 
 <script>
-const tabsLoaded = { overview: false, memories: false, pending: false, audit: false, diagnostics: false, graph: false, stale: false, export: false };
+const tabsLoaded = { overview: false, memories: false, pending: false, audit: false, diagnostics: false, graph: false, stale: false, export: false, team: false };
 const memoryDrafts = new Map();
 const pendingMemoryMutations = new Map();
 let currentTab = 'overview';
@@ -421,6 +443,7 @@ const pageCopy = {
   stale: ['Older memories', 'Check whether older knowledge still reflects your project.'],
   graph: ['Knowledge graph', 'Explore connections between memories and their supporting evidence.'],
   export: ['Export files', 'Turn saved knowledge into static instructions for your coding tools.'],
+  team: ['Team repository', 'Connect a private GitHub.com repository to share memory with your team.'],
   audit: ['Activity history', 'Understand what changed and why.'],
   diagnostics: ['Diagnostics', 'Investigate problems with memory operations.'],
 };
@@ -458,6 +481,7 @@ function switchTab(name, focus = true) {
     else if (name === 'audit') loadAudit();
     else if (name === 'diagnostics') loadDiagnostics();
     else if (name === 'stale') loadStaleMemories();
+    else if (name === 'team') loadTeam();
   }
 }
 
@@ -913,6 +937,152 @@ async function exportMemories(preview, form) {
       `<details class="export-file" open><summary>${escapeHtml(file.path)} (${file.memoryCount} ${file.memoryCount === 1 ? 'memory' : 'memories'})</summary><pre>${escapeHtml(file.content)}</pre></details>`).join('');
   } catch (e) { target.textContent = e.message; }
   finally { buttons.forEach(button => { button.disabled = false; }); }
+}
+
+const teamDisclosures = [
+  'GitHub CLI authentication may grant access beyond the repository you select.',
+  'GitHub CLI may store credentials in plain text when no system keyring is available.',
+  'OpenMembrane never reads, stores, or transmits your GitHub token; gh performs all GitHub requests.',
+  'Cancelling does not revoke the gh login. Run "gh auth logout --hostname github.com" to remove it.',
+];
+let teamOnboarding = null;
+let teamRequest = 0;
+let teamValidated = null;
+
+function teamDisclosureHtml() {
+  return `<ul class="hint">${teamDisclosures.map(line => `<li>${escapeHtml(line)}</li>`).join('')}</ul>`;
+}
+
+async function loadTeam() {
+  const request = ++teamRequest;
+  const target = document.getElementById('team-prerequisites');
+  target.textContent = 'Loading prerequisites...';
+  try {
+    const status = await apiRequest('/api/team/onboarding');
+    if (request !== teamRequest) return;
+    teamOnboarding = status;
+    const tool = (name, info) => `<li>${name}: ${info.available ? 'available' + (info.version ? ' (' + escapeHtml(info.version) + ')' : '') : '<strong>missing</strong>'}</li>`;
+    target.innerHTML = `<ul>${tool('GitHub CLI', status.gh)}${tool('Git', status.git)}
+      <li>GitHub.com login: ${status.authenticated ? 'signed in' + (status.account ? ' as ' + escapeHtml(status.account) : '') : '<strong>not signed in</strong>'}</li>
+      ${status.connection ? `<li>Current team repository: ${escapeHtml(status.connection.repository.owner + '/' + status.connection.repository.name)}</li>` : ''}</ul>
+      ${!status.gh.available || !status.git.available ? '<p class="hint">Install GitHub CLI (https://cli.github.com) and Git, then refresh this view.</p>' : ''}
+      ${status.gh.available && !status.authenticated ? `<p>Sign in with GitHub CLI to continue.</p>${teamDisclosureHtml()}
+        <div class="card-actions"><button class="btn btn-primary" type="button" onclick="launchGitHubLogin(this)">Sign in with GitHub CLI</button>
+        <button class="btn" type="button" onclick="loadTeam()">I have signed in</button></div>
+        <p class="hint">Or run <code>${escapeHtml(status.loginCommand)}</code> in a terminal.</p>` : ''}`;
+    document.getElementById('team-search-form').hidden = !status.authenticated;
+    if (status.authenticated) await loadTeamRepositories(1);
+    else document.getElementById('team-repositories').innerHTML = '';
+    await loadTeamStatus();
+  } catch (error) {
+    if (request !== teamRequest) return;
+    target.innerHTML = errorHtml(error, 'loadTeam()');
+  }
+}
+
+async function launchGitHubLogin(button) {
+  button.disabled = true;
+  try {
+    const result = await apiRequest('/api/team/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    showToast(result.kind === 'launched'
+      ? 'A terminal opened with GitHub CLI login. Complete it, then choose "I have signed in".'
+      : result.kind === 'already_running'
+        ? 'GitHub CLI login was already started. Complete it in the open terminal.'
+        : 'Could not open a terminal. Run "' + result.command + '" yourself.', result.kind === 'manual' ? 'error' : 'success');
+  } catch (error) { showToast(error.message, 'error'); }
+  finally { button.disabled = false; }
+}
+
+let teamRepositoriesRequest = 0;
+async function loadTeamRepositories(page) {
+  const request = ++teamRepositoriesRequest;
+  const target = document.getElementById('team-repositories');
+  const query = document.getElementById('team-search').value.trim();
+  const params = new URLSearchParams({ page: String(page) });
+  if (query) params.set('q', query);
+  target.textContent = 'Loading repositories...';
+  try {
+    const result = await apiRequest('/api/team/repositories?' + params);
+    if (request !== teamRepositoriesRequest) return;
+    if (result.kind !== 'listed') { target.innerHTML = `<p class="hint">${escapeHtml(result.message || 'Repositories are unavailable.')}</p>`; return; }
+    target.innerHTML = (result.repositories.length
+      ? `<ul class="team-repositories">${result.repositories.map(repo => {
+        const fullName = repo.owner + '/' + repo.name;
+        const notes = [repo.archived ? 'archived' : '', repo.canPush ? '' : 'read-only'].filter(Boolean).join(', ');
+        return `<li><button class="btn" type="button" data-repository="${escapeHtml(fullName)}" onclick="validateTeamRepository(this.dataset.repository)">${escapeHtml(fullName)}</button>${notes ? ` <span class="hint">${notes}</span>` : ''}</li>`;
+      }).join('')}</ul>`
+      : '<p class="hint">No private repositories on this page. Enter owner/name below if you know it.</p>') +
+      `<div class="card-actions">${page > 1 ? `<button class="btn" type="button" onclick="loadTeamRepositories(${page - 1})">Previous page</button>` : ''}
+        ${result.nextPage ? `<button class="btn" type="button" onclick="loadTeamRepositories(${result.nextPage})">Next page</button>` : ''}</div>`;
+  } catch (error) {
+    if (request !== teamRepositoriesRequest) return;
+    target.innerHTML = errorHtml(error, `loadTeamRepositories(${page})`);
+  }
+}
+
+let teamValidationRequest = 0;
+async function validateTeamRepository(repository) {
+  const request = ++teamValidationRequest;
+  const target = document.getElementById('team-validation');
+  teamValidated = null;
+  target.textContent = 'Checking ' + repository + '...';
+  try {
+    const result = await apiRequest('/api/team/validate', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ repository }),
+    });
+    if (request !== teamValidationRequest) return;
+    if (result.kind !== 'valid') {
+      target.innerHTML = `<div class="empty" role="alert"><strong>Cannot use ${escapeHtml(repository)}</strong>${escapeHtml(result.message)}</div>`;
+      return;
+    }
+    teamValidated = result.repository;
+    const fullName = result.repository.owner + '/' + result.repository.name;
+    const current = teamOnboarding && teamOnboarding.connection ? teamOnboarding.connection.repository : null;
+    const replacing = current && (current.owner + '/' + current.name).toLowerCase() !== fullName.toLowerCase();
+    target.innerHTML = `<p><strong>${escapeHtml(fullName)}</strong> (default branch ${escapeHtml(result.repository.defaultBranch)})</p>
+      <p class="hint">${result.state === 'empty'
+        ? 'The repository is empty. OpenMembrane initializes it with the first accepted team memory.'
+        : 'The repository is already initialized for this OpenMembrane project.'}</p>
+      ${teamDisclosureHtml()}
+      ${replacing ? `<p role="alert">This project is currently connected to ${escapeHtml(current.owner + '/' + current.name)}. Connecting replaces it.</p>` : ''}
+      <div class="card-actions"><button class="btn btn-primary" type="button" onclick="connectTeamRepository(this, ${replacing ? 'true' : 'false'})">${replacing ? 'Replace and connect' : 'Connect repository'}</button></div>`;
+  } catch (error) {
+    if (request !== teamValidationRequest) return;
+    target.innerHTML = errorHtml(error, 'validateTeamRepository(' + escapeHtml(JSON.stringify(repository)) + ')');
+  }
+}
+
+async function connectTeamRepository(button, replacing) {
+  if (!teamValidated) return;
+  const fullName = teamValidated.owner + '/' + teamValidated.name;
+  if (replacing && !window.confirm('Replace the current team repository with ' + fullName + '?')) return;
+  button.disabled = true;
+  try {
+    const result = await apiRequest('/api/team/connect', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ repository: { host: 'github.com', owner: teamValidated.owner, name: teamValidated.name }, ...(replacing ? { confirmReplace: true } : {}) }),
+    });
+    if (result.kind === 'rejected') { showToast(result.message, 'error'); return; }
+    showToast(result.kind === 'unchanged' ? 'The project was already connected to ' + fullName + '.' : 'Connected to ' + fullName + '.', 'success');
+    document.getElementById('team-validation').innerHTML = '';
+    teamValidated = null;
+    await loadTeam();
+  } catch (error) { showToast(error.message, 'error'); }
+  finally { button.disabled = false; }
+}
+
+async function loadTeamStatus() {
+  const target = document.getElementById('team-status');
+  try {
+    const status = await apiRequest('/api/team/status');
+    const connected = status.mode === 'github_team' && status.repository;
+    const row = (label, value) => `<li>${label}: ${value}</li>`;
+    target.innerHTML = `<ul>
+      ${row('Authenticated', teamOnboarding && teamOnboarding.authenticated ? 'yes' : 'no')}
+      ${row('Connected', connected ? 'yes (' + escapeHtml(status.repository.owner + '/' + status.repository.name) + ')' : 'no')}
+      ${row('Repository initialized', status.repositoryInitialized ? 'yes' : connected ? 'not yet (initialized with the first accepted team memory)' : 'no')}
+      ${row('Shared memory available', status.repositoryInitialized ? 'yes' : 'not yet')}</ul>`;
+  } catch (error) { target.innerHTML = errorHtml(error, 'loadTeamStatus()'); }
 }
 
 function showToast(message, type) {

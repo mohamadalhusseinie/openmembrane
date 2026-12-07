@@ -265,7 +265,7 @@ function repositoryView(input: { isPrivate: boolean; defaultBranch?: string | nu
     stdout: JSON.stringify({
       nameWithOwner: "team/project-memory",
       isPrivate: input.isPrivate,
-      defaultBranch: input.defaultBranch === null ? null : { name: input.defaultBranch ?? "main" },
+      defaultBranchRef: input.defaultBranch === null ? null : { name: input.defaultBranch ?? "main" },
       url: "https://github.example.test/team/project-memory",
     }),
     stderr: "",
@@ -320,7 +320,7 @@ function addGitHubChecks(runner: ExpectedCommandRunner, view: CommandResult): vo
   runner.respond("gh", ["auth", "status", "--hostname", "github.example.test"], success());
   runner.respond(
     "gh",
-    ["repo", "view", "github.example.test/team/project-memory", "--json", "nameWithOwner,isPrivate,defaultBranch,url"],
+    ["repo", "view", "github.example.test/team/project-memory", "--json", "nameWithOwner,isPrivate,defaultBranchRef,url"],
     view,
   );
 }
@@ -678,7 +678,7 @@ describe("GitHubTeamService.configure", () => {
     runner.respondSequence("gh", ["auth", "status", "--hostname", "github.example.test"], [success(), success()]);
     runner.respondSequence(
       "gh",
-      ["repo", "view", "github.example.test/team/project-memory", "--json", "nameWithOwner,isPrivate,defaultBranch,url"],
+      ["repo", "view", "github.example.test/team/project-memory", "--json", "nameWithOwner,isPrivate,defaultBranchRef,url"],
       [repositoryView({ isPrivate: true }), repositoryView({ isPrivate: true })],
     );
     const checkoutPath = join(storageDir, "collaboration", "repos", "project-a");

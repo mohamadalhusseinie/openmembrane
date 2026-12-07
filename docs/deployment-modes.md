@@ -34,6 +34,41 @@ repository host, but GitHub Enterprise Server is not formally supported. The
 selected repository must be dedicated, private, and either empty or already
 initialized by OpenMembrane.
 
+### Connecting a repository
+
+The guided flow (`openmembrane team connect` in a terminal, or **Team
+repository** in the Review UI) connects only GitHub.com repositories and never
+creates repositories:
+
+1. Prerequisites: `gh` and `git` must be installed. If `gh` is not signed in to
+   github.com, the flow offers `gh auth login --hostname github.com --web`.
+   The CLI runs it in the current terminal after consent; the Review UI opens
+   it in a separate terminal window (or shows the command to run manually).
+2. Selection: pick from your private repositories (archived and read-only
+   ones are flagged; search filters the current page), or enter `owner/name`
+   or a GitHub URL.
+3. Validation: the repository must be reachable, private, not archived,
+   writable, and either empty or initialized for the same OpenMembrane
+   project ID. Names are matched case-insensitively and stored with GitHub's
+   canonical owner and name.
+4. Confirmation: the flow shows the authentication disclosures below. Switching
+   from another connected repository requires explicit replacement
+   confirmation and is refused while publication proposals remain unresolved.
+5. Status: the flow reports whether `gh` is authenticated, the project is
+   connected, the repository is initialized, and shared memory is available.
+   An empty repository is initialized with the first accepted team memory.
+
+Disclosures shown before connecting:
+
+- `gh` authentication may grant access beyond the selected repository.
+- `gh` may store credentials in plain text when no system keyring is available.
+- OpenMembrane never reads, stores, or transmits the GitHub token.
+- Cancelling does not revoke the `gh` login; run
+  `gh auth logout --hostname github.com` to remove it.
+
+`openmembrane team configure` remains the non-interactive alternative for
+scripts and other hosts.
+
 GitHub Team does not sync pending candidates, raw transcripts, source excerpts,
 diagnostics, or credentials. It is not a replacement for the local store and
 does not change Local Private's default behavior.
