@@ -159,6 +159,9 @@ export class OpenMembraneClient {
   supersedeMemory(input: ClientRequest<"supersedeMemory">): Promise<EndpointResponse<"supersedeMemory">> { return this.call("supersedeMemory", input); }
   reviewStaleMemories(input: ClientRequest<"reviewStaleMemories"> = {}): Promise<EndpointResponse<"reviewStaleMemories">> { return this.call("reviewStaleMemories", input); }
   exportStaticMemoryFiles(input: ClientRequest<"exportStaticMemoryFiles"> = {}): Promise<EndpointResponse<"exportStaticMemoryFiles">> { return this.call("exportStaticMemoryFiles", input); }
+  approveKnowledgeGateRule(input: ClientRequest<"approveKnowledgeGateRule">): Promise<EndpointResponse<"approveKnowledgeGateRule">> { return this.call("approveKnowledgeGateRule", input); }
+  revokeKnowledgeGateRule(input: ClientRequest<"revokeKnowledgeGateRule">): Promise<EndpointResponse<"revokeKnowledgeGateRule">> { return this.call("revokeKnowledgeGateRule", input); }
+  supersedeKnowledgeGateRule(input: ClientRequest<"supersedeKnowledgeGateRule">): Promise<EndpointResponse<"supersedeKnowledgeGateRule">> { return this.call("supersedeKnowledgeGateRule", input); }
   getDiagnostics(input: ClientRequest<"getDiagnostics"> = {}): Promise<EndpointResponse<"getDiagnostics">> { return this.call("getDiagnostics", input); }
   listAuditLog(input: ClientRequest<"listAuditLog"> = {}): Promise<EndpointResponse<"listAuditLog">> { return this.call("listAuditLog", input); }
   getKnowledgeGraph(input: ClientRequest<"getKnowledgeGraph"> = {}): Promise<EndpointResponse<"getKnowledgeGraph">> { return this.call("getKnowledgeGraph", input); }

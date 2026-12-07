@@ -239,8 +239,38 @@ describe("parseArgs", () => {
         ["diagnostics", "--severity", "invalid"], ["team", "configure", "--owner", "team"],
         ["team", "status", "--unknown"], ["team", "invalid"], ["audit", "--output", "yaml"],
         ["team", "connect", "extra"], ["team", "connect", "--timeout-ms", "0"], ["team", "connect", "--unknown"],
+        ["gate", "approve"], ["gate", "approve", "mem", "--regex-flags", "i"], ["gate", "approve", "mem", "--level", "enforceable"],
+        ["gate", "revoke", "rule_1"], ["gate", "supersede", "rule_1"], ["gate", "invalid"],
+        ["gate", "validate", "extra"], ["gate", "validate", "--ref", "--upload-pack=x"], ["gate", "validate", "--ref=-x"],
+        ["gate", "validate", "--ref", "main", "--file", "gate.json"],
       ])("rejects malformed management command %j", (...args) => {
         expect(parseArgs(argv(...args)).ok).toBe(false);
+      });
+
+      it("maps knowledge gate commands to explicit daemon requests", () => {
+        expect(parseArgs(argv("gate", "approve", "mem_1"))).toMatchObject({
+          ok: true, value: { command: "manage", operation: "approveKnowledgeGateRule", input: { memoryId: "mem_1" } },
+        });
+        const advisory = parseArgs(argv("gate", "approve", "mem_1"));
+        expect(advisory.ok && advisory.value.command === "manage" ? advisory.value.input : undefined).not.toHaveProperty("level");
+        expect(parseArgs(argv(
+          "gate", "approve", "mem_1", "--paths", "src/**, apps/**", "--enforceable",
+          "--forbidden-regex", "console\\.log", "--regex-flags", "i", "--preview",
+        ))).toMatchObject({
+          ok: true, value: { input: {
+            memoryId: "mem_1", paths: ["src/**", "apps/**"], level: "enforceable", preview: true,
+            assertion: { kind: "forbidden_regex", pattern: "console\\.log", flags: "i" },
+          } },
+        });
+        expect(parseArgs(argv("gate", "revoke", "rule_1", "--reason", "Obsolete"))).toMatchObject({
+          ok: true, value: { operation: "revokeKnowledgeGateRule", input: { ruleId: "rule_1", reason: "Obsolete" } },
+        });
+        expect(parseArgs(argv("gate", "supersede", "rule_1", "--replacement-id", "rule_2"))).toMatchObject({
+          ok: true, value: { operation: "supersedeKnowledgeGateRule", input: { ruleId: "rule_1", replacementRuleId: "rule_2" } },
+        });
+        expect(parseArgs(argv("gate", "validate", "--ref", "origin/main", "--output", "json"))).toEqual({
+          ok: true, value: { command: "gate-validate", ref: "origin/main", file: undefined, output: "json" },
+        });
       });
 
       it.each([["context", "--type", "invalid"], ["context", "--scope", "invalid"], ["ingest", "--stdin", "--output", "yaml"]])(

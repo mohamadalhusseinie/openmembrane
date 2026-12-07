@@ -62,6 +62,12 @@ if (!result.ok) {
         process.exitCode = await runTeamConnect(cmd);
         break;
       }
+
+      case "gate-validate": {
+        const { runGateValidate } = await import("./cli/gate");
+        process.exitCode = await runGateValidate(cmd);
+        break;
+      }
     }
   } catch (error) {
     const { OpenMembraneClientError } = await import("@openmembrane/client");

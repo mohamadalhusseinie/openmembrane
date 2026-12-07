@@ -41,7 +41,8 @@ export interface HelpCommand {
 export type ManagementOperation = "listMemoryCandidates" | "approveMemoryCandidate" | "rejectMemoryCandidate"
   | "approveAllCandidates" | "rejectAllCandidates" | "updateMemory" | "supersedeMemory"
   | "reviewStaleMemories" | "exportStaticMemoryFiles" | "getDiagnostics" | "listAuditLog"
-  | "configureGitHubTeamMode" | "getCollaborationStatus";
+  | "configureGitHubTeamMode" | "getCollaborationStatus"
+  | "approveKnowledgeGateRule" | "revokeKnowledgeGateRule" | "supersedeKnowledgeGateRule";
 
 export interface ManagementCommand {
   readonly command: "manage";
@@ -58,8 +59,15 @@ export interface TeamConnectCommand {
   readonly timeoutMs?: number;
 }
 
+export interface GateValidateCommand {
+  readonly command: "gate-validate";
+  readonly ref?: string | undefined;
+  readonly file?: string | undefined;
+  readonly output: OutputFormat;
+}
+
 export type CliCommand = ServeCommand | McpCommand | DaemonCommand | IngestCommand | ContextCommand | HelpCommand | ManagementCommand
-  | TeamConnectCommand;
+  | TeamConnectCommand | GateValidateCommand;
 
 export interface ParseError {
   readonly ok: false;
@@ -164,7 +172,11 @@ export function parseArgs(argv: readonly string[]): ParseResult {
   }
 
   if (subcommand === "team" && args[1] === "connect") return parseTeamConnect(args.slice(2));
-  if (subcommand && ["candidates", "memory", "export", "diagnostics", "audit", "team"].includes(subcommand)) {
+  if (subcommand === "gate" && args[1] === "validate") {
+    return parseGateValidate(args.slice(2));
+  }
+
+  if (subcommand && ["candidates", "memory", "export", "diagnostics", "audit", "team", "gate"].includes(subcommand)) {
     return parseManagement(args);
   }
   return { ok: false, error: `Unknown command: "${subcommand}". Use --help for available commands.` };
@@ -198,6 +210,28 @@ function parseTeamConnect(args: readonly string[]): ParseResult {
   }
 }
 
+function parseGateValidate(args: readonly string[]): ParseResult {
+  try {
+    const { values, positionals } = parseOptions({
+      args: [...args],
+      options: { ref: { type: "string" }, file: { type: "string" }, output: { type: "string" } },
+      allowPositionals: true,
+    });
+    if (positionals.length > 0) return { ok: false, error: "gate validate does not accept positional arguments." };
+    if (values.ref !== undefined && values.file !== undefined) return { ok: false, error: "gate validate accepts --ref or --file, not both." };
+    if (values.ref !== undefined && (values.ref.trim() === "" || values.ref.startsWith("-"))) {
+      return { ok: false, error: "--ref requires a git revision that does not start with \"-\"." };
+    }
+    if (values.file !== undefined && values.file.trim() === "") return { ok: false, error: "--file requires a non-empty path." };
+    const output = values.output ?? "text";
+    if (!isOutputFormat(output)) return { ok: false, error: "Invalid output format. Must be one of: text, json, markdown" };
+    return { ok: true, value: { command: "gate-validate", ref: values.ref, file: values.file, output } };
+  } catch (error) {
+    if (error instanceof TypeError) return { ok: false, error: error.message };
+    throw error;
+  }
+}
+
 function isOutputFormat(value: string): value is OutputFormat {
   return value === "text" || value === "json" || value === "markdown";
 }
@@ -211,9 +245,9 @@ function isMemoryScope(value: string): value is MemoryScope {
 }
 
 function parseManagement(args: readonly string[]): ParseResult {
-  const grouped = args[0] === "candidates" || args[0] === "memory" || args[0] === "team";
+  const grouped = args[0] === "candidates" || args[0] === "memory" || args[0] === "team" || args[0] === "gate";
   const key = grouped ? `${args[0]} ${args[1] ?? ""}` : args[0] ?? "";
-  const operations: Record<string, { name: ManagementOperation; flags?: string[]; id?: "candidateId" | "memoryId" }> = {
+  const operations: Record<string, { name: ManagementOperation; flags?: string[]; id?: "candidateId" | "memoryId" | "ruleId" }> = {
     "candidates list": { name: "listMemoryCandidates", flags: ["limit"] },
     "candidates approve": { name: "approveMemoryCandidate", id: "candidateId" },
     "candidates reject": { name: "rejectMemoryCandidate", id: "candidateId", flags: ["reason"] },
@@ -227,12 +261,16 @@ function parseManagement(args: readonly string[]): ParseResult {
     audit: { name: "listAuditLog", flags: ["limit"] },
     "team configure": { name: "configureGitHubTeamMode", flags: ["host", "owner", "repo"] },
     "team status": { name: "getCollaborationStatus" },
+    "gate approve": { name: "approveKnowledgeGateRule", id: "memoryId", flags: ["paths", "enforceable", "forbidden-regex", "regex-flags", "preview"] },
+    "gate revoke": { name: "revokeKnowledgeGateRule", id: "ruleId", flags: ["reason", "preview"] },
+    "gate supersede": { name: "supersedeKnowledgeGateRule", id: "ruleId", flags: ["replacement-id", "reason", "preview"] },
   };
   const operation = operations[key];
   if (!operation) return { ok: false, error: `Unknown command: "${key}". Use --help for available commands.` };
+  const booleanFlags = ["preview", "include-confidential", "enforceable"];
   const options: Record<string, { type: "string" | "boolean" }> = {};
   for (const flag of ["project", "output", "timeout-ms", ...(operation.flags ?? [])]) {
-    options[flag] = { type: flag === "preview" || flag === "include-confidential" ? "boolean" : "string" };
+    options[flag] = { type: booleanFlags.includes(flag) ? "boolean" : "string" };
   }
   try {
     const { values, positionals } = parseOptions({ args: args.slice(grouped ? 2 : 1), options, allowPositionals: true });
@@ -248,15 +286,23 @@ function parseManagement(args: readonly string[]): ParseResult {
     if (values.project !== undefined) input.projectId = values.project;
     if (operation.id) input[operation.id] = positionals[0];
     const fields: Record<string, string> = {
-      "replacement-id": "replacementId", "stale-after-months": "staleAfterMonths",
+      "replacement-id": operation.name === "supersedeKnowledgeGateRule" ? "replacementRuleId" : "replacementId",
+      "stale-after-months": "staleAfterMonths",
       "output-dir": "outputDir", "include-confidential": "includeConfidential",
     };
     for (const flag of operation.flags ?? []) {
       const value = values[flag];
-      if (value === undefined || ["host", "owner", "repo"].includes(flag)) continue;
+      if (value === undefined || ["host", "owner", "repo", "enforceable", "forbidden-regex", "regex-flags"].includes(flag)) continue;
       input[fields[flag] ?? flag] = flag === "limit" || flag === "stale-after-months"
-        ? Number(value) : (flag === "tags" || flag === "targets") && typeof value === "string"
+        ? Number(value) : (flag === "tags" || flag === "targets" || flag === "paths") && typeof value === "string"
           ? value.split(",").map((item) => item.trim()).filter(Boolean) : value;
+    }
+    if (operation.name === "approveKnowledgeGateRule") {
+      const pattern = values["forbidden-regex"];
+      const flags = values["regex-flags"];
+      if (flags !== undefined && pattern === undefined) return { ok: false, error: "--regex-flags requires --forbidden-regex." };
+      if (values.enforceable === true) input.level = "enforceable";
+      if (pattern !== undefined) input.assertion = { kind: "forbidden_regex", pattern, ...(flags !== undefined ? { flags } : {}) };
     }
     if (operation.name === "configureGitHubTeamMode") {
       input.repository = { host: values.host ?? "github.com", owner: values.owner, name: values.repo };
@@ -292,6 +338,9 @@ Commands:
   audit                     List recent audit events
   team connect              Guided GitHub.com Team connection (interactive)
   team configure | status   Configure or inspect GitHub Team mode
+  gate approve <memoryId> | revoke <ruleId> | supersede <ruleId>
+                            Explicitly manage openmembrane/knowledge-gate.json
+  gate validate             Validate the knowledge-gate snapshot locally (no daemon)
 
 Ingest options:
   --file <path>             Path to session transcript file
@@ -336,6 +385,17 @@ Team connect options:
   --repo <owner/name|url>   Preselect a GitHub.com repository instead of picking one
   --project <id>            Override the project ID
   --timeout-ms <ms>         Request deadline (default: 1800000, or 30 minutes)
+
+Knowledge gate options:
+  --paths <a,b>             gate approve: repo-relative path globs the rule applies to
+  --enforceable             gate approve: approve as enforceable (requires --forbidden-regex)
+  --forbidden-regex <re>    gate approve: verifiable assertion; matching changes fail
+  --regex-flags <flags>     gate approve: regex flags from "imsu"
+  --reason <text>           gate revoke (required) or gate supersede
+  --replacement-id <id>     gate supersede: replacement rule ID (required)
+  --preview                 gate approve | revoke | supersede: show the snapshot without writing
+  --ref <git-rev>           gate validate: read the snapshot at a git revision (e.g. PR base)
+  --file <path>             gate validate: read a snapshot file instead of the working tree
 
 Start the daemon with "openmembrane start" before using client commands.
 

@@ -11,5 +11,8 @@ export type {
   RejectMemoryCandidateInput, RememberInput, ReviewStaleMemoriesInput,
   SearchMemoryInput, SupersedeMemoryInput, UpdateMemoryInput, ValidateGitHubRepositoryInput,
 } from "./operations";
+export type {
+  ApproveKnowledgeGateRuleInput, KnowledgeGateUpdateResult, RevokeKnowledgeGateRuleInput, SupersedeKnowledgeGateRuleInput,
+} from "./knowledgeGate";
 export { ExecFileCommandRunner, GitHubCli } from "./collaboration/GitHubCli";
 export type { CommandRunner } from "./collaboration/GitHubCli";
