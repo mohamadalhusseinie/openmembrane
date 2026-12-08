@@ -1336,7 +1336,16 @@ describe("GitHubTeamService refreshBeforeRetrieval", () => {
     const { service, collaborationStore, memoryStore } = createService(storageDir, runner);
     await collaborationStore.saveProjectConfig(githubProjectConfig(storageDir));
     await memoryStore.save({ ...acceptedMemory({ id: "mem_old", content: "Use pnpm for package management." }), source: { kind: "import", tool: "github" } });
-    await memoryStore.save(acceptedMemory({ id: "mem_new", content: "Use yarn for package management." }));
+    const repository = {
+      runId: "run_1", evidenceClassification: "documented_intent" as const, filePath: "package.json", startLine: 2, endLine: 2,
+      snapshotCommit: "a".repeat(40), observedAt: configuredAt, evidenceHash: "b".repeat(64), userEditedAt: configuredAt,
+      attribution: "line_history" as const, historyStatus: "available" as const, commits: [],
+      pullRequestStatus: "not_requested" as const, pullRequests: [],
+    };
+    await memoryStore.save({
+      ...acceptedMemory({ id: "mem_new", content: "Use yarn for package management." }),
+      source: { kind: "import", tool: "repository-bootstrap", repository },
+    });
     await memoryStore.supersede("project-a", "mem_new");
     await collaborationStore.saveProposal({
       ...existingOpenProposal(),
@@ -1347,7 +1356,7 @@ describe("GitHubTeamService refreshBeforeRetrieval", () => {
     await service.refreshBeforeRetrieval("project-a");
 
     await expect(memoryStore.list("project-a")).resolves.toEqual([
-      expect.objectContaining({ id: "mem_new", status: "active", source: { kind: "import", tool: "github" } }),
+      expect.objectContaining({ id: "mem_new", status: "active", source: { kind: "import", tool: "github", repository } }),
     ]);
     await expect(memoryStore.findById("project-a", "mem_old")).resolves.toMatchObject({ status: "superseded" });
     await expect(collaborationStore.getProposal("project-a", "mem_new")).resolves.toMatchObject({ state: "active" });

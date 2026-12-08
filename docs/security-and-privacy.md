@@ -171,7 +171,9 @@ project root; links, junctions, traversal, absolute or ineligible paths,
 binary, oversized and concurrently changing files are reported as
 `unavailable` instead of being read. Changed or missing evidence is shown as
 unverified, and user edits are marked so reviewers do not mistake edited
-wording for what the original evidence supported.
+wording for what the original evidence supported. Edited proposal content is
+re-checked for secrets and against the same content policy as extracted
+candidates before it is stored.
 
 Raw source and transient evidence excerpts are not persisted. Local provenance
 contains repository-relative file/line coordinates, commit hashes/times, an
@@ -182,7 +184,9 @@ identity and commit hashes via `gh`, and uses the project's cwd with the
 daemon's existing credential-environment filtering. No raw source is sent to
 GitHub by that lookup. Shallow or unavailable attribution is visible rather
 than guessed. Pending proposals and provenance stay local; the existing GitHub
-Team accepted-memory format excludes source metadata.
+Team accepted-memory format excludes source metadata. When a shared memory is
+imported over a local bootstrapped memory with identical content, its local
+provenance is kept; it is dropped if the shared content differs.
 
 ## Deployment-Mode Positioning
 

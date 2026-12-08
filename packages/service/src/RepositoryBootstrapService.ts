@@ -57,7 +57,7 @@ export class RepositoryBootstrapService {
     runner: CommandRunner,
   ) {
     this.store = new RepositoryBootstrapStore(project.storageDir, project.defaultProjectId, project.projectRoot, project.storageBackend);
-    this.scanner = new RepositoryScanner(project.projectRoot, runner);
+    this.scanner = new RepositoryScanner(project.projectRoot, runner, project.storageDir);
     const rootKey = process.platform === "win32" ? project.projectRoot.toLowerCase() : project.projectRoot;
     this.scopeKey = createHash("sha256").update(JSON.stringify([project.defaultProjectId, rootKey])).digest("hex");
   }
@@ -319,8 +319,14 @@ export class RepositoryBootstrapService {
         ...(status.omittedFiles > 0 ? { preview_limit: status.omittedFiles } : {}),
       },
     };
-    await this.saveRecord(record);
+    // Claim ownership first so concurrent status reads never reconcile this live run as interrupted.
     this.active = true;
+    try {
+      await this.saveRecord(record);
+    } catch (error) {
+      this.active = false;
+      throw error;
+    }
     return { record };
   }
 
@@ -417,11 +423,13 @@ export class RepositoryBootstrapService {
         const history = !workingFile || matchesSnapshot
           ? await this.scanner.history(snapshot, path, startLine, endLine)
           : { historyStatus: "unavailable" as const, commits: [] };
+        if (signal.aborted) return;
         const prs: NonNullable<MemoryCandidate["source"]["repository"]>["pullRequests"] = [];
         let pullRequestStatus: "resolved" | "not_requested" | "unavailable" = record.lookupPullRequests ? "resolved" : "not_requested";
         if (record.lookupPullRequests) {
           if (history.commits.length === 0) pullRequestStatus = "unavailable";
           for (const commit of history.commits) {
+            if (signal.aborted) return;
             let lookup = prCache.get(commit.sha);
             if (!lookup) {
               lookup = await this.scanner.pullRequests(commit.sha);

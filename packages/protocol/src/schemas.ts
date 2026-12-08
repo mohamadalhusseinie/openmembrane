@@ -260,12 +260,19 @@ export const approveAllResponseSchema = z.object({
   skipped: z.array(z.object({ candidateId: text, reason: z.string() })),
 });
 export const rejectAllRequestSchema = projectRequestSchema.extend({ reason: text.optional(), runId: text.optional() });
-export const updateMemoryCandidateRequestSchema = projectRequestSchema.extend({
+const updateMemoryCandidateFields = projectRequestSchema.extend({
   candidateId: text, runId: text, expectedUpdatedAt: text,
   content: text.optional(), type: z.enum(memoryTypes).optional(), scope: z.enum(memoryScopes).optional(),
   reason: z.string().max(4000).optional(), tags: z.array(text).max(100).optional(),
-}).refine(input => input.content !== undefined || input.type !== undefined || input.scope !== undefined ||
-  input.reason !== undefined || input.tags !== undefined, "Provide at least one proposal field to update.");
+});
+const hasCandidateEdit = (input: { content?: string | undefined; type?: string | undefined; scope?: string | undefined; reason?: string | undefined; tags?: string[] | undefined }): boolean =>
+  input.content !== undefined || input.type !== undefined || input.scope !== undefined || input.reason !== undefined || input.tags !== undefined;
+export const updateMemoryCandidateRequestSchema = updateMemoryCandidateFields
+  .refine(hasCandidateEdit, "Provide at least one proposal field to update.");
+// Zod rejects .omit() on refined objects, so the route-input schema is derived before refining.
+export const updateMemoryCandidateInputSchema = updateMemoryCandidateFields
+  .omit({ projectRoot: true, projectId: true, storageDir: true, storageBackend: true, candidateId: true })
+  .refine(hasCandidateEdit, "Provide at least one proposal field to update.");
 export const rejectAllResponseSchema = z.object({ projectId: text, rejectedCount: count });
 export const updateMemoryRequestSchema = projectRequestSchema.extend({
   memoryId: text, content: text.optional(), type: z.enum(memoryTypes).optional(),

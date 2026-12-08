@@ -72,6 +72,20 @@ describe("MemoryApprovalService", () => {
       await expect(memoryStore.findById("project-a", "mem_old")).resolves.toMatchObject({ status: "active" });
     });
 
+    it("applies policy validation to edited repository proposal content", async () => {
+      const { service, pendingCandidateStore } = await createService();
+      const saved = candidate({
+        id: "cand_bootstrap", content: "Orders allow at most ten items.",
+        source: { ...repositorySource, repository: { ...repositorySource.repository, runId: "run_1" } },
+      });
+      await pendingCandidateStore.save(saved);
+
+      await expect(service.updateRepositoryCandidate("project-a", {
+        candidateId: "cand_bootstrap", runId: "run_1", expectedUpdatedAt: saved.updatedAt, content: "x".repeat(1001),
+      })).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+      await expect(pendingCandidateStore.findById("project-a", "cand_bootstrap")).resolves.toMatchObject({ content: "Orders allow at most ten items." });
+    });
+
     it("throws CANDIDATE_NOT_FOUND when candidate does not exist", async () => {
       const { service } = await createService();
       await expect(service.approve("project-a", "cand_nonexistent")).rejects.toThrow(OpenMembraneError);

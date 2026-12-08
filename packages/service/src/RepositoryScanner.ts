@@ -32,10 +32,36 @@ export function eligible(path: string): boolean {
 }
 
 export class RepositoryScanner {
-  constructor(private readonly root: string, private readonly runner: CommandRunner) {}
+  private storagePrefix: Promise<string | undefined> | undefined;
+
+  /** `storageDir` is excluded from discovery and reads when it lies inside the project root. */
+  constructor(private readonly root: string, private readonly runner: CommandRunner, private readonly storageDir?: string) {}
 
   run(executable: string, args: readonly string[]): Promise<CommandResult> {
     return this.runner.run({ executable, args, cwd: this.root, timeoutMs: 30_000 });
+  }
+
+  private async allowed(): Promise<(path: string) => boolean> {
+    this.storagePrefix ??= this.resolveStoragePrefix();
+    const prefix = await this.storagePrefix;
+    if (prefix === undefined) return eligible;
+    const fold = (value: string): string => process.platform === "win32" ? value.toLowerCase() : value;
+    const excluded = fold(prefix);
+    return path => eligible(path) && fold(path) !== excluded && !fold(path).startsWith(`${excluded}/`);
+  }
+
+  private async resolveStoragePrefix(): Promise<string | undefined> {
+    if (this.storageDir === undefined) return undefined;
+    const storage = resolve(this.storageDir);
+    const [root, canonicalStorage] = await Promise.all([
+      realpath(resolve(this.root)).catch(() => resolve(this.root)),
+      realpath(storage).catch(() => storage),
+    ]);
+    for (const [base, target] of [[root, canonicalStorage], [resolve(this.root), storage]] as const) {
+      const rel = relative(base, target);
+      if (rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)) return rel.split(sep).join("/");
+    }
+    return undefined;
   }
 
   async snapshot(): Promise<string | undefined> {
@@ -70,6 +96,7 @@ export class RepositoryScanner {
     only?: ReadonlySet<string>,
   ): Promise<{ files: RepositoryPreviewFile[]; omitted: number }> {
     const skip = (path: string, count: number): boolean => only ? !only.has(path) : count >= 500;
+    const isAllowed = await this.allowed();
     const top = await this.run("git", ["rev-parse", "--show-toplevel"]);
     if (top.exitCode !== 0) throw scanError();
     const gitRoot = await realpath(resolve(top.stdout.trim()));
@@ -88,7 +115,7 @@ export class RepositoryScanner {
         const repoPath = match?.[3];
         const path = prefix ? repoPath?.startsWith(`${prefix}/`) ? repoPath.slice(prefix.length + 1) : undefined : repoPath;
         const size = Number(match?.[2]);
-        if (!path || match?.[1] !== "100644" && match?.[1] !== "100755" || !eligible(path) || size > maxFileBytes) continue;
+        if (!path || match?.[1] !== "100644" && match?.[1] !== "100755" || !isAllowed(path) || size > maxFileBytes) continue;
         if (skip(path, files.length)) { omitted++; continue; }
         const content = await this.read(snapshot, path);
         if (content === undefined) continue;
@@ -127,7 +154,7 @@ export class RepositoryScanner {
     const candidates = [...new Set([...trackedPaths, ...untrackedPaths])].sort();
     for (const repoPath of candidates) {
       const path = prefix ? repoPath.startsWith(`${prefix}/`) ? repoPath.slice(prefix.length + 1) : undefined : repoPath;
-      if (!path || !eligible(path)) continue;
+      if (!path || !isAllowed(path)) continue;
       if (skip(path, files.length)) {
         omitted++;
         continue;
@@ -150,7 +177,7 @@ export class RepositoryScanner {
     trackedHint?: boolean,
     modifiedHint?: boolean,
   ): Promise<RepositoryWorkingFile | undefined> {
-    if (!eligible(path) || path.includes("\0") || path.split(/[\\/]/).some(part => part === "." || part === "..")) return undefined;
+    if (!(await this.allowed())(path) || path.includes("\0") || path.split(/[\\/]/).some(part => part === "." || part === "..")) return undefined;
     const root = await realpath(resolve(this.root));
     const fullPath = resolve(root, ...path.split("/"));
     const within = (candidate: string): boolean => {
@@ -195,6 +222,12 @@ export class RepositoryScanner {
     const trackedResult = trackedHint === undefined
       ? await this.run("git", ["ls-files", "--error-unmatch", "--", path]) : undefined;
     const tracked = trackedHint ?? trackedResult?.exitCode === 0;
+    if (!tracked && trackedHint === undefined) {
+      // Ignore rules can change after preview, so recheck them before an untracked file is handed to extraction.
+      const ignored = await this.run("git", ["check-ignore", "-q", "--", path]);
+      if (ignored.exitCode === 0) return undefined;
+      if (ignored.exitCode !== 1) throw scanError();
+    }
     const status = tracked && modifiedHint === undefined
       ? await this.run("git", ["status", "--porcelain", "--", path]) : undefined;
     if (status && status.exitCode !== 0) throw scanError();
@@ -218,6 +251,7 @@ export class RepositoryScanner {
     if (top.exitCode !== 0) throw scanError();
     const gitRoot = await realpath(resolve(top.stdout.trim()));
     const prefix = relative(gitRoot, root).split(sep).filter(Boolean).join("/");
+    const isAllowed = await this.allowed();
     let bytes = 0;
     let skipped = 0;
     for (const record of result.stdout.split("\0").filter(Boolean)) {
@@ -226,7 +260,7 @@ export class RepositoryScanner {
       const path = prefix ? repoPath?.startsWith(`${prefix}/`) ? repoPath.slice(prefix.length + 1) : undefined : repoPath;
       const size = Number(match?.[3]);
       if (!path || match?.[1] !== "100644" && match?.[1] !== "100755" ||
-        !eligible(path) || size > repositoryScanLimits.fileBytes ||
+        !isAllowed(path) || size > repositoryScanLimits.fileBytes ||
         paths.length >= repositoryScanLimits.files || bytes + size > repositoryScanLimits.totalBytes) {
         skipped++;
         continue;

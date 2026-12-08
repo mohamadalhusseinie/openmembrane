@@ -3,8 +3,9 @@ import { Deduplicator, sessionCandidateFingerprint } from "../deduplication/Dedu
 import { ConflictDetector } from "../deduplication/ConflictDetector";
 import { OpenMembraneError } from "../errors/OpenMembraneError";
 import { SecretDetector } from "../filtering/SecretDetector";
+import { PolicyEngine } from "../policy/PolicyEngine";
 import { memoryEntryFromCandidate, type MemoryEntry } from "../types/MemoryEntry";
-import type { MemoryCandidate } from "../types/MemoryCandidate";
+import { sensitivityRank, type MemoryCandidate } from "../types/MemoryCandidate";
 import type { AuditLogStore, MemoryStore, PendingCandidateStore } from "../types/Storage";
 
 export interface MemoryApprovalServiceOptions {
@@ -13,6 +14,7 @@ export interface MemoryApprovalServiceOptions {
   auditLogStore: AuditLogStore;
   secretDetector?: SecretDetector;
   deduplicator?: Deduplicator;
+  policyEngine?: PolicyEngine;
 }
 
 export interface BatchApproveResult {
@@ -37,6 +39,7 @@ export class MemoryApprovalService {
   private readonly auditLogStore: AuditLogStore;
   private readonly secretDetector: SecretDetector;
   private readonly deduplicator: Deduplicator;
+  private readonly policyEngine: PolicyEngine;
 
   constructor(options: MemoryApprovalServiceOptions) {
     this.memoryStore = options.memoryStore;
@@ -44,6 +47,7 @@ export class MemoryApprovalService {
     this.auditLogStore = options.auditLogStore;
     this.secretDetector = options.secretDetector ?? new SecretDetector();
     this.deduplicator = options.deduplicator ?? new Deduplicator();
+    this.policyEngine = options.policyEngine ?? new PolicyEngine();
   }
 
   async approve(
@@ -202,6 +206,17 @@ export class MemoryApprovalService {
         code: "SECRET_CANDIDATE", message: "Edited repository proposals cannot contain detected secrets.",
         safeMessage: "This proposal contains detected secret material and cannot be saved.",
       });
+    }
+    if (input.content !== undefined) {
+      const check = this.policyEngine.evaluate(updated);
+      if (!check.allowed) throw new OpenMembraneError({
+        code: "VALIDATION_ERROR",
+        message: `Edited proposal violates policy: ${check.violations.join("; ")}`,
+        safeMessage: "The edited proposal does not pass policy validation.",
+        details: { candidateId: candidate.id, violations: check.violations },
+      });
+      // Secret escalation is rejected above, so any other raised sensitivity is kept.
+      if (sensitivityRank(check.sensitivity) > sensitivityRank(updated.sensitivity)) updated = { ...updated, sensitivity: check.sensitivity };
     }
     await this.pendingCandidateStore.save(updated);
     await this.auditLogStore.append({

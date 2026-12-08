@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ExtractionConfig, MemoryCandidate, MemoryExtractor } from "@openmembrane/core";
 import { OpenMembraneError } from "@openmembrane/core";
 import { createOpenMembraneService, ExecFileCommandRunner } from "@openmembrane/service";
+import { RepositoryBootstrapStore } from "@openmembrane/storage";
 import type { CommandRunner } from "@openmembrane/service";
 import type { Command } from "../packages/service/src/collaboration/GitHubCli";
 import { RepositoryBootstrapService } from "../packages/service/src/RepositoryBootstrapService";
@@ -241,6 +242,22 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
     await expect(bootstrap.plan({ selectedPaths: ["docs/draft.md"] })).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
   });
 
+  it("excludes a custom storage directory inside the project and rechecks ignore rules before reading untracked files", async () => {
+    const { root, sha } = await fixture();
+    await mkdir(join(root, "memory-data"));
+    await writeFile(join(root, "memory-data", "memories.json"), "[]\n");
+    await writeFile(join(root, "notes.md"), "# Notes\n");
+    const scanner = new RepositoryScanner(root, new ExecFileCommandRunner(), join(root, "memory-data"));
+    const paths = (await scanner.previewFiles(sha)).files.map(file => file.path);
+    expect(paths).toEqual(expect.arrayContaining(["rules.ts", "notes.md"]));
+    expect(paths).not.toContain("memory-data/memories.json");
+    await expect(scanner.readWorkingFile("memory-data/memories.json")).resolves.toBeUndefined();
+
+    await expect(scanner.readWorkingFile("notes.md")).resolves.toMatchObject({ content: "# Notes\n" });
+    await writeFile(join(root, ".gitignore"), "notes.md\n");
+    await expect(scanner.readWorkingFile("notes.md")).resolves.toBeUndefined();
+  });
+
   it("analyses committed content only when the snapshot source is chosen explicitly", async () => {
     const { state, root, run, extract } = await fixture();
     await writeFile(join(root, "rules.ts"), "export const maxOrderQuantity = 999;\n");
@@ -377,13 +394,14 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
     let releaseBlame!: () => void;
     const blameStartedPromise = new Promise<void>(resolve => { blameStarted = resolve; });
     const blameReleased = new Promise<void>(resolve => { releaseBlame = resolve; });
-    const runner: CommandRunner = { run: async command => {
+    const runner: CommandRunner = { run: vi.fn(async (command: Command) => {
+      if (command.executable === "gh") return { exitCode: 0, stdout: "[]", stderr: "" };
       if (command.args.includes("blame")) {
         blameStarted();
         await blameReleased;
       }
       return realRunner.run(command);
-    } };
+    }) };
     const extract = vi.fn<MemoryExtractor["extract"]>(async () => [candidate({
       content: "The maximum order quantity is 10.",
       source: { kind: "session", excerpt: "export const maxOrderQuantity = 10;", evidenceClassification: "observed_implementation" },
@@ -393,12 +411,33 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
     const plan = await bootstrap.plan({ selectedPaths: ["rules.ts"] });
     const decision = bootstrap.decide({
       decision: "accept", consentToken: status.consentToken, selectionToken: plan.selectionToken, selectedPaths: ["rules.ts"],
+      lookupPullRequests: true,
     });
     await blameStartedPromise;
     await bootstrap.cancel((await bootstrap.status()).runId!);
     releaseBlame();
     await expect(decision).resolves.toMatchObject({ state: "cancelled", outcome: "cancelled", pendingCount: 0 });
     expect(await state.pendingCandidateStore.list("project-a")).toEqual([]);
+    expect(vi.mocked(runner.run).mock.calls.some(([command]) => command.executable === "gh")).toBe(false);
+  });
+
+  it("owns an admitted run before persisting it so concurrent status reads do not interrupt it", async () => {
+    const { state, run, extract } = await fixture();
+    extract.mockResolvedValue([]);
+    const bootstrap = new RepositoryBootstrapService(state, config, () => ({ extract }), { run });
+    const status = await bootstrap.status();
+    const plan = await bootstrap.plan({ selectedPaths: ["rules.ts"] });
+    const save = RepositoryBootstrapStore.prototype.save;
+    let observed: Promise<unknown> | undefined;
+    vi.spyOn(RepositoryBootstrapStore.prototype, "save").mockImplementation(async function (this: RepositoryBootstrapStore, record) {
+      await save.call(this, record);
+      if (record.state === "running" && !observed) observed = bootstrap.status();
+    });
+    await expect(bootstrap.decide({
+      decision: "accept", consentToken: status.consentToken, selectionToken: plan.selectionToken, selectedPaths: ["rules.ts"],
+    })).resolves.toMatchObject({ state: "completed" });
+    await expect(observed).resolves.toMatchObject({ state: expect.not.stringMatching(/^failed$/) });
+    expect((await bootstrap.listRuns()).runs[0]).toMatchObject({ state: "completed" });
   });
 
   it("plans explicit paths beyond the preview cap and counts omissions without reading them", async () => {
