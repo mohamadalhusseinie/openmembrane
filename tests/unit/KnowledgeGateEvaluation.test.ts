@@ -266,6 +266,13 @@ describe("unified diff parsing", () => {
     const overlapping = parseUnifiedDiff("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n@@ -1 +1 @@\n-a\n+c\n", revisions);
     expect(overlapping.ok).toBe(false);
     expect(parseUnifiedDiff("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,0 +2 @@\n+b\n@@ -2 +3 @@\n-c\n+d\n", revisions).ok).toBe(true);
+    expect(parseUnifiedDiff("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n@@ -5 +100 @@\n-c\n+d\n", revisions).ok).toBe(false);
+    expect(parseUnifiedDiff("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -5 +9 @@\n-c\n+d\n", revisions).ok).toBe(false);
+  });
+
+  it("preserves literal non-BMP characters in quoted paths", () => {
+    const parsed = parseUnifiedDiff("diff --git \"a/src/\u{1F600}\\\"x.ts\" \"b/src/\u{1F600}\\\"x.ts\"\nold mode 100644\nnew mode 100755\n", revisions);
+    expect(parsed.ok && parsed.changeSet.files[0]?.path).toBe("src/\u{1F600}\"x.ts");
   });
 
   it("rejects unsupported content before the first git header instead of dropping it", () => {
@@ -284,5 +291,15 @@ describe("unified diff parsing", () => {
     expect(matchesPathPattern("src/b.ts", "src/**/*.ts")).toBe(true);
     expect(matchesPathPattern("lib/src/b.ts", "src/**")).toBe(false);
     expect(matchesPathPattern("src/a/b.ts", "src/*.ts")).toBe(false);
+    expect(matchesPathPattern("src/x.ts", "src/**/x.ts")).toBe(true);
+    expect(matchesPathPattern("src//x.ts", "src/**/x.ts")).toBe(false);
+    expect(matchesPathPattern("src/a/b.ts", "src**.ts")).toBe(true);
+    expect(matchesPathPattern("src/\u{1F600}.ts", "src/?.ts")).toBe(true);
+  });
+
+  it("matches adversarial paths without backtracking", () => {
+    const started = Date.now();
+    expect(matchesPathPattern(`${"a/b/c/d/".repeat(180)}file.ts`, "**/a/**/b/**/c/**/d/**/missing.ts")).toBe(false);
+    expect(Date.now() - started).toBeLessThan(500);
   });
 });

@@ -253,7 +253,9 @@ function unquote(value: string): string {
   for (let i = 0; i < body.length; i += 1) {
     const char = body[i] ?? "";
     if (char !== "\\") {
-      bytes.push(...new TextEncoder().encode(char));
+      const codePoint = String.fromCodePoint(body.codePointAt(i) ?? 0);
+      bytes.push(...new TextEncoder().encode(codePoint));
+      i += codePoint.length - 1;
       continue;
     }
     const next = body[i + 1] ?? "";

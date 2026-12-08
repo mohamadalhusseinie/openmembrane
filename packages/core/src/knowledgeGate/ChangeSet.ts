@@ -125,8 +125,9 @@ function validateFile(issues: ChangeSetIssue[], raw: unknown, path: string): voi
 }
 
 /**
- * Hunks must be ordered and must not overlap on either side. A zero-length side starts after its
- * `start` line, so its span begins at `start + 1`.
+ * Hunks must be ordered, must not overlap on either side, and must leave equal unchanged gaps on
+ * both sides (including the prefix before the first hunk), since unchanged lines exist on both
+ * sides. A zero-length side starts after its `start` line, so its span begins at `start + 1`.
  */
 function validateHunkOrder(issues: ChangeSetIssue[], hunks: unknown[], path: string): void {
   const spans = hunks.map((hunk) => {
@@ -139,12 +140,15 @@ function validateHunkOrder(issues: ChangeSetIssue[], hunks: unknown[], path: str
     };
     return { old: span(oldStart, oldLines), new: span(newStart, newLines) };
   });
-  for (let index = 1; index < spans.length; index += 1) {
-    const previous = spans[index - 1];
+  const origin = { old: { end: 1 }, new: { end: 1 } };
+  for (let index = 0; index < spans.length; index += 1) {
+    const previous = index === 0 ? origin : spans[index - 1];
     const current = spans[index];
     if (!previous || !current) continue;
     if (current.old.begin < previous.old.end || current.new.begin < previous.new.end) {
       issues.push({ path: `${path}.hunks[${index}]`, message: "Hunks must be ordered and must not overlap." });
+    } else if (current.old.begin - previous.old.end !== current.new.begin - previous.new.end) {
+      issues.push({ path: `${path}.hunks[${index}]`, message: "Unchanged lines before a hunk must be equal on both sides." });
     }
   }
 }

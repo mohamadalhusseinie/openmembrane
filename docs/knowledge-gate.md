@@ -170,8 +170,9 @@ later stories of the PR knowledge gate epic.
   or new empty file); a non-deleted text file with no hunks and no assertion
   is treated as an omitted patch. The change set is validated first;
   inconsistent hunk counts, line numbers, or coordinates (a start of `0` is
-  only valid for an empty side), and hunks that are out of order or overlap
-  on either side, are rejected, never repaired.
+  only valid for an empty side), and hunks that are out of order, overlap
+  on either side, or leave unequal unchanged gaps between sides (including
+  before the first hunk), are rejected, never repaired.
 - `parseUnifiedDiff(text, { baseRevision, headRevision })` builds a change set
   from `git diff` output with the default `a/`/`b/` prefixes, including
   quoted paths, renames, copies, deletions, mode changes, and binary markers.
@@ -192,7 +193,8 @@ Only `active` rules are considered, in rule ID order. For each rule:
    `no_matching_files`, `generated_files_only`, `no_content_changes`) when it
    does not apply. Path patterns are anchored to the whole repository path:
    `*` and `?` stay within one segment, `**` spans segments, and an empty
-   `paths` list matches every file. A renamed or copied file matches through
+   `paths` list matches every file. Matching runs in time linear in the path
+   and pattern lengths, so adversarial paths cannot stall selection. A renamed or copied file matches through
    either its new or previous path.
 2. **Evaluator.** The first evaluator whose `supports(rule)` is true judges the
    rule against the readable applicable files' hunks: changed lines plus the
