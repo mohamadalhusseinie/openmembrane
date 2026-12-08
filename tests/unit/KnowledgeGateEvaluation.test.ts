@@ -268,6 +268,14 @@ describe("unified diff parsing", () => {
     expect(parseUnifiedDiff("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,0 +2 @@\n+b\n@@ -2 +3 @@\n-c\n+d\n", revisions).ok).toBe(true);
     expect(parseUnifiedDiff("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n@@ -5 +100 @@\n-c\n+d\n", revisions).ok).toBe(false);
     expect(parseUnifiedDiff("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -5 +9 @@\n-c\n+d\n", revisions).ok).toBe(false);
+    expect(parseUnifiedDiff("diff --git a/x b/x\nnew file mode 100644\n--- /dev/null\n+++ b/x\n@@ -5,0 +6 @@\n+a\n", revisions).ok).toBe(false);
+    expect(parseUnifiedDiff("diff --git a/x b/x\ndeleted file mode 100644\n--- a/x\n+++ /dev/null\n@@ -6 +5,0 @@\n-a\n", revisions).ok).toBe(false);
+  });
+
+  it("rejects patch headers that disagree with the git header", () => {
+    expect(parseUnifiedDiff("diff --git a/src/x.ts b/src/x.ts\n--- a/docs/x.ts\n+++ b/docs/x.ts\n@@ -1 +1 @@\n-a\n+b\n", revisions).ok).toBe(false);
+    expect(parseUnifiedDiff("diff --git a/src/a.ts b/src/b.ts\nrename from src/a.ts\nrename to src/b.ts\n--- a/src/a.ts\n+++ b/docs/b.ts\n@@ -1 +1 @@\n-a\n+b\n", revisions).ok).toBe(false);
+    expect(parseUnifiedDiff("diff --git a/src/a.ts b/src/b.ts\nrename from src/a.ts\nrename to src/b.ts\n--- a/src/a.ts\n+++ b/src/b.ts\n@@ -1 +1 @@\n-a\n+b\n", revisions).ok).toBe(true);
   });
 
   it("preserves literal non-BMP characters in quoted paths", () => {

@@ -170,7 +170,8 @@ later stories of the PR knowledge gate epic.
   or new empty file); a non-deleted text file with no hunks and no assertion
   is treated as an omitted patch. The change set is validated first;
   inconsistent hunk counts, line numbers, or coordinates (a start of `0` is
-  only valid for an empty side), and hunks that are out of order, overlap
+  only valid for an empty side, and the absent side of an added or deleted
+  file must start at `0`), and hunks that are out of order, overlap
   on either side, or leave unequal unchanged gaps between sides (including
   before the first hunk), are rejected, never repaired.
 - `parseUnifiedDiff(text, { baseRevision, headRevision })` builds a change set
@@ -179,8 +180,9 @@ later stories of the PR knowledge gate epic.
   It sets `noTextChanges` only from complete git metadata: a mode-only change
   (`old mode` and `new mode` without an `index` line), a 100% similar rename
   or copy (without an `index` line), or a new file pointing at the empty
-  blob. Other diff formats, and any content before the first
-  `diff --git` header, are rejected as unsupported.
+  blob. Other diff formats, any content before the first `diff --git`
+  header, and `---`/`+++` or rename/copy paths that disagree with the
+  `diff --git` line are rejected as unsupported.
 - Optional `scopes` restricts scoped rules (rules scoped `global` or
   `unknown` always apply), `limits` overrides the bounds below, and
   `evaluators` replaces the default evaluator list.

@@ -93,26 +93,26 @@ function applyHeaderLine(header: FileHeader, line: string): string | undefined {
   else if (line.startsWith("deleted file mode ")) header.status = "deleted";
   else if (line.startsWith("rename from ")) {
     header.status = "renamed";
-    header.oldPath = unquote(line.slice(12));
     header.movePaths.from = true;
+    return assignPath(header, "oldPath", unquote(line.slice(12)));
   } else if (line.startsWith("rename to ")) {
-    header.newPath = unquote(line.slice(10));
     header.movePaths.to = true;
+    return assignPath(header, "newPath", unquote(line.slice(10)));
   } else if (line.startsWith("copy from ")) {
     header.status = "copied";
-    header.oldPath = unquote(line.slice(10));
     header.movePaths.from = true;
+    return assignPath(header, "oldPath", unquote(line.slice(10)));
   } else if (line.startsWith("copy to ")) {
-    header.newPath = unquote(line.slice(8));
     header.movePaths.to = true;
+    return assignPath(header, "newPath", unquote(line.slice(8)));
   } else if (line.startsWith("--- ")) {
     const path = prefixedPath(line.slice(4), "a/");
     if (path === null) return "Unsupported \"---\" path; use git diff with the default a/ and b/ prefixes.";
-    if (path !== undefined) header.oldPath = path;
+    if (path !== undefined) return assignPath(header, "oldPath", path);
   } else if (line.startsWith("+++ ")) {
     const path = prefixedPath(line.slice(4), "b/");
     if (path === null) return "Unsupported \"+++\" path; use git diff with the default a/ and b/ prefixes.";
-    if (path !== undefined) header.newPath = path;
+    if (path !== undefined) return assignPath(header, "newPath", path);
   } else if (line.startsWith("Binary files ") || line === "GIT binary patch") header.binary = true;
   else if (header.binary && (line.startsWith("literal ") || line.startsWith("delta ") || /^[A-Za-z][0-9A-Za-z!#$%&()*+;<=>?@^_`{|}~-]*$/.test(line) || line === "")) {
     // Base85 payload of a binary patch carries no evaluable text.
@@ -126,6 +126,16 @@ function applyHeaderLine(header: FileHeader, line: string): string | undefined {
   else if (!/^(similarity index |dissimilarity index )/.test(line)) {
     return `Unsupported diff header line: ${line.slice(0, 80)}`;
   }
+  return undefined;
+}
+
+/** Records a path from header metadata, rejecting any disagreement with the `diff --git` line or earlier metadata. */
+function assignPath(header: FileHeader, key: "oldPath" | "newPath", path: string): string | undefined {
+  const fromGitLine = header.headerPaths?.[key === "oldPath" ? 0 : 1];
+  if ((header[key] !== undefined && header[key] !== path) || (fromGitLine !== undefined && fromGitLine !== path)) {
+    return "Conflicting file paths in diff headers.";
+  }
+  header[key] = path;
   return undefined;
 }
 

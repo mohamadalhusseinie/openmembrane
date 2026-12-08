@@ -172,8 +172,8 @@ function validateHunk(issues: ChangeSetIssue[], raw: unknown, path: string, stat
   if (!Number.isSafeInteger(oldStart + oldLines) || !Number.isSafeInteger(newStart + newLines)) {
     issues.push({ path, message: "Hunk ranges must stay within safe integer line numbers." });
   }
-  if (status === "added" && oldLines !== 0) issues.push({ path: `${path}.oldLines`, message: "Added files cannot remove lines." });
-  if (status === "deleted" && newLines !== 0) issues.push({ path: `${path}.newLines`, message: "Deleted files cannot add lines." });
+  if (status === "added" && (oldLines !== 0 || oldStart !== 0)) issues.push({ path: `${path}.oldLines`, message: "Added files cannot have base lines; oldStart and oldLines must be 0." });
+  if (status === "deleted" && (newLines !== 0 || newStart !== 0)) issues.push({ path: `${path}.newLines`, message: "Deleted files cannot have head lines; newStart and newLines must be 0." });
 
   let oldLine = oldStart;
   let newLine = newStart;
