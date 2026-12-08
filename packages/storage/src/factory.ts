@@ -1,10 +1,11 @@
 import { join } from "node:path";
-import type { AuditLogStore, DiagnosticsLogStore, MemoryStore, PendingCandidateStore, RelationshipStore } from "@openmembrane/core";
+import type { AuditLogStore, DiagnosticsLogStore, MemoryStore, PendingCandidateStore, RelationshipStore, RepositoryBootstrapRunStore } from "@openmembrane/core";
 import { JsonMemoryStore } from "./MemoryStore";
 import { JsonPendingCandidateStore } from "./PendingCandidateStore";
 import { JsonAuditLogStore } from "./AuditLogStore";
 import { JsonDiagnosticsLogStore } from "./DiagnosticsLogStore";
 import { JsonRelationshipStore } from "./RelationshipStore";
+import { JsonRepositoryBootstrapRunStore } from "./RepositoryBootstrapRunStore";
 
 export type StorageBackend = "json" | "sqlite";
 
@@ -19,6 +20,7 @@ export interface StoreSet {
   auditLogStore: AuditLogStore;
   diagnosticsLogStore: DiagnosticsLogStore;
   relationshipStore: RelationshipStore;
+  repositoryBootstrapRunStore: RepositoryBootstrapRunStore;
   close?: () => void;
 }
 
@@ -30,6 +32,7 @@ export async function createStores(config: StorageBackendConfig): Promise<StoreS
     const { SqliteAuditLogStore } = await import("./sqlite/SqliteAuditLogStore");
     const { SqliteDiagnosticsLogStore } = await import("./sqlite/SqliteDiagnosticsLogStore");
     const { SqliteRelationshipStore } = await import("./sqlite/SqliteRelationshipStore");
+    const { SqliteRepositoryBootstrapRunStore } = await import("./sqlite/SqliteRepositoryBootstrapRunStore");
 
     const dbPath = join(config.baseDir, "openmembrane.db");
     const db = openDatabase(dbPath);
@@ -39,6 +42,7 @@ export async function createStores(config: StorageBackendConfig): Promise<StoreS
       auditLogStore: new SqliteAuditLogStore(db),
       diagnosticsLogStore: new SqliteDiagnosticsLogStore(db),
       relationshipStore: new SqliteRelationshipStore(db),
+      repositoryBootstrapRunStore: new SqliteRepositoryBootstrapRunStore(db),
       close: () => db.close(),
     };
   }
@@ -49,5 +53,6 @@ export async function createStores(config: StorageBackendConfig): Promise<StoreS
     auditLogStore: new JsonAuditLogStore(config.baseDir),
     diagnosticsLogStore: new JsonDiagnosticsLogStore(config.baseDir),
     relationshipStore: new JsonRelationshipStore(config.baseDir),
+    repositoryBootstrapRunStore: new JsonRepositoryBootstrapRunStore(config.baseDir),
   };
 }

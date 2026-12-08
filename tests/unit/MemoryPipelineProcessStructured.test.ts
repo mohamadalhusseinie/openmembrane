@@ -31,6 +31,40 @@ async function createPipeline() {
 }
 
 describe("MemoryPipeline.processStructured", () => {
+  it("queues high-confidence bootstrap facts without replacing conflicting active memory", async () => {
+    const stores = await createPipeline();
+    const original = await stores.pipeline.processStructured("project-a", [candidate({
+      content: "Use React for the frontend UI framework.", scope: "frontend",
+    })]);
+    const result = await stores.pipeline.processStructured("project-a", [candidate({
+      content: "Use Angular for the frontend UI framework.", scope: "frontend",
+    })], { requireReview: true });
+    expect(result.saved).toHaveLength(0);
+    expect(result.superseded).toHaveLength(0);
+    expect(result.pending).toHaveLength(1);
+    expect(result.pending[0]?.conflictWith).toEqual([original.saved[0]!.id]);
+    expect((await stores.memoryStore.list("project-a"))[0]?.content).toContain("React");
+  });
+
+  it("does not re-propose user-rejected repository evidence after a retry", async () => {
+    const stores = await createPipeline();
+    const source = {
+      kind: "import" as const, tool: "repository-bootstrap",
+      repository: {
+        filePath: "src/rules.ts", startLine: 1, endLine: 1, snapshotCommit: "a".repeat(40),
+        observedAt: "2026-11-28T00:00:00.000Z", attribution: "line_history" as const,
+        historyStatus: "available" as const, commits: [],
+        pullRequestStatus: "not_requested" as const, pullRequests: [],
+      },
+    };
+    const first = await stores.pipeline.processStructured("project-a", [candidate({ source })], { requireReview: true });
+    await new MemoryApprovalService(stores).reject("project-a", first.pending[0]!.id, "Not an agreed requirement.");
+    const replay = await stores.pipeline.processStructured("project-a", [candidate({ source })], { requireReview: true });
+    expect(replay.pending).toHaveLength(0);
+    expect(replay.saved).toHaveLength(0);
+    expect(replay.rejected).toHaveLength(1);
+  });
+
   it.each(["automatic", "approval", "duplicate"] as const)("retains handled session identities after supersession: %s", async (mode) => {
     const stores = await createPipeline();
     const approval = new MemoryApprovalService(stores);

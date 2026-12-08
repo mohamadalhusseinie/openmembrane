@@ -543,7 +543,11 @@ export class GitHubTeamService {
     if (current !== undefined && current.source.kind !== "import" && !sameSharedMemory(current, memory)) {
       const existing = await this.collaborationStore.getProposal(projectId, memory.id);
       if (isSupersededProposalStaging(current, existing, memory)) {
-        await this.memoryStore.save({ ...memory, source: { kind: "import", tool: "github" } });
+        // Repository provenance stays local: it is never in the shared payload but must survive activation.
+        await this.memoryStore.save({
+          ...memory,
+          source: { kind: "import", tool: "github", ...(current.source.repository ? { repository: current.source.repository } : {}) },
+        });
         await this.appendEvent(projectId, memory.id, "memory_imported");
         return true;
       }
@@ -562,7 +566,9 @@ export class GitHubTeamService {
       return false;
     }
     if (current !== undefined && sameSharedMemory(current, memory)) return true;
-    await this.memoryStore.save({ ...memory, source: { kind: "import", tool: "github" } });
+    // Keep local repository provenance only while the imported content still matches what the evidence supports.
+    const repository = current?.content === memory.content ? current.source.repository : undefined;
+    await this.memoryStore.save({ ...memory, source: { kind: "import", tool: "github", ...(repository ? { repository } : {}) } });
     await this.appendEvent(projectId, memory.id, "memory_imported");
     return true;
   }

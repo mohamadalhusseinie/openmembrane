@@ -39,6 +39,7 @@ export interface AuditEvent {
     | "memory_saved"
     | "candidate_queued"
     | "candidate_rejected"
+    | "candidate_updated"
     | "memory_superseded"
     | "memory_proposed"
     | "memory_updated"

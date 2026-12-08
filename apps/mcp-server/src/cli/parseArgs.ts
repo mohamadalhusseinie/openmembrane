@@ -42,6 +42,9 @@ export type ManagementOperation = "listMemoryCandidates" | "approveMemoryCandida
   | "approveAllCandidates" | "rejectAllCandidates" | "updateMemory" | "supersedeMemory"
   | "reviewStaleMemories" | "exportStaticMemoryFiles" | "getDiagnostics" | "listAuditLog"
   | "configureGitHubTeamMode" | "getCollaborationStatus"
+  | "getRepositoryBootstrapStatus" | "planRepositoryBootstrap" | "cancelRepositoryBootstrap" | "decideRepositoryBootstrap"
+  | "listRepositoryBootstrapRuns"
+  | "updateMemoryCandidate"
   | "approveKnowledgeGateRule" | "revokeKnowledgeGateRule" | "supersedeKnowledgeGateRule";
 
 export interface ManagementCommand {
@@ -72,6 +75,9 @@ export type CliCommand = ServeCommand | McpCommand | DaemonCommand | IngestComma
 export interface ParseError {
   readonly ok: false;
   readonly error: string;
+  /** Set when the failure is a missing consent/confirmation rather than a usage error. */
+  readonly consentRequired?: true;
+  readonly output?: OutputFormat;
 }
 
 export interface ParseSuccess {
@@ -94,6 +100,22 @@ function hasFlag(args: readonly string[], name: string): boolean {
 }
 
 export function parseArgs(argv: readonly string[]): ParseResult {
+  const result = parseCommand(argv);
+  if (result.ok || result.output !== undefined) return result;
+  const output = requestedOutput(argv.slice(2));
+  return output === undefined ? result : { ...result, output };
+}
+
+function requestedOutput(args: readonly string[]): OutputFormat | undefined {
+  let value: string | undefined;
+  args.forEach((arg, index) => {
+    if (arg === "--output") value = args[index + 1];
+    else if (arg.startsWith("--output=")) value = arg.slice("--output=".length);
+  });
+  return value !== undefined && isOutputFormat(value) ? value : undefined;
+}
+
+function parseCommand(argv: readonly string[]): ParseResult {
   const args = argv.slice(2);
 
   if (args.length === 0) {
@@ -176,7 +198,7 @@ export function parseArgs(argv: readonly string[]): ParseResult {
     return parseGateValidate(args.slice(2));
   }
 
-  if (subcommand && ["candidates", "memory", "export", "diagnostics", "audit", "team", "gate"].includes(subcommand)) {
+  if (subcommand && ["candidates", "memory", "export", "diagnostics", "audit", "team", "bootstrap", "gate"].includes(subcommand)) {
     return parseManagement(args);
   }
   return { ok: false, error: `Unknown command: "${subcommand}". Use --help for available commands.` };
@@ -245,14 +267,15 @@ function isMemoryScope(value: string): value is MemoryScope {
 }
 
 function parseManagement(args: readonly string[]): ParseResult {
-  const grouped = args[0] === "candidates" || args[0] === "memory" || args[0] === "team" || args[0] === "gate";
+  const grouped = args[0] === "candidates" || args[0] === "memory" || args[0] === "team" || args[0] === "bootstrap" || args[0] === "gate";
   const key = grouped ? `${args[0]} ${args[1] ?? ""}` : args[0] ?? "";
   const operations: Record<string, { name: ManagementOperation; flags?: string[]; id?: "candidateId" | "memoryId" | "ruleId" }> = {
-    "candidates list": { name: "listMemoryCandidates", flags: ["limit"] },
+    "candidates list": { name: "listMemoryCandidates", flags: ["limit", "run-id"] },
+    "candidates update": { name: "updateMemoryCandidate", id: "candidateId", flags: ["run-id", "expected-updated-at", "content", "type", "scope", "reason", "tags"] },
     "candidates approve": { name: "approveMemoryCandidate", id: "candidateId" },
     "candidates reject": { name: "rejectMemoryCandidate", id: "candidateId", flags: ["reason"] },
-    "candidates approve-all": { name: "approveAllCandidates" },
-    "candidates reject-all": { name: "rejectAllCandidates", flags: ["reason"] },
+    "candidates approve-all": { name: "approveAllCandidates", flags: ["run-id"] },
+    "candidates reject-all": { name: "rejectAllCandidates", flags: ["reason", "run-id"] },
     "memory update": { name: "updateMemory", id: "memoryId", flags: ["content", "type", "scope", "tags"] },
     "memory supersede": { name: "supersedeMemory", id: "memoryId", flags: ["reason", "replacement-id"] },
     "memory stale": { name: "reviewStaleMemories", flags: ["stale-after-months"] },
@@ -261,13 +284,20 @@ function parseManagement(args: readonly string[]): ParseResult {
     audit: { name: "listAuditLog", flags: ["limit"] },
     "team configure": { name: "configureGitHubTeamMode", flags: ["host", "owner", "repo"] },
     "team status": { name: "getCollaborationStatus" },
+    "bootstrap status": { name: "getRepositoryBootstrapStatus", flags: ["source"] },
+    "bootstrap plan": { name: "planRepositoryBootstrap", flags: ["files", "budget", "source", "confirm-expanded-budget"] },
+    "bootstrap runs": { name: "listRepositoryBootstrapRuns", flags: ["limit", "run-id"] },
+    "bootstrap cancel": { name: "cancelRepositoryBootstrap", flags: ["run-id"] },
+    "bootstrap accept": { name: "decideRepositoryBootstrap", flags: ["consent-token", "selection-token", "files", "budget", "source", "confirm-expanded-budget", "lookup-pull-requests"] },
+    "bootstrap decline": { name: "decideRepositoryBootstrap" },
+    "bootstrap retry": { name: "decideRepositoryBootstrap", flags: ["consent-token", "selection-token", "files", "budget", "source", "confirm-expanded-budget", "lookup-pull-requests"] },
     "gate approve": { name: "approveKnowledgeGateRule", id: "memoryId", flags: ["paths", "enforceable", "forbidden-regex", "regex-flags", "preview"] },
     "gate revoke": { name: "revokeKnowledgeGateRule", id: "ruleId", flags: ["reason", "preview"] },
     "gate supersede": { name: "supersedeKnowledgeGateRule", id: "ruleId", flags: ["replacement-id", "reason", "preview"] },
   };
   const operation = operations[key];
   if (!operation) return { ok: false, error: `Unknown command: "${key}". Use --help for available commands.` };
-  const booleanFlags = ["preview", "include-confidential", "enforceable"];
+  const booleanFlags = ["preview", "include-confidential", "enforceable", "lookup-pull-requests", "confirm-expanded-budget"];
   const options: Record<string, { type: "string" | "boolean" }> = {};
   for (const flag of ["project", "output", "timeout-ms", ...(operation.flags ?? [])]) {
     options[flag] = { type: booleanFlags.includes(flag) ? "boolean" : "string" };
@@ -289,12 +319,17 @@ function parseManagement(args: readonly string[]): ParseResult {
       "replacement-id": operation.name === "supersedeKnowledgeGateRule" ? "replacementRuleId" : "replacementId",
       "stale-after-months": "staleAfterMonths",
       "output-dir": "outputDir", "include-confidential": "includeConfidential",
+      "consent-token": "consentToken", "lookup-pull-requests": "lookupPullRequests",
+      "selection-token": "selectionToken",       files: "selectedPaths", budget: "budget", source: "source",
+      "confirm-expanded-budget": "confirmExpandedBudget",
+      "run-id": "runId",
+      "expected-updated-at": "expectedUpdatedAt",
     };
     for (const flag of operation.flags ?? []) {
       const value = values[flag];
       if (value === undefined || ["host", "owner", "repo", "enforceable", "forbidden-regex", "regex-flags"].includes(flag)) continue;
       input[fields[flag] ?? flag] = flag === "limit" || flag === "stale-after-months"
-        ? Number(value) : (flag === "tags" || flag === "targets" || flag === "paths") && typeof value === "string"
+        ? Number(value) : (flag === "tags" || flag === "targets" || flag === "files" || flag === "paths") && typeof value === "string"
           ? value.split(",").map((item) => item.trim()).filter(Boolean) : value;
     }
     if (operation.name === "approveKnowledgeGateRule") {
@@ -307,18 +342,36 @@ function parseManagement(args: readonly string[]): ParseResult {
     if (operation.name === "configureGitHubTeamMode") {
       input.repository = { host: values.host ?? "github.com", owner: values.owner, name: values.repo };
     }
+    if (operation.name === "decideRepositoryBootstrap") input.decision = args[1];
+    const consentError = missingBootstrapConsent(key, values);
+    if (consentError) return { ok: false, error: consentError, consentRequired: true, output };
     if (operation.name === "updateMemory" && !["content", "type", "scope", "tags"].some((field) => field in input)) {
       return { ok: false, error: "memory update requires --content, --type, --scope, or --tags." };
     }
     const parsed = endpoints[operation.name].request.safeParse(input);
     if (!parsed.success) {
-      return { ok: false, error: `Invalid ${key} options: ${parsed.error.issues.map((issue) => `${issue.path.join(".")}: ${issue.message}`).join("; ")}` };
+      return { ok: false, error: `Invalid ${key} options: ${parsed.error.issues.map((issue) => `${issue.path.join(".")}: ${issue.message}`).join("; ")}`, output };
     }
     return { ok: true, value: { command: "manage", operation: operation.name, input: parsed.data, output, ...(timeoutMs === undefined ? {} : { timeoutMs }) } };
   } catch (error) {
     if (error instanceof TypeError) return { ok: false, error: error.message };
     throw error;
   }
+}
+
+function missingBootstrapConsent(key: string, values: Record<string, unknown>): string | undefined {
+  if (key !== "bootstrap plan" && key !== "bootstrap accept" && key !== "bootstrap retry") return undefined;
+  if (values.budget === "expanded" && values["confirm-expanded-budget"] !== true) {
+    return `${key} --budget expanded requires --confirm-expanded-budget. Review the expanded limits first; nothing was planned or sent.`;
+  }
+  if (key === "bootstrap plan") return undefined;
+  if (values["consent-token"] === undefined) {
+    return `${key} requires --consent-token. Review "extractionDestination" from "openmembrane bootstrap status --output json" and pass its "consentToken"; nothing was scanned or sent.`;
+  }
+  if (values["selection-token"] === undefined || values.files === undefined) {
+    return `${key} requires --files and --selection-token. Preview the scope with "openmembrane bootstrap plan --files <paths> --output json" and pass its "selectionToken" with the same files; nothing was scanned or sent.`;
+  }
+  return undefined;
 }
 
 export const USAGE = `Usage: openmembrane <command> [options]
@@ -331,13 +384,21 @@ Commands:
   status                    Check whether the local daemon is running
   ingest                    Submit a session transcript for memory extraction
   context                   Retrieve relevant memories for a project
-  candidates list | approve <id> | reject <id> | approve-all | reject-all
+  candidates list | update <id> | approve <id> | reject <id> | approve-all | reject-all
   memory update <id> | supersede <id> | stale
   export                    Export static memory files (or --preview without writes)
   diagnostics               List local diagnostic events
   audit                     List recent audit events
   team connect              Guided GitHub.com Team connection (interactive)
   team configure | status   Configure or inspect GitHub Team mode
+  bootstrap status | plan | accept | decline | retry | cancel | runs
+                            Inspect, plan selected files and consent to a repository scan
+                            plan requires --files (comma-separated project-relative paths)
+                            --source working_tree|snapshot reads current files (default) or HEAD
+                            accept/retry require tokens from status and plan
+                            cancel requires --run-id from status
+                            runs lists bounded run history (--limit 1-50, --run-id)
+                            --lookup-pull-requests opts in to GitHub metadata queries
   gate approve <memoryId> | revoke <ruleId> | supersede <ruleId>
                             Explicitly manage openmembrane/knowledge-gate.json
   gate validate             Validate the knowledge-gate snapshot locally (no daemon)
@@ -398,6 +459,17 @@ Knowledge gate options:
   --file <path>             gate validate: read a snapshot file instead of the working tree
 
 Start the daemon with "openmembrane start" before using client commands.
+Commands never prompt; consent and expanded budgets require explicit flags.
+
+Exit codes:
+  0  Success
+  1  Unexpected failure (including request timeouts; check status before retrying)
+  2  Invalid usage, invalid request, or request refused by policy
+  3  Consent or confirmation required (missing/stale token, unconfirmed expanded budget)
+  4  Prerequisite unavailable (daemon not running, no Git snapshot, no extractor)
+  5  Partial completion (scan hit a limit or skipped files, or approve-all skipped candidates)
+  6  Repository scan cancelled
+With --output json, errors are written to stderr as {"error":{code,message,diagnosticId,exitCode}}.
 
 Environment:
   OPENMEMBRANE_HOME         Storage directory (default: .openmembrane)

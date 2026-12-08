@@ -316,6 +316,162 @@ Alternatively, run `openmembrane export` from any project to generate
 per-project instruction files (AGENTS.md, CLAUDE.md, etc.) that include both
 usage instructions and stored memories.
 
+## Existing project bootstrap
+
+OpenMembrane can propose knowledge from an existing project's committed code
+and documentation, including implemented business constraints, architecture,
+and explicit conventions. The first MCP rules/context retrieval includes a
+scan invitation until you accept or decline. The AI should surface this once,
+not consent on your behalf. In the review UI, open **Overview > Understand the
+existing project** to see the extraction destination and allow or decline
+the scan. Declining is persisted and does not disable ordinary session memory.
+
+Bootstrap requires an explicitly configured, enabled LLM extractor in the
+daemon. A local OpenAI-compatible model is supported; the deterministic fallback
+cannot analyze arbitrary code. An already-running daemon must be restarted to
+adopt extraction configuration changes. Scan consent is separate from configuring
+a provider: allowing it authorizes sending selected, redacted files to the
+displayed destination. Scans read the current working tree by default: eligible
+tracked files with any uncommitted edits, plus non-ignored untracked files that
+are listed but only scanned when you explicitly select them. Committed `HEAD`
+content is an explicit opt-in (`--source snapshot`). A content-bound preview
+shows the paths and size/token estimate before scanning. GitHub PR lookup is a
+separate, optional opt-in.
+
+Bootstrap requires the project folder to be inside a Git repository with at
+least one commit, because Git applies the ignore rules. For a non-Git folder or
+a repository without commits, status reports `canScan: false`, a `prerequisite`
+(`git_repository` or `initial_commit`) and guidance such as running `git init`
+and committing the files to analyse; nothing is discovered or scanned, and
+OpenMembrane never falls back to scanning every file in the folder.
+
+Run the CLI from the Git repository root or from a component subdirectory in a
+monorepo; selection and file previews stay relative to that project directory:
+
+```sh
+openmembrane start
+openmembrane bootstrap status --output json
+openmembrane bootstrap plan --files README.md,src/rules.ts
+openmembrane bootstrap accept --consent-token <token-from-status> --selection-token <token-from-plan> --files README.md,src/rules.ts
+# Optionally add --lookup-pull-requests for GitHub commit/PR metadata.
+openmembrane candidates list --output json
+```
+
+Add `--source snapshot` to `status`, `plan` and `accept` to analyse committed
+`HEAD` instead; consent and selection tokens are bound to the chosen source.
+Evidence from modified or untracked working-tree files is marked as
+uncommitted and identified by its SHA-256 content hash; no Git blame, commit or
+PR attribution is claimed for it. Unmodified tracked files keep their Git
+history. The standard budget is 100 files, 64 KiB per file and
+1 MiB total, up to 400 candidate outputs and 5 minutes per attempt;
+`--budget expanded --confirm-expanded-budget` opts into limits of 200 files,
+128 KiB per file, 4 MiB total, 800 candidate outputs and 10 minutes per attempt.
+Each provider response is capped at 2,048 output tokens. Up to three explicit
+retries are allowed after failure, and partial proposals remain reviewable when
+a time or candidate limit is reached. Successful manual reruns do not use that
+retry allowance. After acceptance, use
+`openmembrane bootstrap status` to read the run ID and then
+`openmembrane bootstrap cancel --run-id <run-id>` to cancel an active scan.
+Bootstrap proposals stay pending until reviewed; the review UI offers a link
+to the current run's proposals without mixing them with the rest of the queue.
+
+`bootstrap decline` persists a refusal. After a failure, previous decline, or
+completed run, use `bootstrap retry` with fresh consent and selection tokens
+from status and plan to start a new, bounded run. A retry reprocesses the confirmed scope and
+deduplicates against existing pending and active knowledge; partial proposals
+from the previous run remain reviewable under their original run ID. Tokens
+bind consent to the current commit and
+extraction destination and bind the selected source/files to their preview.
+A successful initial scan is not repeated automatically. A client timeout does
+not itself cancel daemon work; explicitly cancel with the run ID when needed.
+
+`openmembrane bootstrap runs [--limit <n>] [--run-id <id>]` lists recent scan
+runs, newest first. Each run reports a distinct outcome (for example
+`findings`, `no_findings`, `all_filtered`, `partial`, `missing_provider`,
+`unsupported_capability`, `consent_refused`, `no_eligible_files`,
+`unreadable_files`, `changed_files`, `invalid_provider_output`, `rate_limited`, `timeout`,
+`provider_error`, `budget_exhausted`, `cancelled` or `interrupted`), file
+coverage (planned, analysed, skipped, failed, excluded with reason counts) and
+candidate counts (extracted, pending, conflicts, duplicates, filtered). Status
+also reports the latest outcome and how much repository knowledge already
+exists, so you can tell whether a project has a baseline before rescanning.
+If none of the selected files can be read, the run fails as `unreadable_files`.
+If some are unreadable but others are analysed, the run completes as `partial`.
+A confirmed change to selected working-tree content stops the scan as `changed_files`.
+Run history survives daemon restarts, keeps the newest 50 runs per project
+root and database, and never stores file paths, source, prompts or provider
+responses. The review UI shows the same outcome and scan history.
+
+Bootstrap commands are non-interactive and safe in CI, editor tasks, and other
+shells without a TTY: they never prompt, open a browser, or start the daemon.
+Consent and expanded budgets are given only through flags; when one is missing
+the command exits with code `3` and an actionable message before anything is
+scanned or sent. Use `--output json` for scripting: `status` returns
+`state`, `canScan`, `consentToken` and `extractionDestination`; `plan` returns
+`selectionToken`, the selected files and budget; `accept`/`retry` return the
+run status with `runId` and `state`. Errors are written to stderr as
+`{"error":{"code","message","diagnosticId","exitCode"}}`.
+
+| Exit code | Meaning |
+| --- | --- |
+| `0` | Success (including `status`, `decline`, and `cancel`) |
+| `1` | Unexpected failure, including a request timeout; check status before retrying |
+| `2` | Invalid usage, invalid request, or a request refused by policy |
+| `3` | Consent or confirmation required (missing/stale token or unconfirmed expanded budget) |
+| `4` | Prerequisite unavailable (daemon not running, no committed Git snapshot, no enabled extractor) |
+| `5` | Partial completion: the scan reached a time or output limit, completed with `skippedFiles` above zero, or `candidates approve-all` skipped candidates; results are still printed |
+| `6` | The repository scan was cancelled; partial proposals remain pending |
+
+Snapshot scans read a fixed `HEAD` without modifying working files, fetching
+history, or traversing submodules. Working-tree scans include only selected
+tracked or non-ignored untracked files; deleted tracked files are omitted.
+Untracked files are filtered with Git's standard exclusions (`.gitignore` files
+at every directory level, `.git/info/exclude` and the configured global
+`core.excludesFile`). The standard budget examines up to 100
+eligible source, configuration, and documentation files, at most 64 KiB each
+and 1 MiB total, 400 candidate outputs and 5 minutes per attempt. Expanded
+limits require explicit confirmation and allow 200 files, 128 KiB each,
+4 MiB total, 800 candidate outputs and 10 minutes per attempt. Each provider
+response is capped at 2,048 output tokens, and three explicit retries are
+allowed. The Git tree listing has a separate 16 MiB
+metadata limit; exceeding it fails the scan explicitly rather than reporting a
+partial listing as complete. Recognized secret filenames, lockfiles, common
+generated/vendor directories, symlinks, binaries, ignored files and out-of-root
+paths are excluded; detected secrets are redacted before extraction. Selected
+working-tree contents are hash-checked again immediately before provider egress.
+Skipped counts make these limits visible.
+This is a bounded initial assessment, not an exhaustive repository audit.
+
+Every retained fact is a **pending proposal**, not active context. Safety and
+deduplication checks still apply, and the scan cannot supersede existing memory.
+BAs and developers can inspect proposals in the local **Review queue**, read
+their code evidence/history, and approve or reject them with a reason.
+Each proposal distinguishes documented intent, observed implementation, or
+inference; this classification and its source provenance are preserved in saved
+memory and do not imply stakeholder approval.
+If a repository proposal conflicts with active memory, approval is blocked until
+the conflict is resolved. Bulk approval skips conflicting repository proposals;
+the existing bulk action still applies to the whole review queue.
+
+Each proposal records a repository-relative file and line range, snapshot
+commit, observation time, and commits/dates attributed by Git blame to the
+supporting lines. Optional GitHub lookup records associated **merged** PRs.
+These are evidence-line changes, **not proof of when a business requirement or
+fact was first introduced**. Shallow/missing history and failed or unauthorized
+PR lookups are explicit; OpenMembrane never invents an introduction date or PR.
+Without PR lookup, the scan is Git-local apart from the configured extractor.
+Raw source and source excerpts are not persisted. Pending proposals and local
+provenance do not sync to the GitHub Team repository.
+
+Proposals also keep a fingerprint of their redacted evidence lines. The review
+UI, CLI (`candidates list`, `candidates approve`, `memory update`,
+`memory stale`) and daemon responses show **evidence freshness** against the
+current working tree: `unchanged`, `changed`, `missing` (file deleted), or
+`unavailable` (older proposals without a fingerprint, or a file that cannot be
+read safely inside the project). Changed or missing evidence is labelled as
+unverified, including on approved memories, and proposals or memories edited
+by a user are marked as edited.
+
 ## Deployment Modes
 
 OpenMembrane ships [Local Private mode](docs/deployment-modes.md#local-private)

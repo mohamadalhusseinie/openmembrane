@@ -13,6 +13,9 @@ import {
   buildUserPrompt,
   chunkTranscript,
   parseExtractionResponse,
+  classifyExtractionFailure,
+  dominantExtractionFailure,
+  OpenMembraneError,
 } from "@openmembrane/core";
 
 export interface AnthropicClient {
@@ -23,7 +26,8 @@ export interface AnthropicClient {
       system: string;
       messages: { role: "user"; content: string }[];
       temperature?: number | undefined;
-    }): Promise<{
+      signal?: AbortSignal | undefined;
+    }, options?: { signal?: AbortSignal }): Promise<{
       content: { type: string; text?: string | undefined }[];
       usage?: { input_tokens?: number; output_tokens?: number } | undefined;
     }>;
@@ -47,6 +51,7 @@ export class AnthropicMemoryExtractor implements MemoryExtractor {
       options?.client ??
       (new Anthropic({
         apiKey: config.apiKey ?? "",
+        ...(config.baseUrl === undefined ? {} : { baseURL: config.baseUrl }),
       }) as unknown as AnthropicClient);
     this.model = config.model ?? "claude-sonnet-4-20250514";
     this.maxChunkCharacters = config.maxChunkCharacters;
@@ -59,8 +64,9 @@ export class AnthropicMemoryExtractor implements MemoryExtractor {
       return [];
     }
 
-    const chunks = chunkTranscript(sessionText, this.maxChunkCharacters);
-    const systemPrompt = buildSystemPrompt();
+    const repository = input.metadata?.repositoryBootstrap === true;
+    const chunks = chunkTranscript(sessionText, this.maxChunkCharacters, repository);
+    const systemPrompt = buildSystemPrompt(repository);
     const allCandidates: MemoryCandidate[] = [];
     let totalPromptTokens = 0;
     let totalCompletionTokens = 0;
@@ -69,30 +75,36 @@ export class AnthropicMemoryExtractor implements MemoryExtractor {
     for (const chunk of chunks) {
       const chunkIndex = chunks.indexOf(chunk);
       try {
-        const response = await this.client.messages.create({
+        const request = {
           model: this.model,
-          max_tokens: 4096,
+          max_tokens: 2048,
           system: systemPrompt,
-          messages: [{ role: "user", content: buildUserPrompt(chunk) }],
+          messages: [{ role: "user", content: buildUserPrompt(chunk, repository) }],
           temperature: 0.2,
-        });
+        } satisfies Parameters<AnthropicClient["messages"]["create"]>[0];
+        const response = input.signal
+          ? await this.client.messages.create(request, { signal: input.signal })
+          : await this.client.messages.create(request);
 
         const textBlock = response.content.find((block) => block.type === "text");
         const rawContent = textBlock?.text;
         const content = rawContent ? this.extractJson(rawContent) : undefined;
         if (content) {
           const candidates = parseExtractionResponse(content, input.projectId, {
+            repository,
             ...(input.sessionId !== undefined ? { sessionId: input.sessionId } : {}),
             ...(input.tool !== undefined ? { tool: input.tool } : {}),
           });
           allCandidates.push(...candidates);
+        } else if (repository) {
+          throw new OpenMembraneError({ code: "EXTRACTION_PROVIDER_ERROR", message: "Empty repository extraction response.", details: { failureKind: "invalid_output" } });
         }
 
         totalPromptTokens += response.usage?.input_tokens ?? 0;
         totalCompletionTokens += response.usage?.output_tokens ?? 0;
       } catch (error: unknown) {
         const message = error instanceof Error ? error.message : String(error);
-        errors.push({ chunk: chunkIndex, message });
+        errors.push({ chunk: chunkIndex, message, kind: classifyExtractionFailure(error) });
         continue;
       }
     }
@@ -115,6 +127,13 @@ export class AnthropicMemoryExtractor implements MemoryExtractor {
       errors,
     });
 
+    if (repository && errors.length > 0) {
+      throw new OpenMembraneError({
+        code: "EXTRACTION_PROVIDER_ERROR",
+        message: "Repository extraction failed. Check the configured provider and retry the scan.",
+        details: { failureKind: dominantExtractionFailure(errors) },
+      });
+    }
     return deduplicated;
   }
 

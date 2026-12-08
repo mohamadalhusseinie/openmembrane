@@ -107,6 +107,16 @@ function initSchema(db: Database.Database): void {
       removedAt TEXT,
       PRIMARY KEY (projectId, id)
     );
+
+    CREATE TABLE IF NOT EXISTS bootstrap_runs (
+      projectId TEXT NOT NULL,
+      scopeKey TEXT NOT NULL,
+      runId TEXT NOT NULL,
+      startedAt TEXT NOT NULL,
+      updatedAt TEXT NOT NULL,
+      data TEXT NOT NULL,
+      PRIMARY KEY (projectId, scopeKey, runId)
+    );
     `);
     if (!hasSessionIndex) {
       db.exec(`

@@ -2,6 +2,14 @@ import { describe, it, expect } from "vitest";
 import { chunkTranscript } from "@openmembrane/core";
 
 describe("chunkTranscript", () => {
+  it("preserves exact repository source including blank runs, indentation and oversized lines", () => {
+    const text = "  first\t\n\n\n\n  second\n" + "x".repeat(100) + "\n  last\t\n";
+    const chunks = chunkTranscript(text, 32, true);
+    expect(chunks.join("")).toBe(text);
+    expect(chunks.every(chunk => chunk.length <= 32 && text.includes(chunk))).toBe(true);
+    expect(() => chunkTranscript(text, 0, true)).toThrow("Repository chunk size must be a positive safe integer.");
+  });
+
   it("returns empty array for empty string", () => {
     expect(chunkTranscript("")).toEqual([]);
   });

@@ -1,6 +1,6 @@
-import { stat } from "node:fs/promises";
+import { realpath, stat } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
-import { normalizeOpenMembraneError } from "@openmembrane/core";
+import { normalizeOpenMembraneError, OpenMembraneError } from "@openmembrane/core";
 import { endpoints } from "@openmembrane/protocol";
 import type { EndpointName, EndpointRequest } from "@openmembrane/protocol";
 import type { OpenMembraneService, ProjectRef, ProjectService } from "@openmembrane/service";
@@ -11,9 +11,44 @@ import type { RouteResponse } from "../../review-ui/src/router";
 import type { DaemonLogger } from "./logging";
 
 type ProjectEndpoint = Exclude<EndpointName, "health">;
-type Handlers = { [K in ProjectEndpoint]: (project: ProjectService, input: EndpointRequest<K>, logger: DaemonLogger) => Promise<unknown> };
+type SerializePersistence = NonNullable<Parameters<ProjectService["decideRepositoryBootstrap"]>[1]>;
+type Handlers = { [K in ProjectEndpoint]: (project: ProjectService, input: EndpointRequest<K>, logger: DaemonLogger, serialize: SerializePersistence) => Promise<unknown> };
 
 const handlers: Handlers = {
+  getRepositoryBootstrapStatus: async (project, input) => {
+    const status = await project.getRepositoryBootstrapStatus(
+      input.source === undefined ? {} : { source: input.source },
+    );
+    return input.extractionEnabled === false
+      ? { ...status, canScan: false, message: "Repository extraction is disabled by this caller's configuration.", outcome: status.outcome ?? "missing_provider" } : status;
+  },
+  planRepositoryBootstrap: (project, input) => project.planRepositoryBootstrap({
+    selectedPaths: input.selectedPaths,
+    ...(input.budget === undefined ? {} : { budget: input.budget }),
+    ...(input.confirmExpandedBudget === undefined ? {} : { confirmExpandedBudget: input.confirmExpandedBudget }),
+    ...(input.source === undefined ? {} : { source: input.source }),
+  }),
+  listRepositoryBootstrapRuns: (project, input) => project.listRepositoryBootstrapRuns({
+    ...(input.limit === undefined ? {} : { limit: input.limit }),
+    ...(input.runId === undefined ? {} : { runId: input.runId }),
+  }),
+  cancelRepositoryBootstrap: (project, input, _logger, serialize) => project.cancelRepositoryBootstrap(input.runId, serialize),
+  updateMemoryCandidate: (project, input) => project.updateMemoryCandidate(input),
+  decideRepositoryBootstrap: (project, input, _logger, serialize) => {
+    if (input.extractionEnabled === false && input.decision !== "decline") {
+      throw new OpenMembraneError({ code: "BOOTSTRAP_PREREQUISITE", message: "Repository extraction is disabled by this caller's configuration." });
+    }
+    return project.decideRepositoryBootstrap({
+      decision: input.decision,
+      ...(input.consentToken === undefined ? {} : { consentToken: input.consentToken }),
+      ...(input.lookupPullRequests === undefined ? {} : { lookupPullRequests: input.lookupPullRequests }),
+      ...(input.selectionToken === undefined ? {} : { selectionToken: input.selectionToken }),
+      ...(input.selectedPaths === undefined ? {} : { selectedPaths: input.selectedPaths }),
+      ...(input.budget === undefined ? {} : { budget: input.budget }),
+      ...(input.confirmExpandedBudget === undefined ? {} : { confirmExpandedBudget: input.confirmExpandedBudget }),
+      ...(input.source === undefined ? {} : { source: input.source }),
+    }, serialize);
+  },
   remember: (project, input) => project.remember(input),
   ingest: (project, input) => project.proposeMemoryFromSession(input),
   getProjectRules: (project, input) => project.getProjectRules(input),
@@ -101,6 +136,9 @@ const retrievalOperations = new Set<ProjectEndpoint>([
   "getKnowledgeGraph", "getKnowledgeGraphEntity",
 ]);
 
+// These handlers acquire the store queue themselves through the serialize callback.
+const selfSerialized = new Set<ProjectEndpoint>(["decideRepositoryBootstrap", "cancelRepositoryBootstrap"]);
+
 export async function safeError(
   logger: DaemonLogger, status: number, code: string, safeMessage: string,
   diagnostic?: { project: ProjectService; operation: string },
@@ -164,7 +202,7 @@ export function createDaemonRouter(service: OpenMembraneService, logger: DaemonL
       const parsed = definition.request.safeParse(raw);
       if (!parsed.success) return safeError(logger, 400, "VALIDATION_ERROR", "The request does not match the daemon protocol.");
       const input = parsed.data;
-      const projectRoot = resolve(input.projectRoot);
+      let projectRoot = resolve(input.projectRoot);
       if ("idField" in definition) {
         let routeId: string;
         try {
@@ -178,6 +216,7 @@ export function createDaemonRouter(service: OpenMembraneService, logger: DaemonL
       }
       try {
         if (!(await stat(projectRoot)).isDirectory()) throw new Error("Not a directory.");
+        projectRoot = await realpath(projectRoot);
       } catch {
         return safeError(logger, 400, "VALIDATION_ERROR", "projectRoot must identify an existing absolute directory.");
       }
@@ -193,14 +232,21 @@ export function createDaemonRouter(service: OpenMembraneService, logger: DaemonL
         storageBackend: input.storageBackend ?? "json",
       };
       try {
-        return await withStore(ref, async () => {
-          const project = await service.forProject(ref);
+        const handleProject = async (project: ProjectService): Promise<RouteResponse> => {
           try {
             if (collaborationOperations.has(name)) {
               const unavailable = await project.checkCollaborationAvailability();
               if (unavailable) return safeError(logger, 503, unavailable.code, unavailable.message, { project, operation: name });
             }
-            const result = await handlers[name](project, input as EndpointRequest<K>, logger);
+            let result = await handlers[name](project, input as EndpointRequest<K>, logger, (operation) => withStore(ref, operation));
+            if (name === "getProjectRules" || name === "getRelevantContext") {
+              const bootstrap = await project.getRepositoryBootstrapInvitation();
+              if (bootstrap) {
+                const context = name === "getProjectRules"
+                  ? endpoints.getProjectRules.response.parse(result) : endpoints.getRelevantContext.response.parse(result);
+                result = { ...context, repositoryBootstrap: bootstrap };
+              }
+            }
             const parsedResult = definition.response.parse(result);
             if (rejectableOperations.has(name) && isRejected(parsedResult)) {
               return safeError(logger, 422, parsedResult.code, parsedResult.message, { project, operation: name });
@@ -217,9 +263,17 @@ export function createDaemonRouter(service: OpenMembraneService, logger: DaemonL
             }
             return response;
           } catch (error) {
+            if (selfSerialized.has(name)) {
+              return withStore(ref, () => operationError(error, name, project));
+            }
             return operationError(error, name, project);
           }
-        });
+        };
+        if (selfSerialized.has(name)) {
+          const project = await withStore(ref, () => service.forProject(ref));
+          return await handleProject(project);
+        }
+        return await withStore(ref, async () => handleProject(await service.forProject(ref)));
       } catch (error) {
         return operationError(error, name);
       }

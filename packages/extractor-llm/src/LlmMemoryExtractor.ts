@@ -1,4 +1,5 @@
 import OpenAI from "openai";
+import type { ChatCompletionCreateParamsNonStreaming } from "openai/resources/chat/completions";
 import type {
   ExtractionConfig,
   MemoryCandidate,
@@ -13,6 +14,9 @@ import {
   buildUserPrompt,
   chunkTranscript,
   parseExtractionResponse,
+  classifyExtractionFailure,
+  dominantExtractionFailure,
+  OpenMembraneError,
 } from "@openmembrane/core";
 
 export class LlmMemoryExtractor implements MemoryExtractor {
@@ -47,8 +51,9 @@ export class LlmMemoryExtractor implements MemoryExtractor {
       return [];
     }
 
-    const chunks = chunkTranscript(sessionText, this.maxChunkCharacters);
-    const systemPrompt = buildSystemPrompt();
+    const repository = input.metadata?.repositoryBootstrap === true;
+    const chunks = chunkTranscript(sessionText, this.maxChunkCharacters, repository);
+    const systemPrompt = buildSystemPrompt(repository);
     const allCandidates: MemoryCandidate[] = [];
     let totalPromptTokens = 0;
     let totalCompletionTokens = 0;
@@ -57,31 +62,38 @@ export class LlmMemoryExtractor implements MemoryExtractor {
     for (const chunk of chunks) {
       const chunkIndex = chunks.indexOf(chunk);
       try {
-        const response = await this.client.chat.completions.create({
+        const request: ChatCompletionCreateParamsNonStreaming = {
           model: this.model,
+          max_tokens: 2048,
           messages: [
             { role: "system", content: systemPrompt },
-            { role: "user", content: buildUserPrompt(chunk) },
+            { role: "user", content: buildUserPrompt(chunk, repository) },
           ],
           ...(this.jsonMode ? { response_format: { type: "json_object" as const } } : {}),
           temperature: 0.2,
-        });
+        };
+        const response = input.signal
+          ? await this.client.chat.completions.create(request, { signal: input.signal })
+          : await this.client.chat.completions.create(request);
 
         const rawContent = response.choices[0]?.message?.content;
         const content = rawContent ? this.extractJson(rawContent) : undefined;
         if (content) {
           const candidates = parseExtractionResponse(content, input.projectId, {
+            repository,
             ...(input.sessionId !== undefined ? { sessionId: input.sessionId } : {}),
             ...(input.tool !== undefined ? { tool: input.tool } : {}),
           });
           allCandidates.push(...candidates);
+        } else if (repository) {
+          throw new OpenMembraneError({ code: "EXTRACTION_PROVIDER_ERROR", message: "Empty repository extraction response.", details: { failureKind: "invalid_output" } });
         }
 
         totalPromptTokens += response.usage?.prompt_tokens ?? 0;
         totalCompletionTokens += response.usage?.completion_tokens ?? 0;
       } catch (error: unknown) {
         const message = error instanceof Error ? error.message : String(error);
-        errors.push({ chunk: chunkIndex, message });
+        errors.push({ chunk: chunkIndex, message, kind: classifyExtractionFailure(error) });
         continue;
       }
     }
@@ -104,6 +116,13 @@ export class LlmMemoryExtractor implements MemoryExtractor {
       errors,
     });
 
+    if (repository && errors.length > 0) {
+      throw new OpenMembraneError({
+        code: "EXTRACTION_PROVIDER_ERROR",
+        message: "Repository extraction failed. Check the configured provider and retry the scan.",
+        details: { failureKind: dominantExtractionFailure(errors) },
+      });
+    }
     return deduplicated;
   }
 

@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -47,6 +47,8 @@ class TeamRunner implements CommandRunner {
     }
     if (command.executable === "git") {
       if (command.args[0] === "clone") await mkdir(command.args[command.args.length - 1]!, { recursive: true });
+      // Team-repository commands run as `git -C <checkout> ...`; other git commands get a neutral success.
+      if (command.args[0] !== "-C") return ok();
       if (command.args[2] === "show") {
         if (command.args[3]?.endsWith(":.openmembrane/project.json")) {
           try {
@@ -91,7 +93,8 @@ describe("GitHub Team through the daemon", { timeout: process.platform === "win3
     expect(result.proposals).toMatchObject([{ state: "proposed" }]);
     const gh = runner.commands.filter((command) => command.executable === "gh");
     expect(gh.some((command) => command.args[1] === "create")).toBe(true);
-    expect(gh.every((command) => command.cwd === projectRoot)).toBe(true);
+    const canonicalRoot = await realpath(projectRoot);
+    expect(gh.every((command) => command.cwd === canonicalRoot)).toBe(true);
     expect(await client.getCollaborationStatus()).toMatchObject({ proposals: { proposed: 1 } });
   });
 

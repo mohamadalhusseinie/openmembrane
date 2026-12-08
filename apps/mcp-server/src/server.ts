@@ -40,7 +40,7 @@ export function createOpenMembraneMcpServer(context: OpenMembraneMcpContext): Mc
     "get_project_rules",
     {
       title: "Get Project Rules",
-      description: "Return saved rules, decisions, gotchas, and constraints for a project.",
+      description: "Return saved rules, decisions, gotchas, and constraints for a project. If repositoryBootstrap is present, ask the developer once whether to bootstrap existing code via the review UI or openmembrane bootstrap. Explain the extraction destination. Never consent or approve inferred repository facts without their decision.",
       inputSchema: getProjectRulesSchema
     },
     async (input) => safeJsonResult("get_project_rules", () => handlers.getProjectRules(input), tracker)
@@ -50,7 +50,7 @@ export function createOpenMembraneMcpServer(context: OpenMembraneMcpContext): Mc
     "get_relevant_context",
     {
       title: "Get Relevant Context",
-      description: "Return saved memory relevant to a query for future AI coding sessions.",
+      description: "Return saved memory relevant to a query for future AI coding sessions. If repositoryBootstrap is present, surface the initial scan invitation once; it requires developer consent through the review UI or openmembrane bootstrap.",
       inputSchema: getRelevantContextSchema
     },
     async (input) => safeJsonResult("get_relevant_context", () => handlers.getRelevantContext(input), tracker)

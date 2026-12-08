@@ -1,8 +1,8 @@
 import { isAbsolute } from "node:path";
 import { z } from "zod";
 import {
-  collaborationModes, collaborationReviewProviders, confidenceValues, conflictKinds,
-  diagnosticSeverities, entityKinds, knowledgeGateAssertionKinds, knowledgeGateChanges, knowledgeGateLevels,
+  bootstrapOutcomes, bootstrapRunStates, bootstrapStates, collaborationModes, collaborationReviewProviders, confidenceValues, conflictKinds,
+  diagnosticSeverities, entityKinds, evidenceFreshnessStates, knowledgeGateAssertionKinds, knowledgeGateChanges, knowledgeGateLevels,
   knowledgeGateRuleStatuses, knowledgeGateRuleTypes, MAX_SUMMARY_LENGTH, MAX_TRANSCRIPT_LENGTH, memoryScopes,
   memoryStatuses, memoryTypes, proposalStates, recommendedActions, relationshipOrigins, relationshipStatuses,
   relationshipTypes, retryStatuses, sensitivityValues,
@@ -33,7 +33,100 @@ export const memorySourceSchema = z.object({
   tool: text.optional(),
   excerpt: z.string().optional(),
   transcriptHash: text.optional(),
+  repository: z.object({
+    runId: text.optional(),
+    evidenceClassification: z.enum(["documented_intent", "observed_implementation", "inference"]).optional(),
+    filePath: text,
+    startLine: z.number().int().positive(), endLine: z.number().int().positive(),
+    snapshotCommit: z.string().regex(/^[a-f0-9]{40,64}$/), observedAt: z.iso.datetime(),
+    contentHash: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+    evidenceHash: z.string().regex(/^[a-f0-9]{64}$/).optional(), workingTree: z.boolean().optional(),
+    uncommitted: z.boolean().optional(), userEditedAt: z.iso.datetime().optional(),
+    attribution: z.literal("line_history"), historyStatus: z.enum(["available", "shallow", "unavailable"]),
+    commits: z.array(z.object({ sha: z.string().regex(/^[a-f0-9]{40,64}$/), committedAt: z.iso.datetime() })),
+    pullRequestStatus: z.enum(["resolved", "not_requested", "unavailable"]),
+    pullRequests: z.array(z.object({ number: z.number().int().positive(), url: z.url(), mergedAt: z.iso.datetime() })),
+  }).optional(),
 });
+const countRecord = z.record(z.string().max(64), count).refine(value => Object.keys(value).length <= 16, "Too many reason keys.");
+export const repositoryBootstrapRunSummarySchema = z.object({
+  runId: text, state: z.enum(bootstrapRunStates), outcome: z.enum(bootstrapOutcomes).optional(),
+  budgetLimit: z.enum(["candidates", "duration"]).optional(),
+  startedAt: text, updatedAt: text, endedAt: text.optional(),
+  source: z.enum(["snapshot", "working_tree"]), snapshotCommit: z.string().regex(/^[a-f0-9]{40,64}$/),
+  selectionFingerprint: z.string().regex(/^[a-f0-9]{64}$/), budget: z.enum(["standard", "expanded"]),
+  limits: z.object({ maxFiles: count, maxFileBytes: count, maxTotalBytes: count, maxCandidates: count, maxDurationSeconds: count }),
+  coverage: z.object({
+    planned: count, analysed: count, skipped: count, failed: count, excluded: count,
+    skipReasons: countRecord, excludedReasons: countRecord,
+  }),
+  candidates: z.object({ extracted: count, pending: count, conflicts: count, duplicates: count, filtered: count }),
+  partialCoverage: z.boolean(), retryCount: count, diagnosticId: text.optional(),
+});
+export const repositoryBootstrapHistorySchema = z.object({
+  runCount: count, latestRun: repositoryBootstrapRunSummarySchema.optional(),
+  activeBaselineMemories: count, pendingBaselineCandidates: count,
+});
+export const repositoryBootstrapStatusSchema = z.object({
+  state: z.enum(bootstrapStates), runId: text.optional(), source: z.enum(["snapshot", "working_tree"]).optional(), consentToken: z.string().regex(/^[a-f0-9]{64}$/),
+  snapshotCommit: z.string().regex(/^[a-f0-9]{40,64}$/).optional(),
+  extractionDestination: text, canScan: z.boolean(), message: text,
+  prerequisite: z.enum(["git_repository", "initial_commit"]).optional(),
+  scannedFiles: count, skippedFiles: count, pendingCount: count, rejectedCount: count,
+  availableFiles: z.array(z.object({
+    path: text, size: count, contentHash: z.string().regex(/^[a-f0-9]{64}$/),
+    tracked: z.boolean(), modified: z.boolean(), category: text,
+  })).max(500),
+  omittedFiles: count,
+  processedFileCount: count.optional(), plannedFileCount: count.optional(),
+  extractedCandidateCount: count.optional(), maxCandidates: count.optional(),
+  maxDurationSeconds: count.optional(), retryCount: count.optional(), maxRetries: count.optional(),
+  outputLimitReached: z.boolean().optional(), timeLimitExceeded: z.boolean().optional(),
+  outcome: z.enum(bootstrapOutcomes).optional(), history: repositoryBootstrapHistorySchema.optional(),
+});
+export const repositoryBootstrapRunsRequestSchema = projectRequestSchema.extend({ limit: limit(50), runId: text.optional() });
+export const repositoryBootstrapRunsResponseSchema = z.object({ runs: z.array(repositoryBootstrapRunSummarySchema).max(50) });
+export const repositoryBootstrapPlanSchema = z.object({
+  selectionToken: z.string().regex(/^[a-f0-9]{64}$/), snapshotCommit: z.string().regex(/^[a-f0-9]{40,64}$/),
+  files: z.array(z.object({
+    path: text, size: count, contentHash: z.string().regex(/^[a-f0-9]{64}$/),
+    tracked: z.boolean(), modified: z.boolean(), category: text,
+  })).min(1).max(200),
+  omittedFiles: count, inputBytes: count, estimatedTokens: count,   budget: z.enum(["standard", "expanded"]), source: z.enum(["snapshot", "working_tree"]),
+});
+export const repositoryBootstrapStatusRequestSchema = projectRequestSchema.extend({
+  extractionEnabled: z.literal(false).optional(), source: z.enum(["snapshot", "working_tree"]).optional(),
+});
+const repositoryBootstrapInputSchema = repositoryBootstrapStatusRequestSchema.extend({
+  decision: z.enum(["accept", "decline", "retry"]), consentToken: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  lookupPullRequests: z.boolean().optional(),
+  selectionToken: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  selectedPaths: z.array(text).min(1).max(200).optional(),
+  budget: z.enum(["standard", "expanded"]).optional(), confirmExpandedBudget: z.boolean().optional(),
+  source: z.enum(["snapshot", "working_tree"]).optional(),
+});
+export const repositoryBootstrapPlanRequestSchema = projectRequestSchema.extend({
+  selectedPaths: z.array(text).min(1).max(200),
+  budget: z.enum(["standard", "expanded"]).optional(),
+  confirmExpandedBudget: z.boolean().optional(),
+  source: z.enum(["snapshot", "working_tree"]).optional(),
+});
+export const repositoryBootstrapPlanInputSchema = repositoryBootstrapPlanRequestSchema
+  .omit({ projectRoot: true, projectId: true, storageDir: true, storageBackend: true });
+export const repositoryBootstrapCancelRequestSchema = projectRequestSchema.extend({ runId: text });
+export const repositoryBootstrapCancelInputSchema = repositoryBootstrapCancelRequestSchema
+  .omit({ projectRoot: true, projectId: true, storageDir: true, storageBackend: true });
+const hasBootstrapConsent = (input: { decision: string; consentToken?: string | undefined }): boolean =>
+  input.decision === "decline" || input.consentToken !== undefined;
+const hasBootstrapScope = (input: { decision: string; selectionToken?: string | undefined; selectedPaths?: string[] | undefined }): boolean =>
+  input.decision === "decline" || (input.selectionToken !== undefined && input.selectedPaths !== undefined);
+export const repositoryBootstrapRequestSchema = repositoryBootstrapInputSchema
+  .refine(hasBootstrapConsent, "Confirm the current scan consent token.")
+  .refine(hasBootstrapScope, "Preview and confirm a selected file scope before scanning.");
+export const repositoryBootstrapDecisionSchema = repositoryBootstrapInputSchema
+  .omit({ projectRoot: true, projectId: true, storageDir: true, storageBackend: true })
+  .refine(hasBootstrapConsent, "Confirm the current scan consent token.")
+  .refine(hasBootstrapScope, "Preview and confirm a selected file scope before scanning.");
 const memoryShape = {
   id: text, projectId: text, type: z.enum(memoryTypes), content: text,
   scope: z.enum(memoryScopes), confidence: z.enum(confidenceValues),
@@ -43,13 +136,16 @@ export const memoryCandidateSchema = z.object({
   ...memoryShape, source: memorySourceSchema, sensitivity: z.enum(sensitivityValues),
   recommendedAction: z.enum(recommendedActions),
   rejectionReason: z.string().optional(), duplicateOf: text.optional(), conflictWith: z.array(text).optional(),
+  evidenceFreshness: z.enum(evidenceFreshnessStates).optional(),
 });
 export const sharedMemoryEntrySchema = z.object({
   ...memoryShape, sensitivity: z.enum(["public", "internal", "confidential"]),
   status: z.enum(memoryStatuses), approvedAt: text.optional(),
   supersededBy: text.optional(), supersededAt: text.optional(),
 });
-export const memoryEntrySchema = sharedMemoryEntrySchema.extend({ source: memorySourceSchema });
+export const memoryEntrySchema = sharedMemoryEntrySchema.extend({
+  source: memorySourceSchema, evidenceFreshness: z.enum(evidenceFreshnessStates).optional(),
+});
 export const contextMemorySchema = memoryEntrySchema.extend({
   conflicts: z.array(z.object({ memoryId: text, kind: z.enum(conflictKinds) })).optional(),
 });
@@ -119,11 +215,17 @@ export const ingestRequestSchema = projectRequestSchema.extend({
 export const rememberResponseSchema = ingestionResponseSchema;
 export const ingestResponseSchema = ingestionResponseSchema;
 export const rulesRequestSchema = projectRequestSchema.extend({ scope: z.enum(memoryScopes).optional(), limit: limit(200) });
-export const rulesResponseSchema = z.object({ rules: z.array(memoryEntrySchema), pendingCandidateCount: count });
+export const rulesResponseSchema = z.object({
+  rules: z.array(memoryEntrySchema), pendingCandidateCount: count,
+  repositoryBootstrap: repositoryBootstrapStatusSchema.optional(),
+});
 export const contextRequestSchema = projectRequestSchema.extend({
   query: text, scope: z.enum(memoryScopes).optional(), limit: limit(50),
 });
-export const contextResponseSchema = z.object({ memories: z.array(contextMemorySchema), pendingCandidateCount: count });
+export const contextResponseSchema = z.object({
+  memories: z.array(contextMemorySchema), pendingCandidateCount: count,
+  repositoryBootstrap: repositoryBootstrapStatusSchema.optional(),
+});
 export const searchRequestSchema = projectRequestSchema.extend({
   query: z.string().optional(), scopes: z.array(z.enum(memoryScopes)).optional(),
   types: z.array(z.enum(memoryTypes)).optional(), tags: z.array(text).optional(), limit: limit(200),
@@ -146,18 +248,31 @@ export const cliContextResponseSchema = z.union([
     pendingReminderError: errorResponseSchema.shape.error,
   }),
 ]);
-export const candidatesRequestSchema = projectRequestSchema.extend({ limit: limit(200).nullable() });
+export const candidatesRequestSchema = projectRequestSchema.extend({ limit: limit(200).nullable(), runId: text.optional() });
 export const candidatesResponseSchema = z.array(memoryCandidateSchema);
 export const approveCandidateRequestSchema = projectRequestSchema.extend({ candidateId: text });
 export const approveCandidateResponseSchema = memoryMutationResponseSchema;
 export const rejectCandidateRequestSchema = approveCandidateRequestSchema.extend({ reason: text.optional() });
 export const rejectCandidateResponseSchema = z.object({ projectId: text, candidateId: text, rejected: z.literal(true) });
-export const approveAllRequestSchema = projectRequestSchema;
+export const approveAllRequestSchema = projectRequestSchema.extend({ runId: text.optional() });
 export const approveAllResponseSchema = z.object({
   projectId: text, approved: z.array(memoryMutationResponseSchema),
   skipped: z.array(z.object({ candidateId: text, reason: z.string() })),
 });
-export const rejectAllRequestSchema = projectRequestSchema.extend({ reason: text.optional() });
+export const rejectAllRequestSchema = projectRequestSchema.extend({ reason: text.optional(), runId: text.optional() });
+const updateMemoryCandidateFields = projectRequestSchema.extend({
+  candidateId: text, runId: text, expectedUpdatedAt: text,
+  content: text.optional(), type: z.enum(memoryTypes).optional(), scope: z.enum(memoryScopes).optional(),
+  reason: z.string().max(4000).optional(), tags: z.array(text).max(100).optional(),
+});
+const hasCandidateEdit = (input: { content?: string | undefined; type?: string | undefined; scope?: string | undefined; reason?: string | undefined; tags?: string[] | undefined }): boolean =>
+  input.content !== undefined || input.type !== undefined || input.scope !== undefined || input.reason !== undefined || input.tags !== undefined;
+export const updateMemoryCandidateRequestSchema = updateMemoryCandidateFields
+  .refine(hasCandidateEdit, "Provide at least one proposal field to update.");
+// Zod rejects .omit() on refined objects, so the route-input schema is derived before refining.
+export const updateMemoryCandidateInputSchema = updateMemoryCandidateFields
+  .omit({ projectRoot: true, projectId: true, storageDir: true, storageBackend: true, candidateId: true })
+  .refine(hasCandidateEdit, "Provide at least one proposal field to update.");
 export const rejectAllResponseSchema = z.object({ projectId: text, rejectedCount: count });
 export const updateMemoryRequestSchema = projectRequestSchema.extend({
   memoryId: text, content: text.optional(), type: z.enum(memoryTypes).optional(),
@@ -218,7 +333,7 @@ export const diagnosticsResponseSchema = z.array(diagnosticEventSchema);
 export const auditEventSchema = z.object({
   id: text, projectId: text,
   type: z.enum([
-    "session_ingested", "candidate_extracted", "memory_saved", "candidate_queued", "candidate_rejected",
+    "session_ingested", "candidate_extracted", "memory_saved", "candidate_queued", "candidate_rejected", "candidate_updated",
     "memory_superseded", "memory_proposed", "memory_updated", "relationship_created", "relationship_removed",
   ] satisfies [AuditEvent["type"], ...AuditEvent["type"][]]),
   entityId: text.optional(), createdAt: text, details: z.record(z.string(), z.unknown()).optional(),
@@ -235,7 +350,7 @@ export const knowledgeGraphNodeSchema = z.object({
   confidence: z.enum(confidenceValues).optional(), recommendedAction: z.enum(recommendedActions).optional(),
   severity: z.enum(diagnosticSeverities).optional(),
   eventType: z.enum([
-    "session_ingested", "candidate_extracted", "memory_saved", "candidate_queued", "candidate_rejected",
+    "session_ingested", "candidate_extracted", "memory_saved", "candidate_queued", "candidate_rejected", "candidate_updated",
     "memory_superseded", "memory_proposed", "memory_updated", "relationship_created", "relationship_removed",
   ] satisfies [AuditEvent["type"], ...AuditEvent["type"][]]).optional(),
   sourceTool: z.string().max(100).optional(), sourceExcerpt: z.string().max(280).optional(),

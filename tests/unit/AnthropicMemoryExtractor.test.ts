@@ -27,6 +27,34 @@ const baseConfig: ExtractionConfig = {
 };
 
 describe("AnthropicMemoryExtractor", () => {
+  it("does not normalize multiline repository evidence during chunking", async () => {
+    const excerpt = "const min = 1;\n\n\nconst max = 10;";
+    const client = createMockClient(Array<string>(10).fill('{"memories":[]}'));
+    const extractor = new AnthropicMemoryExtractor({ ...baseConfig, maxChunkCharacters: 50 }, { client });
+    await extractor.extract({
+      projectId: "proj-1", transcript: "x".repeat(60) + "\n\n" + excerpt,
+      metadata: { repositoryBootstrap: true },
+    });
+    const calls = (client.messages.create as unknown as {
+      mock: { calls: Array<[{ messages: Array<{ role: string; content: string }> }]> };
+    }).mock.calls;
+    const chunks = calls.map(([request]) => request.messages[0]!.content
+      .split("\n\n---\n")[1]!.slice(0, -4));
+    expect(chunks.join("")).toBe("x".repeat(60) + "\n\n" + excerpt);
+  });
+
+  it("keeps repository evidence and fails explicitly for empty provider responses", async () => {
+    const client = createMockClient([JSON.stringify({ memories: [{
+      content: "Orders must have a positive quantity.", excerpt: "quantity <= 0", confidence: "high",
+      evidenceClassification: "observed_implementation",
+    }] }), ""]);
+    const extractor = new AnthropicMemoryExtractor(baseConfig, { client });
+    const input = { projectId: "proj-1", transcript: "if (quantity <= 0) throw new Error();", metadata: { repositoryBootstrap: true } };
+    expect((await extractor.extract(input))[0]?.source.excerpt).toBe("quantity <= 0");
+    expect(client.messages.create).toHaveBeenCalledWith(expect.objectContaining({ max_tokens: 2048 }));
+    await expect(extractor.extract(input)).rejects.toMatchObject({ code: "EXTRACTION_PROVIDER_ERROR" });
+  });
+
   it("extracts candidates from a simple session transcript", async () => {
     const response = JSON.stringify({
       memories: [
@@ -293,7 +321,7 @@ describe("AnthropicMemoryExtractor", () => {
       expect.objectContaining({
         chunks: 1,
         candidatesExtracted: 0,
-        errors: [{ chunk: 0, message: "Connection timeout" }],
+        errors: [{ chunk: 0, message: "Connection timeout", kind: "provider_error" }],
       }),
     );
   });
