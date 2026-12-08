@@ -173,8 +173,9 @@ The scanner does not follow Git symlinks/submodules, fetch history, or execute
 repository scripts. Working-tree selections are confined to the canonical
 project root, exclude ignored files, and are content-hash checked again before
 provider egress. A selection that changed after preview is rejected. Known
-secret filenames (including Docker's `.docker/config.json`, whose base64
-registry `auth` values secret detection cannot recognise), generated outputs,
+secret filenames (including Docker's `.docker/config.json` and Yarn's
+`.yarnrc.yml`, whose base64 registry `auth` and `npmAuthToken`/`npmAuthIdent`
+values secret detection cannot recognise), generated outputs,
 lockfiles and binary blobs are excluded.
 Detected secret values are redacted, including common credentials assigned
 through quoted JSON keys.

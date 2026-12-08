@@ -1031,8 +1031,8 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
     ]));
   });
 
-  it.each([".docker/config.json", "deploy/.docker/config.json", ".DOCKER/CONFIG.JSON"])(
-    "never makes Docker registry credential config %s eligible for extraction",
+  it.each([".docker/config.json", "deploy/.docker/config.json", ".DOCKER/CONFIG.JSON", ".yarnrc.yml", "apps/web/.yarnrc.yaml", ".YARNRC.YML"])(
+    "never makes registry credential config %s eligible for extraction",
     path => { expect(eligible(path)).toBe(false); },
   );
 

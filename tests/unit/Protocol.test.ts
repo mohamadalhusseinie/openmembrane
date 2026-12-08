@@ -26,8 +26,8 @@ describe("v1 protocol", () => {
     });
   }
 
-  it("accepts relationship audit events", () => {
-    const events = (["relationship_created", "relationship_removed"] as const).map((type) => ({
+  it("accepts relationship and candidate edit audit events", () => {
+    const events = (["relationship_created", "relationship_removed", "candidate_updated"] as const).map((type) => ({
       id: `audit_${type}`, projectId: "project-a", type, entityId: "rel_1", createdAt: "2026-05-08T00:00:00.000Z",
     }));
     expect(auditResponseSchema.parse(events)).toEqual(events);

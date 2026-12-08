@@ -333,7 +333,7 @@ export const diagnosticsResponseSchema = z.array(diagnosticEventSchema);
 export const auditEventSchema = z.object({
   id: text, projectId: text,
   type: z.enum([
-    "session_ingested", "candidate_extracted", "memory_saved", "candidate_queued", "candidate_rejected",
+    "session_ingested", "candidate_extracted", "memory_saved", "candidate_queued", "candidate_rejected", "candidate_updated",
     "memory_superseded", "memory_proposed", "memory_updated", "relationship_created", "relationship_removed",
   ] satisfies [AuditEvent["type"], ...AuditEvent["type"][]]),
   entityId: text.optional(), createdAt: text, details: z.record(z.string(), z.unknown()).optional(),
@@ -350,7 +350,7 @@ export const knowledgeGraphNodeSchema = z.object({
   confidence: z.enum(confidenceValues).optional(), recommendedAction: z.enum(recommendedActions).optional(),
   severity: z.enum(diagnosticSeverities).optional(),
   eventType: z.enum([
-    "session_ingested", "candidate_extracted", "memory_saved", "candidate_queued", "candidate_rejected",
+    "session_ingested", "candidate_extracted", "memory_saved", "candidate_queued", "candidate_rejected", "candidate_updated",
     "memory_superseded", "memory_proposed", "memory_updated", "relationship_created", "relationship_removed",
   ] satisfies [AuditEvent["type"], ...AuditEvent["type"][]]).optional(),
   sourceTool: z.string().max(100).optional(), sourceExcerpt: z.string().max(280).optional(),

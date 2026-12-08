@@ -437,6 +437,7 @@ Audit event types:
 - `memory_saved`
 - `candidate_queued`
 - `candidate_rejected`
+- `candidate_updated` (a pending repository proposal was edited before review)
 - `memory_superseded`
 - `memory_updated`
 

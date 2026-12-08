@@ -41,8 +41,8 @@ export function eligible(path: string): boolean {
   if (new SecretDetector().containsSecretInAnyCase(path)) return false;
   if (/(^|\/)(?:\.git|\.openmembrane|node_modules|vendor|dist|build|coverage|generated)(\/|$)/i.test(path)) return false;
   if (/(?:^|\/)(?:\.env[^/]*|[^/]*(?:credential|secret|private[-_]?key)[^/]*)$/i.test(path)) return false;
-  // Docker stores registry credentials as base64 `auth` values that secret detection cannot recognise.
-  if (/(?:^|\/)\.docker\/config\.json$/i.test(path)) return false;
+  // Docker and Yarn store registry credentials (base64 `auth`, `npmAuthToken`) that secret detection cannot recognise.
+  if (/(?:^|\/)(?:\.docker\/config\.json|\.yarnrc\.ya?ml)$/i.test(path)) return false;
   if (/(?:\.min\.[^/]+|\.lock|lock\.json|lock\.yaml|lock\.yml)$/i.test(path)) return false;
   if (/(?:^|\/)npm-shrinkwrap\.json$/i.test(path)) return false;
   return /\.(?:[cm]?[jt]sx?|py|go|rs|java|kt|cs|rb|php|sql|prisma|graphql|gql|vue|svelte|html|css|scss|json|ya?ml|toml|xml|md|mdx|sh|ps1|tf)$/i.test(path) ||
