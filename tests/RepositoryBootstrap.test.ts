@@ -379,6 +379,23 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
     expect(run.mock.calls.some(([command]) => command.args.includes("blame") || command.executable === "gh")).toBe(false);
   });
 
+  it("replaces provider-controlled reason and unsafe tags before persisting proposals", async () => {
+    const { state, run, extract } = await fixture();
+    const sourceBlock = Array.from({ length: 40 }, (_, i) => `export function leaked${i}() { return ${i}; }`).join("\n");
+    extract.mockImplementation(async () => [candidate({
+      content: "An order's quantity limit is 10.", reason: sourceBlock,
+      tags: ["orders", "limits", "orders", sourceBlock, "has space", "x".repeat(41)],
+      source: { kind: "session", evidenceClassification: "observed_implementation", excerpt: "export const maxOrderQuantity = 10;" },
+    })]);
+    const bootstrap = new RepositoryBootstrapService(state, config, () => ({ extract }), { run });
+    const status = await bootstrap.status();
+    const plan = await bootstrap.plan({ selectedPaths: ["rules.ts"] });
+    await bootstrap.decide({ decision: "accept", consentToken: status.consentToken, selectionToken: plan.selectionToken, selectedPaths: ["rules.ts"] });
+    const [pending] = await state.pendingCandidateStore.list("project-a");
+    expect(pending).toMatchObject({ reason: "Proposed from rules.ts:1-1 during repository bootstrap.", tags: ["orders", "limits"] });
+    expect(JSON.stringify(pending)).not.toContain("leaked");
+  });
+
   it.each([
     ["git_repository", false],
     ["initial_commit", true],

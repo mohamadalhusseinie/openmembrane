@@ -449,6 +449,9 @@ export class RepositoryBootstrapService {
         verified.push({
           ...candidate, id: createId("cand"), projectId: this.project.defaultProjectId,
           recommendedAction: "ask_user",
+          // Only `content` passes policy raw-code/length checks, so provider free text never reaches storage.
+          reason: `Proposed from ${path}:${startLine}-${endLine} during repository bootstrap.`,
+          tags: [...new Set(candidate.tags.filter(tag => /^[a-z0-9][a-z0-9._-]{0,39}$/i.test(tag)))].slice(0, 8),
           source: {
             kind: "import", tool: "repository-bootstrap",
             repository: {
