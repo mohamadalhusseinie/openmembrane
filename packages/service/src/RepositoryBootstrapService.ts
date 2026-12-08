@@ -86,9 +86,11 @@ export class RepositoryBootstrapService {
   private async evaluate(
     source: "snapshot" | "working_tree",
     includePreview = true,
+    serialize: SerializePersistence = (operation) => operation(),
   ): Promise<{ status: RepositoryBootstrapStatus; currentSnapshot: string | undefined }> {
+    // Git discovery stays outside the store queue; reconciliation and store reads go through it.
     const snapshot = await this.scanner.snapshot();
-    const record = includePreview ? await this.reconcileInterrupted() : await this.store.read();
+    const record = await serialize(() => includePreview ? this.reconcileInterrupted() : this.store.read());
     // Progress polls need no file preview, and building one would hold the store queue on large repositories.
     const withPreview = includePreview && record?.state !== "running";
     const preview = snapshot && withPreview
@@ -147,7 +149,7 @@ export class RepositoryBootstrapService {
       outputLimitReached: record?.outputLimitReached ?? false,
       timeLimitExceeded: record?.timeLimitExceeded ?? false,
       ...(outcome ? { outcome } : {}),
-      ...(includePreview ? { history: await this.history() } : {}),
+      ...(includePreview ? { history: await serialize(() => this.history()) } : {}),
     } };
   }
 
@@ -193,7 +195,7 @@ export class RepositoryBootstrapService {
     input: RepositoryBootstrapDecision,
     serialize: SerializePersistence = (operation) => operation(),
   ): Promise<RepositoryBootstrapStatus> {
-    const { status, currentSnapshot } = await this.evaluate(input.source ?? "working_tree");
+    const { status, currentSnapshot } = await this.evaluate(input.source ?? "working_tree", true, serialize);
     let plan: RepositoryBootstrapPlan | undefined;
     if (input.decision !== "decline") {
       if (!input.selectionToken || !input.selectedPaths) {

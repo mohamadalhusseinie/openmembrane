@@ -178,7 +178,7 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
         decision: "accept", consentToken: status.consentToken, selectionToken: plan.selectionToken, selectedPaths, source,
       }, async operation => {
         const result = await operation();
-        if (!admitted) {
+        if (!admitted && typeof result === "object" && result !== null && "record" in result) {
           admitted = true;
           if (outcome === "changed_files") await writeFile(join(root, "rules.ts"), "export const maxOrderQuantity = 777;\n");
           else await unlink(join(root, "rules.ts"));
@@ -214,7 +214,7 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
       decision: "accept", consentToken: status.consentToken, selectionToken: plan.selectionToken, selectedPaths, source,
     }, async operation => {
       const result = await operation();
-      admitted = true;
+      if (typeof result === "object" && result !== null && "record" in result) admitted = true;
       return result;
     })).resolves.toMatchObject({ state: "failed", outcome: "unreadable_files" });
     expect(extract).not.toHaveBeenCalled();
@@ -1074,6 +1074,22 @@ describe("repository bootstrap run history and outcomes", { timeout: 30_000 }, (
     const runId = (await original.status()).runId!;
 
     const restarted = new RepositoryBootstrapService(state, config, () => ({ extract }), { run });
+    let queued = false;
+    const outsideQueue: string[] = [];
+    const store = state.repositoryBootstrapRunStore;
+    const originalSave = store.save.bind(store);
+    const save = vi.spyOn(store, "save").mockImplementation(async (...args) => {
+      if (!queued) outsideQueue.push("runStore.save");
+      return originalSave(...args);
+    });
+    const serialize = async <T>(operation: () => Promise<T>): Promise<T> => {
+      queued = true;
+      try { return await operation(); } finally { queued = false; }
+    };
+    await expect(restarted.decide({ decision: "retry" }, serialize)).rejects.toMatchObject({ code: "BOOTSTRAP_CONSENT_REQUIRED" });
+    expect(save).toHaveBeenCalled();
+    save.mockRestore();
+    expect(outsideQueue).toEqual([]);
     expect(await restarted.status()).toMatchObject({ state: "failed", outcome: "interrupted", pendingCount: 1, runId });
     expect((await restarted.listRuns()).runs[0]).toMatchObject({
       runId, state: "failed", outcome: "interrupted", partialCoverage: true,

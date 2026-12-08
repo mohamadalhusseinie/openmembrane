@@ -262,9 +262,9 @@ SQLite, pruned to the newest 50 runs. Provider failures are classified into
 distinct outcomes (rate limit, timeout, unsupported capability, invalid output,
 provider error) from sanitized error metadata. The request awaits the bounded
 scan, but provider calls and the scan's Git reads run outside the daemon store queue.
-Admission, candidate persistence, diagnostics and checkpoints are serialized
-with other store operations so retrieval, status and review remain available
-during extraction. Sanitized provider diagnostics are buffered and flushed
+Admission, restart reconciliation, candidate persistence, diagnostics and
+checkpoints are serialized with other store operations so retrieval, status and
+review remain available during extraction without concurrent JSON writes. Sanitized provider diagnostics are buffered and flushed
 through that queue before successful or failed extraction returns.
 After a crash, bootstrap restores the terminal outcome from the current record
 if history still shows it as running. Runs without a terminal record become
