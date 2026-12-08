@@ -44,7 +44,7 @@ flowchart LR
 | `get_relevant_context`, OpenCode and VS Code adapters | `getRelevantContext` in `packages/service/src/operations.ts` | query + optional scope | `null` (all eligible) | `context` strategy, then `annotateConflicts` |
 | `search_memory` | `searchMemory` in `packages/service/src/operations.ts` | query + scopes/types/tags | `null` (all eligible) | `search` strategy |
 | Review UI / CLI list | `listMemories` in `packages/service/src/OpenMembraneService.ts` | optional query | `null`, then active-only slice | none (recency order) |
-| CLI `context` | `getCliContext` in `packages/service/src/OpenMembraneService.ts` | optional query + type/scope | default 20 before ranking (#179) | `context` strategy |
+| CLI `context` | `getCliContext` in `packages/service/src/OpenMembraneService.ts` | optional query + type/scope | `null` (all eligible), then 20 after ranking (#179) | `context` strategy |
 
 ### Stage 1: candidate retrieval
 

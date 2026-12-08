@@ -141,6 +141,7 @@ export class OpenMembraneService {
               ? await state.memoryStore.search(resolved.projectId, options.query, {
                 ...(options.type ? { types: [options.type] } : {}),
                 ...(options.scope ? { scopes: [options.scope] } : {}),
+                limit: null,
               })
               : await state.memoryStore.list(resolved.projectId);
             if (!options.query) {
@@ -149,7 +150,7 @@ export class OpenMembraneService {
             }
             memories = memories.filter((memory) => memory.status === "active");
             return options.query && memories.length > 0
-              ? rankMemories(memories, options.query, "context").map((scored) => scored.entry)
+              ? rankMemories(memories, options.query, "context").slice(0, 20).map((scored) => scored.entry)
               : memories;
           },
           async pendingCandidateCount() {

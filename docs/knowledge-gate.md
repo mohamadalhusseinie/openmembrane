@@ -5,9 +5,10 @@ that a pull-request knowledge gate may evaluate. It is distinct from the local
 memory store and from [static exports](../README.md#static-fallback-files):
 memories never enter the snapshot unless a person explicitly approves them.
 
-This document defines snapshot schema version 1 and the commands that read and
-change it. Evaluating pull requests against the snapshot is planned work under
-the PR knowledge gate epic and is not implemented yet.
+This document defines snapshot schema version 1, the commands that read and
+change it, and the core evaluation contract that judges a change against it.
+The evaluation contract is a library API in `@openmembrane/core`; no CLI
+command or GitHub check runs it yet (see [Evaluating Changes](#evaluating-changes)).
 
 ## Source Of Truth
 
@@ -143,6 +144,128 @@ epic. Until then, a repository can run the command above in its own workflow.
 Invalid and absent are distinct non-passing outcomes: a gate must never treat
 either as "no violations". Whether an absent snapshot skips or fails the gate
 is the caller's decision.
+
+## Evaluating Changes
+
+`evaluateKnowledgeGate` in `@openmembrane/core` compares a change against a
+loaded baseline. It is provider-neutral (no GitHub types or API calls),
+read-only (it never touches the memory store, the snapshot file, or approved
+memory, and never treats the change as new knowledge), and works without an
+external model. The `check-pr` CLI and the GitHub check that will call it are
+later stories of the PR knowledge gate epic.
+
+### Input
+
+- `baseline` from `loadKnowledgeGateBaseline`, read from the base revision,
+  and `baselineRevision`, the revision it was read from. It must equal the
+  change set's `baseRevision`; otherwise the evaluation is
+  `unable_to_evaluate` (`baseline_revision_mismatch`).
+- `changeSet`: `baseRevision`, `headRevision`, and `files`. Each file has a
+  repository-relative `path` (the old path for deletions), `status`
+  (`added`, `modified`, `deleted`, `renamed`, `copied`), `previousPath` for
+  renames and copies, optional `binary` and `generated` flags, an optional
+  `noTextChanges` assertion, and `hunks` with numbered `added`, `removed`,
+  and `context` lines. Set `noTextChanges: true` only when the file's
+  content is known to be unchanged (mode-only change, pure rename or copy,
+  or new empty file); a non-deleted text file with no hunks and no assertion
+  is treated as an omitted patch. The change set is validated first;
+  inconsistent hunk counts, line numbers, or coordinates (a start of `0` is
+  only valid for an empty side, and the absent side of an added or deleted
+  file must start at `0`), hunks without any added or removed line, and hunks
+  that are out of order, overlap
+  on either side, or leave unequal unchanged gaps between sides (including
+  before the first hunk), are rejected, never repaired.
+- `parseUnifiedDiff(text, { baseRevision, headRevision })` builds a change set
+  from `git diff` output with the default `a/`/`b/` prefixes, including
+  quoted paths, renames, copies, deletions, mode changes, and binary markers.
+  It sets `noTextChanges` only from complete git metadata: a mode-only change
+  (`old mode` and `new mode` without an `index` line), a 100% similar rename
+  or copy (without an `index` line), or a new file pointing at the empty
+  blob. Other diff formats, any content before the first `diff --git`
+  header, and `---`/`+++` or rename/copy paths that disagree with the
+  `diff --git` line (checked for quoted and unquoted renames alike) are
+  rejected as unsupported.
+- Optional `scopes` restricts scoped rules (rules scoped `global` or
+  `unknown` always apply), `limits` overrides the bounds below, and
+  `evaluators` replaces the default evaluator list.
+
+### Rule Selection And Evaluation
+
+Only `active` rules are considered, in rule ID order. For each rule:
+
+1. **Applicability.** A rule is skipped with a reason (`scope_excluded`,
+   `no_matching_files`, `generated_files_only`, `no_content_changes`) when it
+   does not apply. Path patterns are anchored to the whole repository path:
+   `*` and `?` stay within one segment, `**` spans segments, and an empty
+   `paths` list matches every file. Matching runs in time linear in the path
+   and pattern lengths, so adversarial paths cannot stall selection. A renamed or copied file matches through
+   either its new or previous path.
+2. **Evaluator.** The first evaluator whose `supports(rule)` is true judges the
+   rule against the readable applicable files' hunks: changed lines plus the
+   bounded context the diff carries. Evaluators receive a deeply frozen copy
+   of the rule and a frozen file list, so they cannot alter approved
+   knowledge or the evaluated input. The default evaluator handles the
+   schema v1 `forbidden_regex` assertion: an *added* line matching the pattern
+   is a violation; removed lines never are, and a change with no added lines is
+   skipped (`no_added_lines`). Matching runs in a separate V8 context with a
+   one-second budget per rule; a pattern that exceeds it (for example through
+   catastrophic backtracking) makes the rule `unable_to_evaluate`
+   (`evaluation_timeout`).
+3. **Outcome.** Each rule result reports `skipped`, `compliant`,
+   `violations`, or `unable_to_evaluate`. Skipped rules are never reported as
+   compliant. A relevant rule is `unable_to_evaluate` when no evaluator
+   supports it (`no_evaluator`, for example an advisory rule without an
+   assertion), the evaluator's `supports` or `evaluate` throws or `evaluate`
+   returns a malformed result (`evaluator_error`), or an applicable file
+   could not be assessed (`unreadable_files`, listed in `unevaluatedPaths`):
+   binary, oversized, or omitted content, or a file renamed or copied into
+   the rule's paths from outside them, whose unchanged content is not in the
+   diff.
+
+### File Handling
+
+| Case | Coverage | Behavior |
+| --- | --- | --- |
+| Text change within limits | `text` | Evaluated. |
+| Deletion | `text` | Only removed lines exist, so added-content checks skip it. |
+| Pure rename or copy (`noTextChanges`) | `no_text_changes` | Matched by both paths; content checks skip it when both paths are in scope. Moving into a rule's paths from outside them is `unable_to_evaluate`. |
+| Mode-only change (`noTextChanges`) | `no_text_changes` | Does not make a rule applicable. |
+| Text file without hunks and without `noTextChanges` | `unavailable` | Treated as an omitted patch; applicable rules become `unable_to_evaluate`. |
+| Binary file | `binary` | Never evaluated; applicable rules become `unable_to_evaluate`. |
+| Oversized file (over 5,000 changed lines or a line over 2,000 characters by default) | `oversized` | As binary. |
+| Generated file (`generated: true`, set by the caller, including generated binaries) | `generated` | Excluded from evaluation and listed in `files`. |
+| More than 1,000 files by default | — | The whole evaluation is `unable_to_evaluate` (`too_many_files`). |
+| More than 100,000 hunk lines (added, removed, and context) by default | — | The whole evaluation is `unable_to_evaluate` (`too_many_lines`). |
+
+Every changed file appears in the result's `files` list with its coverage,
+so nothing is silently dropped.
+
+### Output
+
+`state` is:
+
+- `findings` when any rule produced a finding (other rules may still be
+  `unable_to_evaluate`; check `rules`);
+- `unable_to_evaluate` when there are no findings but a relevant rule could
+  not be assessed, or the whole input could not be evaluated (`reason`:
+  `baseline_absent`, `baseline_invalid`, `baseline_revision_mismatch`,
+  `unsupported_input` with `issues`, `too_many_files`, or `too_many_lines`);
+- `passed` otherwise, including when no rule applies.
+
+Each finding carries a stable `finding_` ID (derived from the rule ID and
+revision, evaluator, location, and evidence), the rule ID, revision, source
+memory ID, type, and level, `severity`, `evaluator`, `location`, a short
+source-free `evidence` description, `rationale` (the approved rule text), and
+`remediation`. A `line` location is used only when the line is an added line
+in the diff; otherwise the finding is attached to the `file` or, without a
+trustworthy file, the whole `change_set`. Findings never quote changed source
+lines: evaluator-provided `evidence` and `remediation` text that repeats a
+diff line (8 or more characters), matches the secret detector, or exceeds
+500 characters is replaced with a generic message. Evaluator-provided
+`reason` values in rule results are kept only when they are short
+snake_case codes; anything else is reported as `unspecified`. `severity` is `error` only for an `enforceable` rule judged by a
+deterministic evaluator and `warning` otherwise; deciding whether a finding
+blocks a check, and formatting it for people, is left to callers.
 
 ## Migration
 

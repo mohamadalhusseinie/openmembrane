@@ -16,7 +16,7 @@ export class PrivateTeamRunner implements CommandRunner {
     if (command.executable === "gh") {
       if (command.args[0] === "--version" || command.args[0] === "auth") return ok();
       if (command.args[0] === "repo") return ok(JSON.stringify({
-        nameWithOwner: "team/memory", isPrivate: true, defaultBranch: null,
+        nameWithOwner: "team/memory", isPrivate: true, defaultBranchRef: null,
         url: "https://github.example.test/team/memory",
       }));
     }

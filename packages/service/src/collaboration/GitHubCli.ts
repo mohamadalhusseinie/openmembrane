@@ -25,7 +25,7 @@ export interface CommandRunner {
 export interface GitHubRepositoryView {
   nameWithOwner: string;
   isPrivate: boolean;
-  defaultBranch: { name: string } | null;
+  defaultBranchRef: { name: string } | null;
   url: string;
 }
 
@@ -59,7 +59,30 @@ export class GitHubCli {
   }
 
   repositoryView(repository: string): Promise<CommandResult> {
-    return this.runGh(["repo", "view", repository, "--json", "nameWithOwner,isPrivate,defaultBranch,url"]);
+    return this.runGh(["repo", "view", repository, "--json", "nameWithOwner,isPrivate,defaultBranchRef,url"]);
+  }
+
+  repositoryAccessView(repository: string): Promise<CommandResult> {
+    return this.runGh(["repo", "view", repository, "--json", "nameWithOwner,isPrivate,isArchived,isEmpty,viewerPermission,defaultBranchRef,url"]);
+  }
+
+  repositoryFile(repository: string, path: string): Promise<CommandResult> {
+    return this.runGh(["api", "--hostname", "github.com", `repos/${repository}/contents/${path}`, "-H", "Accept: application/vnd.github.raw"]);
+  }
+
+  viewer(): Promise<CommandResult> {
+    return this.runGh(["api", "--hostname", "github.com", "user", "--jq", ".login"]);
+  }
+
+  listViewerRepositories(page: number, perPage: number): Promise<CommandResult> {
+    return this.runGh([
+      "api", "--hostname", "github.com", "--method", "GET", "user/repos", "-f", `per_page=${perPage}`, "-f", `page=${page}`,
+      "-f", "affiliation=owner,collaborator,organization_member", "-f", "sort=updated",
+    ]);
+  }
+
+  gitVersion(): Promise<CommandResult> {
+    return this.runGit(["--version"]);
   }
 
   inspectPullRequest(repository: string, number: string): Promise<CommandResult> {

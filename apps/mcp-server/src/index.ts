@@ -68,6 +68,12 @@ if (!result.ok) {
         break;
       }
 
+      case "team-connect": {
+        const { runTeamConnect } = await import("./cli/teamConnect");
+        process.exitCode = await runTeamConnect(cmd);
+        break;
+      }
+
       case "gate-validate": {
         const { runGateValidate } = await import("./cli/gate");
         process.exitCode = await runGateValidate(cmd);
