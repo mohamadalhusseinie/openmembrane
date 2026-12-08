@@ -72,6 +72,21 @@ describe("MemoryApprovalService", () => {
       await expect(memoryStore.findById("project-a", "mem_old")).resolves.toMatchObject({ status: "active" });
     });
 
+    it.each([true, false])("ignores recorded conflicts resolved by editing active memory (repository: %s)", async repository => {
+      const { service, memoryStore, pendingCandidateStore } = await createService();
+      await memoryStore.save(entry({ id: "mem_old", content: "Use React for the frontend UI framework." }));
+      const pending = candidate({
+        id: "cand_resolved", content: "Use Angular for the frontend UI framework.", conflictWith: ["mem_old"],
+        ...(repository ? { source: repositorySource } : {}),
+      });
+      await pendingCandidateStore.save(pending);
+      await memoryStore.save(entry({ id: "mem_old", content: "Use Angular for the frontend UI framework with signals." }));
+
+      await expect(service.effectiveConflictIds("project-a", pending)).resolves.toEqual([]);
+      await expect(service.approve("project-a", "cand_resolved")).resolves.toMatchObject({ status: "active" });
+      await expect(memoryStore.findById("project-a", "mem_old")).resolves.toMatchObject({ status: "active" });
+    });
+
     it("applies policy validation to edited repository proposal content", async () => {
       const { service, pendingCandidateStore } = await createService();
       const saved = candidate({

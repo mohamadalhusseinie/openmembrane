@@ -563,12 +563,14 @@ async function approveCandidateInGitHubMode(
   candidateId: string,
 ): Promise<MemoryEntry | (MemoryEntry & PublishAcceptedMemoryResult)> {
   const candidate = await context.pendingCandidateStore.findById(projectId, candidateId);
+  // Links resolved since detection must not reach the shared proposal's removal list.
+  const removals = candidate ? await context.approvalService.effectiveConflictIds(projectId, candidate) : [];
   const memory = await context.approvalService.approve(projectId, candidateId, {
     preserveExistingConflicts: await isGitHubTeamMode(context, projectId),
   });
   if (!await isGitHubTeamMode(context, projectId)) return memory;
   if (candidate === undefined || memory.id !== candidate.id.replace(/^cand_/, "mem_")) return memory;
-  const publication = await context.githubTeamService.publishAcceptedMemory(memory, candidate.conflictWith ?? []);
+  const publication = await context.githubTeamService.publishAcceptedMemory(memory, removals);
   await context.memoryStore.supersede(projectId, memory.id);
   await recordGitHubProposalStaging(context, projectId, memory.id);
   return { ...memory, ...publication };

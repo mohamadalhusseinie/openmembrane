@@ -221,7 +221,13 @@ When candidates or memories are returned, `EvidenceFreshnessChecker` re-reads
 the evidence file from the current project working tree (confined to the
 canonical project root, refusing links, junctions, traversal and ineligible
 files) and adds a response-only `evidenceFreshness` of `unchanged`, `changed`,
-`missing` or `unavailable`. Freshness is never persisted.
+`missing` or `unavailable`. Freshness is never persisted. Both this checker and
+the scanner's working-tree reads allocate at most the size cap plus one byte,
+so a file growing after its size check cannot force an unbounded read.
+Approval recomputes conflicts against current active memory: a repository
+proposal is blocked only while a conflict still exists, and recorded links
+resolved by later edits are neither superseded locally nor sent as GitHub Team
+removals.
 User-rejected repository evidence has a durable disposition fingerprint, so
 replaying the same snapshot/evidence/content does not resurrect it.
 Approval rechecks repository proposals against active memories and blocks

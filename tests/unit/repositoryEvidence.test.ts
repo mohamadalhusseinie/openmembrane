@@ -1,9 +1,10 @@
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MemorySource } from "@openmembrane/core";
+import { readBoundedFile } from "../../packages/service/src/boundedFileRead";
 import {
   EvidenceFreshnessChecker, evidenceFingerprint, redactRepositoryText,
 } from "../../packages/service/src/repositoryEvidence";
@@ -71,6 +72,17 @@ describe("repository evidence freshness", () => {
     const { root } = await project();
     await writeFile(join(root, "big.ts"), `${line}\n${"x".repeat(1024 * 1024)}\n`);
     expect(await new EvidenceFreshnessChecker(root).check(evidence("big.ts"))).toBe("unavailable");
+  });
+
+  it("bounds the read when a file grows after it was checked", async () => {
+    const { root } = await project();
+    const path = join(root, "rules.ts");
+    const checked = await lstat(path);
+    await writeFile(path, "x".repeat(4096));
+    const alloc = vi.spyOn(Buffer, "alloc");
+    await expect(readBoundedFile(path, 64, checked)).resolves.toBeUndefined();
+    expect(alloc.mock.calls.every(([size]) => size <= 65)).toBe(true);
+    alloc.mockRestore();
   });
 
   it("reports unavailable instead of following links or junctions out of the project", async () => {

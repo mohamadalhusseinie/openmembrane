@@ -75,17 +75,13 @@ export class MemoryApprovalService {
     }
 
     const existing = await this.memoryStore.list(projectId);
-    if (candidate.source.repository) {
-      const activeIds = new Set(existing.map((memory) => memory.id));
-      const recordedConflict = candidate.conflictWith?.some((id) => activeIds.has(id)) === true;
-      const currentConflict = new ConflictDetector().findConflicts(candidate, existing).length > 0;
-      if (recordedConflict || currentConflict) {
-        throw new OpenMembraneError({
-          code: "REPOSITORY_CONFLICT",
-          message: "This repository proposal conflicts with active memory. Review and resolve the existing memory before approving it.",
-          details: { candidateId },
-        });
-      }
+    const currentConflicts = this.currentConflictIds(candidate, existing);
+    if (candidate.source.repository && currentConflicts.length > 0) {
+      throw new OpenMembraneError({
+        code: "REPOSITORY_CONFLICT",
+        message: "This repository proposal conflicts with active memory. Review and resolve the existing memory before approving it.",
+        details: { candidateId },
+      });
     }
     const duplicate = this.deduplicator.findDuplicate(candidate, existing);
     const fingerprint = sessionCandidateFingerprint(candidate);
@@ -103,9 +99,10 @@ export class MemoryApprovalService {
         ...(fingerprint ? { sessionFingerprint: fingerprint } : {})
       }
     }, options.preserveExistingConflicts === true);
-    if (!options.preserveExistingConflicts && candidate.conflictWith && candidate.conflictWith.length > 0) {
-      for (const conflictId of candidate.conflictWith) {
-        if (conflictId === memory.id) continue;
+    if (!options.preserveExistingConflicts) {
+      const recorded = new Set(candidate.conflictWith ?? []);
+      for (const conflictId of currentConflicts) {
+        if (conflictId === memory.id || !recorded.has(conflictId)) continue;
         const conflict = await this.memoryStore.findById(projectId, conflictId);
         if (!conflict || conflict.status !== "active") continue;
         await this.memoryStore.supersede(projectId, conflictId, memory.id);
@@ -122,6 +119,18 @@ export class MemoryApprovalService {
 
     await this.pendingCandidateStore.remove(projectId, candidateId);
     return memory;
+  }
+
+  /** Recorded conflict links that still conflict with active memory; resolved links are dropped. */
+  async effectiveConflictIds(projectId: string, candidate: MemoryCandidate): Promise<string[]> {
+    if (!candidate.conflictWith?.length) return [];
+    const recorded = new Set(candidate.conflictWith);
+    return this.currentConflictIds(candidate, await this.memoryStore.list(projectId)).filter(id => recorded.has(id));
+  }
+
+  private currentConflictIds(candidate: MemoryCandidate, existing: MemoryEntry[]): string[] {
+    return new ConflictDetector().findConflicts(candidate, existing.filter(memory => memory.status === "active"))
+      .map(conflict => conflict.memory.id);
   }
 
   async approveAll(projectId: string, options: MemoryApprovalOptions = {}): Promise<BatchApproveResult> {

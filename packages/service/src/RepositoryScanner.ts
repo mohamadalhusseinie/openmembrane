@@ -1,8 +1,10 @@
 import { isAbsolute, relative, resolve, sep } from "node:path";
-import { lstat, readFile, realpath, stat } from "node:fs/promises";
+import { lstat, realpath } from "node:fs/promises";
+import type { Stats } from "node:fs";
 import { createHash } from "node:crypto";
 import { OpenMembraneError, SecretDetector } from "@openmembrane/core";
 import type { MemorySource } from "@openmembrane/core";
+import { readBoundedFile } from "./boundedFileRead";
 import type { CommandRunner, CommandResult } from "./collaboration/GitHubCli";
 
 type Evidence = NonNullable<MemorySource["repository"]>;
@@ -204,20 +206,18 @@ export class RepositoryScanner {
     modifiedHint: boolean | undefined,
   ): Promise<RepositoryWorkingFile | undefined> {
     let current = root;
+    let component: Stats | undefined;
     for (const part of path.split("/")) {
       current = resolve(current, part);
-      const component = await lstat(current);
+      component = await lstat(current);
       if (component.isSymbolicLink()) return undefined;
     }
-    const before = await stat(fullPath);
-    if (!before.isFile() || before.size > maxFileBytes) return undefined;
+    if (!component?.isFile() || component.size > maxFileBytes) return undefined;
     const resolved = await realpath(fullPath);
     if (!within(resolved)) return undefined;
-    const buffer = await readFile(fullPath);
-    const after = await stat(fullPath);
+    const buffer = await readBoundedFile(fullPath, maxFileBytes, component);
     const afterRealpath = await realpath(fullPath);
-    if (!within(afterRealpath) || before.size !== after.size || before.mtimeMs !== after.mtimeMs ||
-      before.ino !== after.ino || buffer.length !== after.size || buffer.includes(0)) return undefined;
+    if (!buffer || !within(afterRealpath) || buffer.includes(0)) return undefined;
     const content = buffer.toString("utf8");
     const trackedResult = trackedHint === undefined
       ? await this.run("git", ["ls-files", "--error-unmatch", "--", path]) : undefined;

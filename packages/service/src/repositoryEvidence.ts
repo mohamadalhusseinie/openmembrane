@@ -1,15 +1,14 @@
 import { createHash } from "node:crypto";
-import { constants, type Stats } from "node:fs";
-import { lstat, open, realpath } from "node:fs/promises";
+import type { Stats } from "node:fs";
+import { lstat, realpath } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { SecretDetector } from "@openmembrane/core";
 import type { EvidenceFreshness, MemorySource } from "@openmembrane/core";
+import { readBoundedFile } from "./boundedFileRead";
 import { eligible } from "./RepositoryScanner";
 
 type RepositoryEvidence = NonNullable<MemorySource["repository"]>;
 const maxFreshnessFileBytes = 1024 * 1024;
-// Windows lacks these flags; links and special files are rejected there by lstat instead.
-const nonBlockingNoFollow = (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0);
 
 /** Normalizes line endings and replaces detected secrets without shifting line numbers. */
 export function redactRepositoryText(raw: string, detector = new SecretDetector()): string {
@@ -93,28 +92,8 @@ export class EvidenceFreshnessChecker {
     // Reject FIFOs, devices and sockets before opening so a read can never block.
     if (!entry?.isFile() || entry.size > maxFreshnessFileBytes) return { state: "unavailable" };
     if (!within(await realpath(fullPath))) return { state: "unavailable" };
-    const handle = await open(fullPath, constants.O_RDONLY | nonBlockingNoFollow);
-    try {
-      const before = await handle.stat();
-      if (!before.isFile() || before.size > maxFreshnessFileBytes ||
-        (entry.ino !== 0 && before.ino !== entry.ino) || before.dev !== entry.dev) return { state: "unavailable" };
-      // Read at most cap + 1 bytes so a file growing after stat cannot force an unbounded read.
-      const limit = Buffer.alloc(maxFreshnessFileBytes + 1);
-      let length = 0;
-      while (length < limit.length) {
-        const { bytesRead } = await handle.read(limit, length, limit.length - length, length);
-        if (bytesRead === 0) break;
-        length += bytesRead;
-      }
-      const buffer = limit.subarray(0, length);
-      const after = await handle.stat();
-      if (length > maxFreshnessFileBytes || buffer.length !== after.size || before.size !== after.size ||
-        before.mtimeMs !== after.mtimeMs || buffer.includes(0) || !within(await realpath(fullPath))) {
-        return { state: "unavailable" };
-      }
-      return { state: "read", redacted: redactRepositoryText(buffer.toString("utf8"), this.detector) };
-    } finally {
-      await handle.close();
-    }
+    const buffer = await readBoundedFile(fullPath, maxFreshnessFileBytes, entry);
+    if (!buffer || buffer.includes(0) || !within(await realpath(fullPath))) return { state: "unavailable" };
+    return { state: "read", redacted: redactRepositoryText(buffer.toString("utf8"), this.detector) };
   }
 }
