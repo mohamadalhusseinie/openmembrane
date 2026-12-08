@@ -356,8 +356,10 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
       selectedPaths: ["rules.ts"],
     });
     await startedPromise;
+    const preview = vi.spyOn(RepositoryScanner.prototype, "previewFiles");
     const activeStatus = await bootstrap.status();
-    expect(activeStatus).toMatchObject({ state: "running", runId: expect.any(String) });
+    expect(activeStatus).toMatchObject({ state: "running", runId: expect.any(String), availableFiles: [] });
+    expect(preview).not.toHaveBeenCalled();
     await bootstrap.cancel(activeStatus.runId!);
     finishExtraction([candidate({
       content: "The maximum order quantity is 10.",
@@ -366,6 +368,51 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
     await expect(decision).resolves.toMatchObject({ state: "cancelled", outcome: "cancelled" });
     expect(await state.pendingCandidateStore.list("project-a")).toEqual([]);
     expect((await bootstrap.listRuns()).runs[0]).toMatchObject({ runId: activeStatus.runId, state: "cancelled", outcome: "cancelled", endedAt: expect.any(String) });
+  });
+
+  it("does not persist proposals when cancelled during Git attribution", async () => {
+    const { state } = await fixture();
+    const realRunner = new ExecFileCommandRunner();
+    let blameStarted!: () => void;
+    let releaseBlame!: () => void;
+    const blameStartedPromise = new Promise<void>(resolve => { blameStarted = resolve; });
+    const blameReleased = new Promise<void>(resolve => { releaseBlame = resolve; });
+    const runner: CommandRunner = { run: async command => {
+      if (command.args.includes("blame")) {
+        blameStarted();
+        await blameReleased;
+      }
+      return realRunner.run(command);
+    } };
+    const extract = vi.fn<MemoryExtractor["extract"]>(async () => [candidate({
+      content: "The maximum order quantity is 10.",
+      source: { kind: "session", excerpt: "export const maxOrderQuantity = 10;", evidenceClassification: "observed_implementation" },
+    })]);
+    const bootstrap = new RepositoryBootstrapService(state, config, () => ({ extract }), runner);
+    const status = await bootstrap.status();
+    const plan = await bootstrap.plan({ selectedPaths: ["rules.ts"] });
+    const decision = bootstrap.decide({
+      decision: "accept", consentToken: status.consentToken, selectionToken: plan.selectionToken, selectedPaths: ["rules.ts"],
+    });
+    await blameStartedPromise;
+    await bootstrap.cancel((await bootstrap.status()).runId!);
+    releaseBlame();
+    await expect(decision).resolves.toMatchObject({ state: "cancelled", outcome: "cancelled", pendingCount: 0 });
+    expect(await state.pendingCandidateStore.list("project-a")).toEqual([]);
+  });
+
+  it("plans explicit paths beyond the preview cap and counts omissions without reading them", async () => {
+    const { state, root, extract, run } = await fixture();
+    for (let i = 0; i < 505; i++) await writeFile(join(root, `f${String(i).padStart(3, "0")}.ts`), `export const v${i} = ${i};\n`);
+    const bootstrap = new RepositoryBootstrapService(state, config, () => ({ extract }), { run });
+    const read = vi.spyOn(RepositoryScanner.prototype, "readWorkingFile");
+    const status = await bootstrap.status();
+    expect(status.availableFiles).toHaveLength(500);
+    expect(status.omittedFiles).toBe(7);
+    expect(read).toHaveBeenCalledTimes(500);
+    const plan = await bootstrap.plan({ selectedPaths: ["untracked.ts"] });
+    expect(plan.files.map(file => file.path)).toEqual(["untracked.ts"]);
+    expect(plan.omittedFiles).toBe(506);
   });
 
   it("bounds candidate output and preserves the partial result when the limit is reached", async () => {

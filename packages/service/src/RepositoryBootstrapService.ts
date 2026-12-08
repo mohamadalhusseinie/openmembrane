@@ -88,10 +88,12 @@ export class RepositoryBootstrapService {
     includePreview = true,
   ): Promise<{ status: RepositoryBootstrapStatus; currentSnapshot: string | undefined }> {
     const snapshot = await this.scanner.snapshot();
-    const preview = snapshot && includePreview
+    const record = includePreview ? await this.reconcileInterrupted() : await this.store.read();
+    // Progress polls need no file preview, and building one would hold the store queue on large repositories.
+    const withPreview = includePreview && record?.state !== "running";
+    const preview = snapshot && withPreview
       ? await this.scanner.previewFiles(snapshot, 128 * 1024, source) : { files: [], omitted: 0 };
     const prerequisite = snapshot ? undefined : await this.scanner.prerequisite();
-    const record = includePreview ? await this.reconcileInterrupted() : await this.store.read();
     const state = record?.state ?? "consent_required";
     const enabled = this.config.enabled && this.config.provider !== "mock";
     const destination = this.destination();
@@ -118,7 +120,7 @@ export class RepositoryBootstrapService {
       : terminal && record?.outcome ? record.outcome
       : state === "declined" ? "consent_refused"
       : !enabled ? "missing_provider"
-      : !snapshot || (includePreview && preview.files.length === 0) ? "no_eligible_files"
+      : !snapshot || (withPreview && preview.files.length === 0) ? "no_eligible_files"
       : undefined;
     return { currentSnapshot: snapshot, status: {
       state, ...(record?.runId ? { runId: record.runId } : {}), source, consentToken: token,
@@ -167,7 +169,7 @@ export class RepositoryBootstrapService {
       input.selectedPaths.length > caps.files || new Set(input.selectedPaths).size !== input.selectedPaths.length) {
       throw invalid(`Select between 1 and ${caps.files} distinct eligible files.`);
     }
-    const preview = await this.scanner.previewFiles(snapshotCommit, caps.fileBytes, source);
+    const preview = await this.scanner.previewFiles(snapshotCommit, caps.fileBytes, source, new Set(input.selectedPaths));
     const byPath = new Map(preview.files.map(file => [file.path, file]));
     const files = input.selectedPaths.map(path => byPath.get(path));
     if (files.some(file => file === undefined)) {
@@ -399,6 +401,7 @@ export class RepositoryBootstrapService {
       if (boundedCandidates.length < extracted.length) record.outputLimitReached = true;
       const verified: MemoryCandidate[] = [];
       for (const candidate of boundedCandidates) {
+        if (signal.aborted) return;
         const excerpt = candidate.source.excerpt;
         const offset = excerpt ? text.indexOf(excerpt) : -1;
         if (!candidate.source.evidenceClassification || !excerpt || excerpt.trim().length < 10 || excerpt.length > 280 || offset < 0 ||
@@ -450,7 +453,10 @@ export class RepositoryBootstrapService {
           },
         });
       }
-      await serialize(async () => {
+      if (signal.aborted) return;
+      const persisted = await serialize(async () => {
+        // Cancellation or the deadline can fire while waiting for the queue; never persist after abort.
+        if (signal.aborted) return false;
         const result = await this.project.pipeline.processStructured(this.project.defaultProjectId, verified, { requireReview: true });
         record.pendingCount += result.pending.length;
         record.rejectedCount += result.rejected.length;
@@ -460,7 +466,9 @@ export class RepositoryBootstrapService {
         record.processedFiles.push(path);
         record.updatedAt = nowIso();
         await this.saveRecord(record);
+        return true;
       });
+      if (!persisted) return;
     }
     await serialize(() => this.project.relationshipService.syncInferred(this.project.defaultProjectId));
   }

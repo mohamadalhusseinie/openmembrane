@@ -144,7 +144,13 @@ crash, a terminal current record repairs its stale history entry. An ownerless
 run still left `running` is reported as `failed` with outcome `interrupted`;
 its pending proposals are kept.
 Status includes processed/selected file counts, extracted output count, attempt
-limits, retry usage, and whether the output or time limit was reached. Standard
+limits, retry usage, and whether the output or time limit was reached. While a
+run is `running`, status omits the file-scope preview (`availableFiles` is empty
+and `omittedFiles` is 0) so progress polling does not walk the repository.
+Otherwise `availableFiles` lists at most 500 files and `omittedFiles` counts
+further eligible paths without reading them. A plan validates each selected
+path directly, so files beyond the preview can be selected by path; its
+`omittedFiles` counts the other eligible paths not in the selection. Standard
 and expanded scans cap provider responses at 2,048 output tokens and allow
 400/800 candidate outputs within 5/10 minutes per attempt, respectively;
 expanded limits require explicit confirmation. Failed runs allow at most

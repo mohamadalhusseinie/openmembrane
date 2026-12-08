@@ -58,11 +58,18 @@ export class RepositoryScanner {
     return "initial_commit";
   }
 
+  /**
+   * Lists eligible files. Without `only`, at most 500 files are read and `omitted` counts further eligible
+   * paths without reading them. With `only`, just those paths are read (no display cap) and `omitted`
+   * counts the other eligible paths.
+   */
   async previewFiles(
     snapshot: string,
     maxFileBytes = repositoryScanLimits.fileBytes,
     source: "snapshot" | "working_tree" = "working_tree",
+    only?: ReadonlySet<string>,
   ): Promise<{ files: RepositoryPreviewFile[]; omitted: number }> {
+    const skip = (path: string, count: number): boolean => only ? !only.has(path) : count >= 500;
     const top = await this.run("git", ["rev-parse", "--show-toplevel"]);
     if (top.exitCode !== 0) throw scanError();
     const gitRoot = await realpath(resolve(top.stdout.trim()));
@@ -82,7 +89,7 @@ export class RepositoryScanner {
         const path = prefix ? repoPath?.startsWith(`${prefix}/`) ? repoPath.slice(prefix.length + 1) : undefined : repoPath;
         const size = Number(match?.[2]);
         if (!path || match?.[1] !== "100644" && match?.[1] !== "100755" || !eligible(path) || size > maxFileBytes) continue;
-        if (files.length >= 500) { omitted++; continue; }
+        if (skip(path, files.length)) { omitted++; continue; }
         const content = await this.read(snapshot, path);
         if (content === undefined) continue;
         files.push({
@@ -121,12 +128,12 @@ export class RepositoryScanner {
     for (const repoPath of candidates) {
       const path = prefix ? repoPath.startsWith(`${prefix}/`) ? repoPath.slice(prefix.length + 1) : undefined : repoPath;
       if (!path || !eligible(path)) continue;
-      const file = await this.readWorkingFile(path, maxFileBytes, !untracked.has(repoPath), modifiedPaths.has(path) || untracked.has(repoPath));
-      if (!file) continue;
-      if (files.length >= 500) {
+      if (skip(path, files.length)) {
         omitted++;
         continue;
       }
+      const file = await this.readWorkingFile(path, maxFileBytes, !untracked.has(repoPath), modifiedPaths.has(path) || untracked.has(repoPath));
+      if (!file) continue;
       const tracked = !untracked.has(repoPath);
       const modified = modifiedPaths.has(path) || !tracked;
       files.push({
