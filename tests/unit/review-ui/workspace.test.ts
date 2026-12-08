@@ -330,27 +330,31 @@ describe("review workspace", () => {
       if (path === "/api/team/onboarding") return {
         gh: { available: true }, git: { available: true }, authenticated: true, account: "octocat",
         loginCommand: "gh auth login --hostname github.com --web",
-        connection: { repository: { owner: "acme", name: "old" }, repositoryInitialized: true },
+        connection: { repository: { host: "github.com", owner: "acme", name: "old" }, repositoryInitialized: true },
       };
       if (String(path).startsWith("/api/team/repositories")) return {
         kind: "listed", page: 1, nextPage: 2, complete: false,
         repositories: [{ owner: "acme", name: "<new>", archived: false, canPush: true }],
       };
-      if (path === "/api/team/status") return { mode: "github_team", repository: { owner: "acme", name: "old" }, repositoryInitialized: true };
+      if (path === "/api/team/status") return { mode: "github_team", repository: statusRepository, repositoryInitialized: true };
       if (path === "/api/team/validate") return {
         kind: "valid", state: "empty", repository: { host: "github.com", owner: "acme", name: "<new>", defaultBranch: "main" },
       };
-      if (path === "/api/team/connect") return { kind: "connected", config: {}, sent: (options as { body: string }).body };
+      if (path === "/api/team/connect") return {
+        kind: "connected", config: { repository: { host: "github.com", owner: "acme", name: "<new>" } },
+        sent: (options as { body: string }).body,
+      };
       return [];
     });
+    let statusRepository = { host: "github.com", owner: "acme", name: "old" };
     await runInContext("loadTeam()", context);
     expect(element("team-repositories").innerHTML).toContain("acme/&lt;new&gt;");
     expect(element("team-repositories").innerHTML).toContain("Next page");
-    expect(element("team-status").innerHTML).toContain("Shared memory available: yes");
+    expect(element("team-status").innerHTML).toContain("Shared memory available: unverified");
     await runInContext("validateTeamRepository('acme/<new>')", context);
     const review = element("team-validation").innerHTML;
     expect(review).toContain("never reads, stores, or transmits your GitHub token");
-    expect(review).toContain("currently connected to acme/old");
+    expect(review).toContain("currently connected to github.com/acme/old");
     expect(review).not.toContain("<new>");
     context.window.confirm.mockReturnValueOnce(false);
     const button = { disabled: false };
@@ -362,6 +366,13 @@ describe("review workspace", () => {
     expect(JSON.parse((connect?.[1] as { body: string }).body)).toEqual({
       repository: { host: "github.com", owner: "acme", name: "<new>" }, confirmReplace: true,
     });
+    expect(context.showToast).toHaveBeenCalledWith(expect.stringContaining("could not confirm"), "error");
+    expect(context.showToast).not.toHaveBeenCalledWith(expect.anything(), "success");
+
+    statusRepository = { host: "github.com", owner: "acme", name: "<new>" };
+    await runInContext("validateTeamRepository('acme/<new>')", context);
+    await runInContext("connectTeamRepository(button, false)", context);
+    expect(context.showToast).toHaveBeenCalledWith("Connected to acme/<new>.", "success");
   });
 
   it("updates navigation and focus without discarding existing views", async () => {
