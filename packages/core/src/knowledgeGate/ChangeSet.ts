@@ -202,6 +202,9 @@ function validateHunk(issues: ChangeSetIssue[], raw: unknown, path: string, stat
   if (oldCount !== oldLines || newCount !== newLines) {
     issues.push({ path, message: `Hunk header counts (-${oldLines} +${newLines}) do not match its lines (-${oldCount} +${newCount}).` });
   }
+  if (!lines.some((line: unknown) => isRecord(line) && (line.kind === "added" || line.kind === "removed"))) {
+    issues.push({ path, message: "Hunks must contain at least one added or removed line." });
+  }
 }
 
 function checkLineNumber(issues: ChangeSetIssue[], actual: unknown, expected: number | undefined, path: string): void {

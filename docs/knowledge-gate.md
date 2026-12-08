@@ -171,7 +171,8 @@ later stories of the PR knowledge gate epic.
   is treated as an omitted patch. The change set is validated first;
   inconsistent hunk counts, line numbers, or coordinates (a start of `0` is
   only valid for an empty side, and the absent side of an added or deleted
-  file must start at `0`), and hunks that are out of order, overlap
+  file must start at `0`), hunks without any added or removed line, and hunks
+  that are out of order, overlap
   on either side, or leave unequal unchanged gaps between sides (including
   before the first hunk), are rejected, never repaired.
 - `parseUnifiedDiff(text, { baseRevision, headRevision })` builds a change set
@@ -214,8 +215,8 @@ Only `active` rules are considered, in rule ID order. For each rule:
    `violations`, or `unable_to_evaluate`. Skipped rules are never reported as
    compliant. A relevant rule is `unable_to_evaluate` when no evaluator
    supports it (`no_evaluator`, for example an advisory rule without an
-   assertion), the evaluator's `supports` or `evaluate` throws
-   (`evaluator_error`), or an applicable file
+   assertion), the evaluator's `supports` or `evaluate` throws or `evaluate`
+   returns a malformed result (`evaluator_error`), or an applicable file
    could not be assessed (`unreadable_files`, listed in `unevaluatedPaths`):
    binary, oversized, or omitted content, or a file renamed or copied into
    the rule's paths from outside them, whose unchanged content is not in the

@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   evaluateKnowledgeGate, loadKnowledgeGateBaseline, matchesPathPattern, parseUnifiedDiff
 } from "@openmembrane/core";
-import type { ChangeSet, KnowledgeGateBaseline, KnowledgeGateRuleEvaluator } from "@openmembrane/core";
+import type { ChangeSet, KnowledgeGateBaseline, KnowledgeGateRuleEvaluator, RuleEvaluatorOutcome } from "@openmembrane/core";
 
 const fixtures = join(__dirname, "fixtures", "knowledge-gate");
 const snapshotText = readFileSync(join(fixtures, "evaluation.json"), "utf8");
@@ -96,6 +96,11 @@ describe("knowledge gate evaluation boundaries", () => {
     expect(result).toMatchObject({ state: "unable_to_evaluate", reason: "unsupported_input" });
     expect(result.issues?.[0]?.path).toBe("$.files[0].hunks[0].lines[0].newLine");
     expect(await evaluate({ ...revisions, files: [{ path: "../etc/passwd", status: "modified", hunks: [] }] })).toMatchObject({ reason: "unsupported_input" });
+    const emptyHunk = { oldStart: 0, oldLines: 0, newStart: 0, newLines: 0, lines: [] };
+    const contextOnly = { oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: [{ kind: "context" as const, content: "a", oldLine: 1, newLine: 1 }] };
+    for (const hunk of [emptyHunk, contextOnly]) {
+      expect(await evaluate({ ...revisions, files: [{ path: "src/a.ts", status: "modified", hunks: [hunk] }] })).toMatchObject({ reason: "unsupported_input" });
+    }
   });
 
   it("bounds oversized, generated and too-large change sets", async () => {
@@ -182,6 +187,14 @@ describe("knowledge gate evaluation boundaries", () => {
     const withReasons = await evaluate({ ...revisions, files: [textFile("src/app/x.ts", ["const apiToken = loadToken();"])] }, { evaluators: [reasons] });
     expect(ruleResult(withReasons, "rule_console")).toMatchObject({ outcome: "unable_to_evaluate", reason: "unspecified" });
     expect(ruleResult(withReasons, "rule_standalone")).toMatchObject({ outcome: "skipped", reason: "unspecified" });
+
+    const malformed = (result: unknown): KnowledgeGateRuleEvaluator => ({
+      id: "malformed", deterministic: true, supports: (rule) => rule.id === "rule_console", evaluate: () => result as RuleEvaluatorOutcome
+    });
+    for (const result of [undefined, { outcome: "violations" }, { outcome: "violations", evidence: [null] }, { outcome: "weird" }]) {
+      const report = await evaluate({ ...revisions, files: [textFile("src/app/x.ts", ["const value = 1;"])] }, { evaluators: [malformed(result)] });
+      expect(ruleResult(report, "rule_console")).toMatchObject({ outcome: "unable_to_evaluate", reason: "evaluator_error" });
+    }
   });
 
   it("excludes rules outside the requested scopes", async () => {

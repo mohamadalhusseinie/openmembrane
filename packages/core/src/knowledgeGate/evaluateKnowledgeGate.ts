@@ -4,7 +4,7 @@ import type { MemoryScope } from "../types/MemoryCandidate";
 import { type ChangedFile, type ChangedFileStatus, type ChangeSetIssue, validateChangeSet } from "./ChangeSet";
 import type { KnowledgeGateBaseline, KnowledgeGateLevel, KnowledgeGateRule, KnowledgeGateRuleType } from "./KnowledgeGate";
 import { matchesAnyPathPattern } from "./pathPattern";
-import { defaultKnowledgeGateEvaluators, type KnowledgeGateRuleEvaluator, type RuleEvaluatorOutcome } from "./RuleEvaluator";
+import { defaultKnowledgeGateEvaluators, type KnowledgeGateRuleEvaluator, type RuleEvaluatorOutcome, type RuleEvidence } from "./RuleEvaluator";
 
 export const knowledgeGateEvaluationStates = ["passed", "findings", "unable_to_evaluate"] as const;
 export type KnowledgeGateEvaluationState = (typeof knowledgeGateEvaluationStates)[number];
@@ -183,21 +183,24 @@ async function evaluateRule(
   // Evaluators are untrusted callbacks; they must never be able to alter the approved rule.
   const isolatedRule = deepFreeze(structuredClone(rule));
   let evaluator: KnowledgeGateRuleEvaluator | undefined;
+  let identity: { id: string; deterministic: boolean } | undefined;
   try {
     evaluator = evaluators.find((candidate) => candidate.supports(isolatedRule));
+    if (evaluator) identity = { id: String(evaluator.id), deterministic: evaluator.deterministic === true };
   } catch {
     return { ...applicable, outcome: "unable_to_evaluate", reason: "evaluator_error" };
   }
-  if (!evaluator) return { ...applicable, outcome: "unable_to_evaluate", reason: "no_evaluator" };
+  if (!evaluator || !identity) return { ...applicable, outcome: "unable_to_evaluate", reason: "no_evaluator" };
 
-  const withEvaluator = { ...applicable, evaluator: evaluator.id };
+  const withEvaluator = { ...applicable, evaluator: identity.id };
   if (readable.length === 0) return { ...withEvaluator, outcome: "unable_to_evaluate", reason: "unreadable_files" };
-  let outcome: RuleEvaluatorOutcome;
+  let outcome: RuleEvaluatorOutcome | undefined;
   try {
-    outcome = await evaluator.evaluate(isolatedRule, readable);
+    outcome = normalizeOutcome(await evaluator.evaluate(isolatedRule, readable));
   } catch {
-    return { ...withEvaluator, outcome: "unable_to_evaluate", reason: "evaluator_error" };
+    outcome = undefined;
   }
+  if (!outcome) return { ...withEvaluator, outcome: "unable_to_evaluate", reason: "evaluator_error" };
 
   switch (outcome.outcome) {
     case "violations": {
@@ -205,7 +208,7 @@ async function evaluateRule(
       const safe = safeOutput(readable);
       const remediation = safe(outcome.remediation, defaultRemediation);
       for (const evidence of outcome.evidence) {
-        findings.push(toFinding(rule, evaluator, locate(evidence.path, evidence.line, readable), safe(evidence.detail, defaultEvidence), remediation));
+        findings.push(toFinding(rule, identity, locate(evidence.path, evidence.line, readable), safe(evidence.detail, defaultEvidence), remediation));
       }
       return { ...withEvaluator, outcome: "violations" };
     }
@@ -223,6 +226,42 @@ async function evaluateRule(
 /** Evaluator reasons are surfaced only as short snake_case codes, so they cannot carry source text or credentials. */
 function reasonCode(reason: unknown): string {
   return typeof reason === "string" && /^[a-z][a-z0-9_]{0,63}$/.test(reason) ? reason : "unspecified";
+}
+
+/**
+ * Copies an untrusted evaluator result into plain data, or returns undefined when it is malformed.
+ * Runs inside the per-rule error boundary, so throwing getters are contained too.
+ */
+function normalizeOutcome(raw: unknown): RuleEvaluatorOutcome | undefined {
+  if (!isRecord(raw)) return undefined;
+  switch (raw.outcome) {
+    case "compliant":
+      return { outcome: "compliant" };
+    case "not_applicable":
+    case "unable_to_evaluate":
+      return { outcome: raw.outcome, reason: reasonCode(raw.reason) };
+    case "violations": {
+      if (!Array.isArray(raw.evidence)) return undefined;
+      const evidence: RuleEvidence[] = [];
+      for (const item of raw.evidence as unknown[]) {
+        if (!isRecord(item)) return undefined;
+        const { path, line, detail } = item;
+        evidence.push({
+          ...(typeof path === "string" ? { path } : {}),
+          ...(Number.isSafeInteger(line) ? { line: line as number } : {}),
+          detail: typeof detail === "string" ? detail : ""
+        });
+      }
+      const remediation = raw.remediation;
+      return { outcome: "violations", evidence, ...(typeof remediation === "string" ? { remediation } : {}) };
+    }
+    default:
+      return undefined;
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
 }
 
 /**
@@ -254,7 +293,7 @@ function locate(path: string | undefined, line: number | undefined, files: reado
 
 function toFinding(
   rule: KnowledgeGateRule,
-  evaluator: KnowledgeGateRuleEvaluator,
+  evaluator: { readonly id: string; readonly deterministic: boolean },
   location: FindingLocation,
   evidence: string,
   remediation: string | undefined
