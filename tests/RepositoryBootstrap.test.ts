@@ -280,6 +280,24 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
     await expect(scanner.readWorkingFile("notes.md")).resolves.toBeUndefined();
   });
 
+  it("treats selected filenames as literal Git pathspecs for tracking, ignore and status checks", async () => {
+    const { root } = await fixture();
+    const git = async (...args: string[]) => exec("git", args, { cwd: root });
+    await mkdir(join(root, "docs"));
+    await mkdir(join(root, "lib"));
+    await writeFile(join(root, "docs", "a.md"), "# A\n");
+    await writeFile(join(root, "lib", "[cd].md"), "# Literal\n");
+    await writeFile(join(root, "lib", "c.md"), "# C\n");
+    await git("add", ".");
+    await git("-c", "commit.gpgSign=false", "commit", "-m", "Add docs");
+    await writeFile(join(root, "docs", "[ab].md"), "# Ignored\n");
+    await writeFile(join(root, ".gitignore"), "docs/\\[ab\\].md\n");
+    await writeFile(join(root, "lib", "c.md"), "# C changed\n");
+    const scanner = new RepositoryScanner(root, new ExecFileCommandRunner());
+    await expect(scanner.readWorkingFile("docs/[ab].md")).resolves.toBeUndefined();
+    await expect(scanner.readWorkingFile("lib/[cd].md")).resolves.toMatchObject({ tracked: true, modified: false });
+  });
+
   it("analyses committed content only when the snapshot source is chosen explicitly", async () => {
     const { state, root, run, extract } = await fixture();
     await writeFile(join(root, "rules.ts"), "export const maxOrderQuantity = 999;\n");
@@ -409,6 +427,47 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
     expect((await bootstrap.listRuns()).runs[0]).toMatchObject({ runId: activeStatus.runId, state: "cancelled", outcome: "cancelled", endedAt: expect.any(String) });
   });
 
+  it("reads final cancel and decide status through the persistence serializer", async () => {
+    const { state, run } = await fixture();
+    let serializing = false;
+    let checking = false;
+    const unserialized: string[] = [];
+    const serialize = async <T>(operation: () => Promise<T>): Promise<T> => {
+      serializing = true;
+      try { return await operation(); } finally { serializing = false; }
+    };
+    const read = RepositoryBootstrapStore.prototype.read;
+    vi.spyOn(RepositoryBootstrapStore.prototype, "read").mockImplementation(function (this: RepositoryBootstrapStore) {
+      if (checking && !serializing) unserialized.push("read");
+      return read.call(this);
+    });
+    const list = state.repositoryBootstrapRunStore.list.bind(state.repositoryBootstrapRunStore);
+    vi.spyOn(state.repositoryBootstrapRunStore, "list").mockImplementation(async (...args) => {
+      if (checking && !serializing) unserialized.push("history");
+      return list(...args);
+    });
+    let started!: () => void;
+    let finishExtraction!: (value: MemoryCandidate[]) => void;
+    const startedPromise = new Promise<void>(resolve => { started = resolve; });
+    const extract = vi.fn<MemoryExtractor["extract"]>(() => {
+      started();
+      return new Promise(resolve => { finishExtraction = resolve; });
+    });
+    const bootstrap = new RepositoryBootstrapService(state, config, () => ({ extract }), { run });
+    const status = await bootstrap.status();
+    const plan = await bootstrap.plan({ selectedPaths: ["rules.ts"] });
+    const decision = bootstrap.decide({
+      decision: "accept", consentToken: status.consentToken, selectionToken: plan.selectionToken, selectedPaths: ["rules.ts"],
+    }, serialize);
+    await startedPromise;
+    const runId = (await bootstrap.status()).runId!;
+    checking = true;
+    await expect(bootstrap.cancel(runId, serialize)).resolves.toMatchObject({ state: "cancelled" });
+    finishExtraction([]);
+    await expect(decision).resolves.toMatchObject({ state: "cancelled" });
+    expect(unserialized).toEqual([]);
+  });
+
   it("does not persist proposals when cancelled during Git attribution", async () => {
     const { state } = await fixture();
     const realRunner = new ExecFileCommandRunner();
@@ -492,7 +551,7 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
     // fsmonitor hooks are not reliably triggerable across Git builds, so assert every status query disables them.
     const statusCalls = run.mock.calls.map(([command]) => command.args).filter(args => args.includes("status"));
     expect(statusCalls.length).toBeGreaterThan(0);
-    for (const args of statusCalls) expect(args.slice(0, 2)).toEqual(["-c", "core.fsmonitor=false"]);
+    for (const args of statusCalls) expect(args.slice(args.indexOf("-c"), args.indexOf("-c") + 2)).toEqual(["-c", "core.fsmonitor=false"]);
   });
 
   it("bounds candidate output and preserves the partial result when the limit is reached", async () => {

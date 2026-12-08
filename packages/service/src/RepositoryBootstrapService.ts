@@ -240,7 +240,7 @@ export class RepositoryBootstrapService {
           if (run.timedOut) record.diagnosticId = await this.diagnostic("warning", "REPOSITORY_SCAN_TIME_LIMIT", "Repository extraction reached its time limit. Partial proposals remain pending for review.");
           await this.saveRecord(record);
         });
-        return this.status(input.source);
+        return (await this.evaluate(input.source ?? "working_tree", true, serialize)).status;
       }
       await serialize(async () => {
         this.finish(record, "failed", record.outcome);
@@ -260,7 +260,7 @@ export class RepositoryBootstrapService {
       this.active = false;
       this.activeRun = undefined;
     }
-    return this.status(input.source);
+    return (await this.evaluate(input.source ?? "working_tree", true, serialize)).status;
   }
 
   async cancel(runId: string, serialize: SerializePersistence = operation => operation()): Promise<RepositoryBootstrapStatus> {
@@ -275,7 +275,8 @@ export class RepositoryBootstrapService {
         await this.saveRecord(record);
       }
     });
-    return this.status();
+    // Reconciliation and history reads must queue behind the aborted scan's final checkpoint write.
+    return (await this.evaluate("working_tree", true, serialize)).status;
   }
 
   private async admit(

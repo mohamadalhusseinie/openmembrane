@@ -193,7 +193,10 @@ active, including through the existing whole-queue bulk approval action.
 Scanning does not execute repository-configured Git programs: status queries
 run with `core.fsmonitor=false` and blame attribution runs with
 `--no-textconv`, so fsmonitor hooks and diff textconv drivers are never
-invoked, before or after consent.
+invoked, before or after consent. Per-file tracking, status and blame queries
+treat selected paths as literal filenames, and the untracked-file ignore
+recheck bypasses the index, so a name such as `docs/[ab].md` cannot match a
+different tracked file and skip the ignore check or lose its attribution.
 
 Repository provenance stores only a SHA-256 fingerprint of the supporting
 lines, computed after secret redaction, so neither source text nor a

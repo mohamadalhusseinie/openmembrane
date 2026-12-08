@@ -222,17 +222,19 @@ export class RepositoryScanner {
     const afterRealpath = await realpath(fullPath);
     if (!buffer || !within(afterRealpath) || buffer.includes(0)) return undefined;
     const content = buffer.toString("utf8");
+    // Selected paths are filenames, not patterns: `docs/[ab].md` must not match `docs/a.md`.
     const trackedResult = trackedHint === undefined
-      ? await this.run("git", ["ls-files", "--error-unmatch", "--", path]) : undefined;
+      ? await this.run("git", ["--literal-pathspecs", "ls-files", "--error-unmatch", "--", path]) : undefined;
     const tracked = trackedHint ?? trackedResult?.exitCode === 0;
     if (!tracked && trackedHint === undefined) {
       // Ignore rules can change after preview, so recheck them before an untracked file is handed to extraction.
-      const ignored = await this.run("git", ["check-ignore", "-q", "--", path]);
+      // check-ignore rejects literal pathspecs; --no-index stops a glob-like name matching a tracked file instead.
+      const ignored = await this.run("git", ["check-ignore", "-q", "--no-index", "--", path]);
       if (ignored.exitCode === 0) return undefined;
       if (ignored.exitCode !== 1) throw scanError();
     }
     const status = tracked && modifiedHint === undefined
-      ? await this.run("git", ["-c", "core.fsmonitor=false", "status", "--porcelain", "--", path]) : undefined;
+      ? await this.run("git", ["--literal-pathspecs", "-c", "core.fsmonitor=false", "status", "--porcelain", "--", path]) : undefined;
     if (status && status.exitCode !== 0) throw scanError();
     return {
       path, content, size: buffer.length,
@@ -288,7 +290,7 @@ export class RepositoryScanner {
   async history(snapshot: string, path: string, start: number, end: number): Promise<Pick<Evidence, "historyStatus" | "commits">> {
     const [blame, shallow] = await Promise.all([
       // --no-textconv: never run configured converters, and address the raw lines used as evidence.
-      this.run("git", ["blame", "--no-textconv", "--root", "--line-porcelain", "-L", `${start},${end}`, snapshot, "--", path]),
+      this.run("git", ["--literal-pathspecs", "blame", "--no-textconv", "--root", "--line-porcelain", "-L", `${start},${end}`, snapshot, "--", path]),
       this.run("git", ["rev-parse", "--is-shallow-repository"]),
     ]);
     if (blame.exitCode !== 0 || shallow.exitCode !== 0) return { historyStatus: "unavailable", commits: [] };
