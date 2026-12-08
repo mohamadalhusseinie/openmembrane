@@ -200,7 +200,12 @@ different tracked file and skip the ignore check or lose its attribution.
 
 Repository provenance stores only a SHA-256 fingerprint of the supporting
 lines, computed after secret redaction, so neither source text nor a
-comparison oracle for detected secrets is persisted. Freshness checks for
+comparison oracle for detected secrets is persisted. Whole-file digests that
+bind a preview to its scan (file `contentHash`, `selectionToken` and the run's
+recorded file hashes) are HMAC-SHA256 values keyed with a random per-daemon
+secret that is never written to disk, so they cannot be used offline to
+confirm guessed file contents; a daemon restart therefore requires a fresh
+preview. Proposal evidence does not persist a whole-file digest. Freshness checks for
 proposals and memories re-read only the recorded file inside the canonical
 project root; links, junctions, traversal, absolute or ineligible paths,
 binary, oversized and concurrently changing files are reported as

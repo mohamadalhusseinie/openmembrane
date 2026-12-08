@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -342,11 +343,19 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
     const evidence = (await state.pendingCandidateStore.list("project-a")).map(item => item.source.repository);
     for (const path of selectedPaths) {
       expect(evidence.find(item => item?.filePath === path)).toMatchObject({
-        workingTree: true, uncommitted: true, contentHash: expect.stringMatching(/^[a-f0-9]{64}$/),
+        workingTree: true, uncommitted: true,
         historyStatus: "unavailable", commits: [], pullRequests: [],
       });
     }
-    expect(run.mock.calls.some(([command]) => command.args[0] === "blame" || command.executable === "gh")).toBe(false);
+    expect(run.mock.calls.some(([command]) => command.args.includes("blame") || command.executable === "gh")).toBe(false);
+    // No persisted digest may let someone confirm guessed file contents offline.
+    const plainDigests = await Promise.all(selectedPaths.map(async path => createHash("sha256").update(await readFile(join(root, path))).digest("hex")));
+    const bootstrapDir = join(state.storageDir, "bootstrap");
+    const persisted = JSON.stringify(evidence) + (await Promise.all((await readdir(bootstrapDir, { recursive: true, withFileTypes: true }))
+      .filter(entry => entry.isFile()).map(entry => readFile(join(entry.parentPath, entry.name), "utf8")))).join("");
+    expect(persisted).toContain("selectionToken");
+    for (const digest of plainDigests) expect(persisted).not.toContain(digest);
+    expect(evidence.every(item => item?.contentHash === undefined)).toBe(true);
   });
 
   it("does not attribute assume-unchanged edits that differ from the snapshot blob", async () => {
@@ -367,7 +376,7 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
     });
     const [pending] = await state.pendingCandidateStore.list("project-a");
     expect(pending?.source.repository).toMatchObject({ uncommitted: true, historyStatus: "unavailable", commits: [], pullRequests: [] });
-    expect(run.mock.calls.some(([command]) => command.args[0] === "blame" || command.executable === "gh")).toBe(false);
+    expect(run.mock.calls.some(([command]) => command.args.includes("blame") || command.executable === "gh")).toBe(false);
   });
 
   it.each([
@@ -561,7 +570,7 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
     await git("add", "facts.md");
     await git("-c", "commit.gpgSign=false", "commit", "-m", "Add repository facts");
     run.mockImplementation(async command => {
-      if (command.executable === "git" && command.args[0] === "blame") {
+      if (command.executable === "git" && command.args.includes("blame")) {
         return { exitCode: 0, stdout: `${sha} 1 1\ncommitter-time 1577934245\n`, stderr: "" };
       }
       if (command.executable === "git" && command.args[0] === "rev-parse" && command.args[1] === "--is-shallow-repository") {

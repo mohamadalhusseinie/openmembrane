@@ -456,7 +456,7 @@ export class RepositoryBootstrapService {
               evidenceClassification: candidate.source.evidenceClassification,
               filePath: path, startLine, endLine, snapshotCommit: snapshot, observedAt: nowIso(),
               ...(workingFile ? {
-                contentHash: workingFile.contentHash, workingTree: true,
+                workingTree: true,
                 ...(matchesSnapshot ? {} : { uncommitted: true }),
               } : {}),
               ...(evidenceHash ? { evidenceHash } : {}),

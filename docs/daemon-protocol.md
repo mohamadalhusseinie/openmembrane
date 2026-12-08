@@ -100,8 +100,9 @@ source, file omissions, active `runId`, and `state` (`consent_required`,
 without commits; no files are listed or scanned and planning fails with
 `BOOTSTRAP_PREREQUISITE` and the same guidance), `scannedFiles`, `skippedFiles`, `pendingCount` and
 `rejectedCount`. Repository evidence may carry `uncommitted: true` when it came
-from a modified or untracked working-tree file; such evidence has a
-`contentHash`, `historyStatus: "unavailable"` and no commits.
+from a modified or untracked working-tree file; such evidence has
+`historyStatus: "unavailable"` and no commits. Preview file `contentHash`
+values are keyed per daemon process and are only meaningful within it.
 Counts describe the scan, not the current review queue. Running/completed status reports
 the scanned snapshot even when current `HEAD` has changed.
 `POST /v1/repository/bootstrap/plan` accepts a distinct selected path list,

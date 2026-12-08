@@ -1,7 +1,7 @@
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { lstat, realpath } from "node:fs/promises";
 import type { Stats } from "node:fs";
-import { createHash } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import { OpenMembraneError, SecretDetector } from "@openmembrane/core";
 import type { MemorySource } from "@openmembrane/core";
 import { readBoundedFile } from "./boundedFileRead";
@@ -9,6 +9,10 @@ import type { CommandRunner, CommandResult } from "./collaboration/GitHubCli";
 
 type Evidence = NonNullable<MemorySource["repository"]>;
 const shaPattern = /^[a-f0-9]{40,64}$/;
+// File digests bind previews to scans and are persisted with run state. Keying them with a per-process
+// secret that is never stored keeps them from acting as an offline oracle for redacted secrets.
+const contentDigestKey = randomBytes(32);
+const contentDigest = (content: string | Buffer): string => createHmac("sha256", contentDigestKey).update(content).digest("hex");
 export const repositoryScanLimits = { files: 100, fileBytes: 64 * 1024, totalBytes: 1024 * 1024, treeBytes: 16 * 1024 * 1024 } as const;
 export interface RepositoryPreviewFile {
   path: string;
@@ -125,7 +129,7 @@ export class RepositoryScanner {
         if (content === undefined) continue;
         files.push({
           path, size: Buffer.byteLength(content, "utf8"),
-          contentHash: createHash("sha256").update(content).digest("hex"),
+          contentHash: contentDigest(content),
           tracked: true, modified: false, category: fileCategory(path),
         });
       }
@@ -238,7 +242,7 @@ export class RepositoryScanner {
     if (status && status.exitCode !== 0) throw scanError();
     return {
       path, content, size: buffer.length,
-      contentHash: createHash("sha256").update(buffer).digest("hex"),
+      contentHash: contentDigest(buffer),
       tracked, modified: modifiedHint ?? (!tracked || (status?.stdout.length ?? 0) > 0),
       category: fileCategory(path),
     };
