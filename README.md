@@ -88,12 +88,27 @@ openmembrane export --targets agents,claude --preview
 openmembrane export --targets agents,claude --output-dir generated
 openmembrane diagnostics --severity warning --limit 100
 openmembrane audit --limit 100
+openmembrane team connect
 openmembrane team configure --owner my-team --repo private-memory
 openmembrane team status
 openmembrane gate approve <memory-id> --paths "src/**"
 openmembrane gate revoke <rule-id> --reason "Obsolete"
 openmembrane gate validate --ref <base-sha>
 ```
+
+`openmembrane team connect` is an interactive, guided GitHub.com setup. It
+checks that `gh` and `git` are installed, offers to run
+`gh auth login --hostname github.com --web` (only with your consent), lists
+your private repositories with search and paging (or accepts `owner/name` or a
+GitHub URL with `--repo`), validates the selection, shows what `gh`
+authentication implies, and connects only after confirmation. Replacing an
+existing team repository needs a second confirmation and detaches memories
+imported from the previous repository. It reports **Connected** only after a
+fresh status check confirms the selected repository, and reports shared memory
+as pending until a memory proposal is merged. It refuses to run
+without a terminal; scripts should keep using `team configure`. The Review
+UI's **Team repository** view offers the same flow, opening `gh auth login`
+in a separate terminal window so OpenMembrane never handles the credentials.
 
 All data commands support `--output text|json|markdown`. Ingest defaults to
 JSON for compatibility; the others default to text. `openmembrane --help`

@@ -37,7 +37,7 @@ class GitHubModeRunner implements CommandRunner {
         stdout: JSON.stringify({
           nameWithOwner: "team/project-memory",
           isPrivate: true,
-          defaultBranch: { name: "main" },
+          defaultBranchRef: { name: "main" },
           url: "https://github.example.test/team/project-memory",
         }),
         stderr: "",
@@ -597,6 +597,7 @@ describe("Project service operations", () => {
     expect(status).toEqual({
       mode: "github_team",
       repository: { host: "github.example.test", owner: "team", name: "project-memory", defaultBranch: "main" },
+      repositoryInitialized: false,
       proposals: { proposed: 0, active: 0, rejected: 0, syncFailed: 0, conflict: 0 },
       retries: [],
     });

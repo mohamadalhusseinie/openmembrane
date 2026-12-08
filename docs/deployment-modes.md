@@ -34,6 +34,57 @@ repository host, but GitHub Enterprise Server is not formally supported. The
 selected repository must be dedicated, private, and either empty or already
 initialized by OpenMembrane.
 
+### Connecting a repository
+
+The guided flow (`openmembrane team connect` in a terminal, or **Team
+repository** in the Review UI) connects only GitHub.com repositories and never
+creates repositories:
+
+1. Prerequisites: `gh` and `git` must be installed. If `gh` is not signed in to
+   github.com, the flow offers `gh auth login --hostname github.com --web`.
+   The CLI runs it in the current terminal after consent; the Review UI opens
+   it in a separate terminal window (or shows the command to run manually).
+2. Selection: pick from your private repositories (archived and read-only
+   ones are flagged; search filters the current page), or enter `owner/name`
+   or a GitHub URL.
+3. Validation: the repository must be reachable, private, not archived,
+   writable, and either empty or initialized for the same OpenMembrane
+   project ID. Names are matched case-insensitively and stored with GitHub's
+   canonical owner and name.
+4. Confirmation: the flow shows the authentication disclosures below. Switching
+   from another connected repository (compared by host, owner, and name)
+   requires explicit replacement confirmation and is refused while publication
+   proposals remain unresolved. A replacement detaches memories imported from
+   the previous repository and clears its sync checkpoint; local memories are
+   kept. If that cleanup fails, the previous connection and checkout stay in
+   place and retrying the replacement completes it. Pull requests recorded
+   for the previous repository are never inspected or edited after a
+   replacement; later publications open new pull requests in the new
+   repository. Reconnecting the same
+   repository refreshes its initialization state
+   and default branch.
+5. Status: the flow reports **Connected** only after a fresh status read
+   confirms GitHub Team mode with the selected repository; otherwise it
+   reports the connection as unverified and asks you to check
+   `openmembrane team status` before retrying. It also reports whether `gh`
+   is authenticated and the repository is initialized. An empty repository is
+   initialized with the first accepted team memory. Connection and
+   initialization do not mean shared memory exists yet: shared memories
+   appear after the first memory proposal is merged into the default branch
+   and are imported on the next retrieval, so availability is reported as
+   pending or unverified.
+
+Disclosures shown before connecting:
+
+- `gh` authentication may grant access beyond the selected repository.
+- `gh` may store credentials in plain text when no system keyring is available.
+- OpenMembrane never reads, stores, or transmits the GitHub token.
+- Cancelling does not revoke the `gh` login; run
+  `gh auth logout --hostname github.com` to remove it.
+
+`openmembrane team configure` remains the non-interactive alternative for
+scripts and other hosts.
+
 GitHub Team does not sync pending candidates, raw transcripts, source excerpts,
 diagnostics, or credentials. It is not a replacement for the local store and
 does not change Local Private's default behavior.

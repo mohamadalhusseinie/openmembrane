@@ -61,6 +61,7 @@ audit before retrying a mutation.
 | `export [--targets <a,b>] [--output-dir <path>] [--include-confidential] [--preview]` | `exportStaticMemoryFiles` |
 | `diagnostics [--severity <level>] [--code <code>] [--limit <n>]` | `getDiagnostics` |
 | `audit [--limit <n>]` | `listAuditLog` |
+| `team connect [--repo <owner/name\|url>] [--project <id>]` | `getGitHubTeamOnboarding`, `listGitHubRepositories`, `validateGitHubRepository`, `connectGitHubTeam` (interactive terminal only) |
 | `team configure --owner <owner> --repo <name> [--host <host>]` | `configureGitHubTeamMode` |
 | `team status` | `getCollaborationStatus` |
 | `gate approve <memoryId> [--paths <a,b>] [--enforceable --forbidden-regex <pattern> [--regex-flags <imsu>]] [--preview]` | `approveKnowledgeGateRule` |
@@ -82,6 +83,22 @@ the daemon's store (`MEMORY_NOT_FOUND` when missing); rejected approvals and
 transitions return `KNOWLEDGE_GATE_REJECTED`, an existing invalid file returns
 `KNOWLEDGE_GATE_INVALID` without being overwritten, and an unknown rule ID
 returns 404 `KNOWLEDGE_GATE_RULE_NOT_FOUND`.
+
+Guided GitHub Team onboarding uses four additive endpoints:
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /v1/collaboration/github-team/onboarding` | `gh`/`git` availability and versions, github.com authentication and account, current connection, unresolved proposals, and the login command |
+| `GET /v1/collaboration/github-team/repositories` | One page (`page`, optional `query` filter applied to that page) of the viewer's private repositories, flagged `archived` and `canPush` |
+| `POST /v1/collaboration/github-team/validate` | Validates an `owner/name` or GitHub.com URL and returns `valid` (`empty`/`initialized`) or `invalid` with a stable code |
+| `POST /v1/collaboration/github-team/connect` | Revalidates and connects a GitHub.com repository; `confirmReplace` is required to switch repositories (compared by host, owner, and name). A replacement detaches memories imported from the previous repository; reconnecting the same repository returns `unchanged` with refreshed initialization state |
+
+Listing and connecting failures (for example authentication, rate limits, or
+missing replacement confirmation) return HTTP 422 with a safe code and
+diagnostic ID. `getCollaborationStatus` also reports `repositoryInitialized`.
+The daemon never starts `gh auth login`; the CLI and Review UI launch it in
+a user-visible terminal. Repository metadata uses `gh`'s `defaultBranchRef`
+field.
 
 The additive `POST /v1/context/cli` preserves the CLI's existing context
 ranking, filters and untruncated results, with a full pending-candidate

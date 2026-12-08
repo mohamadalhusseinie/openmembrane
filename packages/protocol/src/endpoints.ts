@@ -31,6 +31,10 @@ export const endpoints = {
   health: { method: "GET", path: "/v1/health", projectScoped: false, request: s.healthRequestSchema, response: s.healthResponseSchema },
   configureGitHubTeamMode: { method: "POST", path: "/v1/collaboration/github-team", projectScoped: true, request: s.configureGitHubTeamRequestSchema, response: s.configureGitHubTeamResponseSchema },
   getCollaborationStatus: { method: "GET", path: "/v1/collaboration/status", projectScoped: true, request: s.collaborationStatusRequestSchema, response: s.collaborationStatusResponseSchema },
+  getGitHubTeamOnboarding: { method: "GET", path: "/v1/collaboration/github-team/onboarding", projectScoped: true, request: s.githubTeamOnboardingRequestSchema, response: s.githubTeamOnboardingResponseSchema },
+  listGitHubRepositories: { method: "GET", path: "/v1/collaboration/github-team/repositories", projectScoped: true, request: s.listGitHubRepositoriesRequestSchema, response: s.listGitHubRepositoriesResponseSchema },
+  validateGitHubRepository: { method: "POST", path: "/v1/collaboration/github-team/validate", projectScoped: true, request: s.validateGitHubRepositoryRequestSchema, response: s.validateGitHubRepositoryResponseSchema },
+  connectGitHubTeam: { method: "POST", path: "/v1/collaboration/github-team/connect", projectScoped: true, request: s.connectGitHubTeamRequestSchema, response: s.connectGitHubTeamResponseSchema },
 } as const;
 
 export type EndpointName = keyof typeof endpoints;

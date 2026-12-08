@@ -119,4 +119,5 @@ export interface CollaborationStore {
   appendEvent(event: CollaborationEvent): Promise<void>;
   getCheckpoint(projectId: string): Promise<CollaborationCheckpoint | undefined>;
   saveCheckpoint(checkpoint: CollaborationCheckpoint): Promise<CollaborationCheckpoint>;
+  deleteCheckpoint(projectId: string): Promise<void>;
 }

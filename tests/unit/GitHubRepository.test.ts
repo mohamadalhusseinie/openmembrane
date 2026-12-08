@@ -163,6 +163,7 @@ describe("GitHubRepository", () => {
     expect(validateProjectFile(projectFile.content, "project-b")).toEqual({
       kind: "quarantined",
       reason: "Project ID does not match the configured project.",
+      repositoryProjectId: "project-a",
     });
     expect(
       validateProjectFile(
