@@ -182,7 +182,8 @@ later stories of the PR knowledge gate epic.
   or copy (without an `index` line), or a new file pointing at the empty
   blob. Other diff formats, any content before the first `diff --git`
   header, and `---`/`+++` or rename/copy paths that disagree with the
-  `diff --git` line are rejected as unsupported.
+  `diff --git` line (checked for quoted and unquoted renames alike) are
+  rejected as unsupported.
 - Optional `scopes` restricts scoped rules (rules scoped `global` or
   `unknown` always apply), `limits` overrides the bounds below, and
   `evaluators` replaces the default evaluator list.
@@ -259,7 +260,9 @@ in the diff; otherwise the finding is attached to the `file` or, without a
 trustworthy file, the whole `change_set`. Findings never quote changed source
 lines: evaluator-provided `evidence` and `remediation` text that repeats a
 diff line (8 or more characters), matches the secret detector, or exceeds
-500 characters is replaced with a generic message. `severity` is `error` only for an `enforceable` rule judged by a
+500 characters is replaced with a generic message. Evaluator-provided
+`reason` values in rule results are kept only when they are short
+snake_case codes; anything else is reported as `unspecified`. `severity` is `error` only for an `enforceable` rule judged by a
 deterministic evaluator and `warning` otherwise; deciding whether a finding
 blocks a check, and formatting it for people, is left to callers.
 

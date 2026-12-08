@@ -11,6 +11,8 @@ interface FileHeader {
   oldPath?: string | undefined;
   newPath?: string | undefined;
   headerPaths?: [string, string] | undefined;
+  /** The `diff --git` line after its prefix, checked against the resolved paths. */
+  gitLine: string;
   status: ChangedFile["status"];
   binary: boolean;
   /** Head blob ID from the `index` line, when present. */
@@ -53,6 +55,7 @@ export function parseUnifiedDiff(text: string, options: ParseUnifiedDiffOptions)
     const start = index;
     const header: FileHeader = {
       status: "modified", binary: false, hunks: [], headerPaths: parseHeaderPaths(lines[index] ?? ""),
+      gitLine: (lines[index] ?? "").slice("diff --git ".length),
       modeChanged: { old: false, new: false }, identical: false, movePaths: { from: false, to: false }
     };
     index += 1;
@@ -144,6 +147,11 @@ function toChangedFile(header: FileHeader): ChangedFile | string {
   const headerNew = header.headerPaths?.[1];
   const oldPath = header.oldPath ?? headerOld;
   const newPath = header.newPath ?? headerNew;
+  const expectedOld = oldPath ?? newPath;
+  const expectedNew = newPath ?? oldPath;
+  if (expectedOld !== undefined && expectedNew !== undefined && !gitLineNames(header.gitLine, expectedOld, expectedNew)) {
+    return "Conflicting file paths in diff headers.";
+  }
   const base = { binary: header.binary, hunks: header.hunks, ...(provesNoTextChanges(header) ? { noTextChanges: true } : {}) };
   switch (header.status) {
     case "added":
@@ -243,6 +251,19 @@ function parseHeaderPaths(line: string): [string, string] | undefined {
   if ((rest.length - 5) % 2 !== 0) return undefined;
   const path = rest.slice(2, 2 + (rest.length - 5) / 2);
   return rest === `a/${path} b/${path}` ? [path, path] : undefined;
+}
+
+/**
+ * Checks that the `diff --git` line names exactly `a/<oldPath>` and `b/<newPath>`, each either
+ * verbatim or as a git-quoted string, so metadata cannot redirect a change to another path.
+ */
+function gitLineNames(rest: string, oldPath: string, newPath: string): boolean {
+  const names = (text: string, expected: string) =>
+    text === expected || (text.startsWith("\"") && readQuoted(text) === text && unquote(text) === expected);
+  for (let i = rest.indexOf(" "); i !== -1; i = rest.indexOf(" ", i + 1)) {
+    if (names(rest.slice(0, i), `a/${oldPath}`) && names(rest.slice(i + 1), `b/${newPath}`)) return true;
+  }
+  return false;
 }
 
 function readQuoted(value: string): string | undefined {

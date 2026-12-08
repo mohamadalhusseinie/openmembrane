@@ -210,14 +210,19 @@ async function evaluateRule(
       return { ...withEvaluator, outcome: "violations" };
     }
     case "unable_to_evaluate":
-      return { ...withEvaluator, outcome: "unable_to_evaluate", reason: outcome.reason };
+      return { ...withEvaluator, outcome: "unable_to_evaluate", reason: reasonCode(outcome.reason) };
     case "compliant":
     case "not_applicable":
       if (unreadable.length > 0) return { ...withEvaluator, outcome: "unable_to_evaluate", reason: "unreadable_files" };
       return outcome.outcome === "compliant"
         ? { ...withEvaluator, outcome: "compliant" }
-        : { ...withEvaluator, outcome: "skipped", reason: outcome.reason };
+        : { ...withEvaluator, outcome: "skipped", reason: reasonCode(outcome.reason) };
   }
+}
+
+/** Evaluator reasons are surfaced only as short snake_case codes, so they cannot carry source text or credentials. */
+function reasonCode(reason: unknown): string {
+  return typeof reason === "string" && /^[a-z][a-z0-9_]{0,63}$/.test(reason) ? reason : "unspecified";
 }
 
 /**

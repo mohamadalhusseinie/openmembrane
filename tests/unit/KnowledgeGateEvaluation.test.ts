@@ -171,6 +171,17 @@ describe("knowledge gate evaluation boundaries", () => {
     const text = JSON.stringify(leaked.findings);
     expect(text).not.toContain("loadToken");
     expect(text).not.toContain("ghp_");
+
+    const reasons: KnowledgeGateRuleEvaluator = {
+      id: "reasons", deterministic: false,
+      supports: (rule) => rule.id === "rule_standalone" || rule.id === "rule_console",
+      evaluate: (rule) => rule.id === "rule_console"
+        ? { outcome: "unable_to_evaluate", reason: "const apiToken = loadToken();" }
+        : { outcome: "not_applicable", reason: "token ghp_abcdefghijklmnopqrstuvwxyz0123" }
+    };
+    const withReasons = await evaluate({ ...revisions, files: [textFile("src/app/x.ts", ["const apiToken = loadToken();"])] }, { evaluators: [reasons] });
+    expect(ruleResult(withReasons, "rule_console")).toMatchObject({ outcome: "unable_to_evaluate", reason: "unspecified" });
+    expect(ruleResult(withReasons, "rule_standalone")).toMatchObject({ outcome: "skipped", reason: "unspecified" });
   });
 
   it("excludes rules outside the requested scopes", async () => {
@@ -276,6 +287,8 @@ describe("unified diff parsing", () => {
     expect(parseUnifiedDiff("diff --git a/src/x.ts b/src/x.ts\n--- a/docs/x.ts\n+++ b/docs/x.ts\n@@ -1 +1 @@\n-a\n+b\n", revisions).ok).toBe(false);
     expect(parseUnifiedDiff("diff --git a/src/a.ts b/src/b.ts\nrename from src/a.ts\nrename to src/b.ts\n--- a/src/a.ts\n+++ b/docs/b.ts\n@@ -1 +1 @@\n-a\n+b\n", revisions).ok).toBe(false);
     expect(parseUnifiedDiff("diff --git a/src/a.ts b/src/b.ts\nrename from src/a.ts\nrename to src/b.ts\n--- a/src/a.ts\n+++ b/src/b.ts\n@@ -1 +1 @@\n-a\n+b\n", revisions).ok).toBe(true);
+    expect(parseUnifiedDiff("diff --git a/src/a.ts b/src/b.ts\nrename from docs/a.ts\nrename to docs/b.ts\n--- a/docs/a.ts\n+++ b/docs/b.ts\n@@ -1 +1 @@\n-a\n+b\n", revisions).ok).toBe(false);
+    expect(parseUnifiedDiff("diff --git a/src/a b.ts \"b/src/\\303\\251.ts\"\nrename from src/a b.ts\nrename to \"src/\\303\\251.ts\"\n", revisions).ok).toBe(true);
   });
 
   it("preserves literal non-BMP characters in quoted paths", () => {
