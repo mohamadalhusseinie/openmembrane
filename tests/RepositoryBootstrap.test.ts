@@ -11,7 +11,7 @@ import { RepositoryBootstrapStore } from "@openmembrane/storage";
 import type { CommandRunner } from "@openmembrane/service";
 import type { Command } from "../packages/service/src/collaboration/GitHubCli";
 import { RepositoryBootstrapService } from "../packages/service/src/RepositoryBootstrapService";
-import { RepositoryScanner, repositoryScanLimits } from "../packages/service/src/RepositoryScanner";
+import { RepositoryScanner, eligible, repositoryScanLimits } from "../packages/service/src/RepositoryScanner";
 import { candidate } from "./unit/helpers";
 import { LlmMemoryExtractor } from "@openmembrane/extractor-llm";
 import { AnthropicMemoryExtractor } from "@openmembrane/extractor-anthropic";
@@ -198,6 +198,28 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
       });
     },
   );
+
+  it("does not start a second scan when a stale concurrent accept is admitted after the first scan finishes", async () => {
+    const { bootstrap, extract } = await fixture();
+    const status = await bootstrap.status();
+    const selectedPaths = ["rules.ts"];
+    const plan = await bootstrap.plan({ selectedPaths });
+    const input = { decision: "accept" as const, consentToken: status.consentToken, selectionToken: plan.selectionToken, selectedPaths };
+    let releaseLate!: () => void;
+    const firstDone = new Promise<void>(resolve => { releaseLate = resolve; });
+    let lateCalls = 0;
+    // The late request evaluates status before the first scan, but reaches admission only after it completes.
+    const late = bootstrap.decide(input, async operation => {
+      if (lateCalls++ > 0) await firstDone;
+      return operation();
+    });
+    await new Promise(resolve => setTimeout(resolve, 50));
+    await expect(bootstrap.decide(input)).resolves.toMatchObject({ state: "completed" });
+    releaseLate();
+    await expect(late).resolves.toMatchObject({ state: "completed" });
+    expect(extract).toHaveBeenCalledTimes(1);
+    expect((await bootstrap.listRuns()).runs).toHaveLength(1);
+  });
 
   it("reports an unreadable snapshot rather than completing with partial coverage and no analysis", async () => {
     const { bootstrap, extract, run } = await fixture();
@@ -932,6 +954,11 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
       [{ chunk: 1, message: "Repository provider request failed." }],
     ]));
   });
+
+  it.each([".docker/config.json", "deploy/.docker/config.json", ".DOCKER/CONFIG.JSON"])(
+    "never makes Docker registry credential config %s eligible for extraction",
+    path => { expect(eligible(path)).toBe(false); },
+  );
 
   it("enforces file count, per-file and total-byte caps and excludes tracked symlinks/generated files", async () => {
     const rows = [

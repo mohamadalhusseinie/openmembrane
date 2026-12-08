@@ -173,7 +173,9 @@ The scanner does not follow Git symlinks/submodules, fetch history, or execute
 repository scripts. Working-tree selections are confined to the canonical
 project root, exclude ignored files, and are content-hash checked again before
 provider egress. A selection that changed after preview is rejected. Known
-secret filenames, generated outputs, lockfiles and binary blobs are excluded.
+secret filenames (including Docker's `.docker/config.json`, whose base64
+registry `auth` values secret detection cannot recognise), generated outputs,
+lockfiles and binary blobs are excluded.
 Detected secret values are redacted, including common credentials assigned
 through quoted JSON keys.
 Provider prompts treat files

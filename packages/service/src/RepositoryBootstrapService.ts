@@ -284,9 +284,11 @@ export class RepositoryBootstrapService {
     plan?: RepositoryBootstrapPlan,
   ): Promise<{ status: RepositoryBootstrapStatus } | { record: RepositoryBootstrapRecord }> {
     if (this.active) throw invalid("A repository scan is already running.");
+    // `status` was evaluated before queuing; another request may have finished a scan since, so decide on persisted state.
+    const previous = await this.store.read();
+    const state = previous?.state ?? "consent_required";
     if (input.decision === "decline") {
-      if (status.state === "completed") return { status };
-      const previous = await this.store.read();
+      if (state === "completed") return { status: await this.status() };
       await this.store.save({
         ...(previous ?? this.emptyRecord()), state: "declined", updatedAt: nowIso(),
       });
@@ -297,11 +299,10 @@ export class RepositoryBootstrapService {
       throw invalid("The repository snapshot or extraction destination changed. Read the scan status and confirm consent again.", "BOOTSTRAP_CONSENT_REQUIRED");
     }
     if (!status.canScan || !plan) throw invalid(status.message, "BOOTSTRAP_PREREQUISITE", status.outcome);
-    if (status.state === "completed" && input.decision !== "retry") return { status };
-    if (status.state !== "consent_required" && input.decision !== "retry") {
+    if (state === "completed" && input.decision !== "retry") return { status: await this.status() };
+    if (state !== "consent_required" && input.decision !== "retry") {
       throw invalid("Use an explicit retry to start a new repository scan after the initial decision.");
     }
-    const previous = await this.store.read();
     const sameFailedScope = previous?.selectionToken === input.selectionToken && previous?.state !== "completed";
     const retryCount = input.decision === "retry" && sameFailedScope
       ? (previous?.retryCount ?? 0) + 1 : 0;
