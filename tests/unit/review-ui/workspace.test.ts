@@ -70,6 +70,59 @@ describe("review workspace", () => {
     expect(element("overview-pending").innerHTML).toContain("1 proposal needs a decision");
   });
 
+  it("polls a running scan started elsewhere until it finishes, then refreshes the queue", async () => {
+    const { context, api, element } = await setupWorkspace();
+    const timers: Array<() => Promise<void>> = [];
+    context.setTimeout = (callback: () => Promise<void>) => { timers.push(callback); return timers.length; };
+    let state = "running";
+    api.mockImplementation(async (path: string) => {
+      if (path.startsWith("/api/repository/bootstrap?")) return {
+        state, runId: "run-1", consentToken: "a".repeat(64), canScan: true, extractionDestination: "Local model",
+        message: "Scanning", processedFileCount: state === "running" ? 1 : 2, plannedFileCount: 2,
+      };
+      return path === "/api/candidates" ? [candidate()] : { runs: [] };
+    });
+    await runInContext("loadRepositoryBootstrap()", context);
+    expect(element("repository-bootstrap").innerHTML).toContain("Cancel this scan");
+    expect(timers).toHaveLength(1);
+    state = "completed";
+    await timers.shift()!();
+    expect(element("repository-bootstrap").innerHTML).not.toContain("Cancel this scan");
+    expect(api.mock.calls.some(([path]) => path === "/api/candidates")).toBe(true);
+    expect(timers).toHaveLength(0);
+  });
+
+  it("shows the planned snapshot instead of the previous run's snapshot", async () => {
+    const { context, api, element } = await setupWorkspace();
+    const file = { path: "rules.ts", size: 20, contentHash: "a".repeat(64), tracked: true, modified: false, category: "source" };
+    context.document.querySelectorAll = (selector: string) => selector === 'input[name="bootstrap-file"]:checked'
+      ? [{ dataset: { path: "rules.ts" } }] : [];
+    api.mockImplementation(async (path: string) => {
+      if (path.startsWith("/api/repository/bootstrap?")) return {
+        state: "completed", canScan: true, consentToken: "a".repeat(64), snapshotCommit: "b".repeat(40),
+        availableFiles: [file], extractionDestination: "Local model", message: "Done",
+      };
+      if (path === "/api/repository/bootstrap/plan") return {
+        selectionToken: "d".repeat(64), snapshotCommit: "c".repeat(40), files: [file], inputBytes: 20, estimatedTokens: 5, omittedFiles: 0,
+      };
+      return { runs: [] };
+    });
+    await runInContext("loadRepositoryBootstrap()", context);
+    await runInContext("planRepositoryBootstrap()", context);
+    const html = element("repository-bootstrap").innerHTML;
+    expect(html).toContain("c".repeat(40));
+    expect(html).not.toContain("b".repeat(40));
+  });
+
+  it("keeps the queue badge on the full queue while filtering one scan's proposals", async () => {
+    const { context, api, element } = await setupWorkspace();
+    api.mockImplementation(async (path: string) => path === "/api/candidates" ? [candidate({ id: "cand_a" }), candidate({ id: "cand_b" })] : []);
+    runInContext("candidateRunId = 'run-1'", context);
+    await runInContext("loadCandidates()", context);
+    expect(element("pending-tab-btn").innerHTML).toContain('aria-label="2 proposals"');
+    expect(element("pending-summary").innerHTML).toContain("0 proposals awaiting review from this repository scan");
+  });
+
   it.each(["consent_required", "declined", "failed"])("shows the current destination, snapshot and consent controls in %s without starting a scan", async state => {
     const { context, api, element } = await setupWorkspace();
     const destination = state === "declined" ? "https://changed-provider.example/v1" : "http://localhost:11434/v1";

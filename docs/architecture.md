@@ -228,8 +228,10 @@ Approval recomputes conflicts against current active memory: a repository
 proposal is blocked only while a conflict still exists, and recorded links
 resolved by later edits are neither superseded locally nor sent as GitHub Team
 removals.
-User-rejected repository evidence has a durable disposition fingerprint, so
-replaying the same snapshot/evidence/content does not resurrect it.
+User-rejected repository evidence has a durable disposition fingerprint over
+the snapshot, location, evidence hash and content, so replaying the same
+evidence does not resurrect it while changed file contents at the same
+location are proposed again.
 Approval rechecks repository proposals against active memories and blocks
 unresolved conflicts; bulk approval reports and skips them rather than
 superseding existing knowledge without a separate resolution.

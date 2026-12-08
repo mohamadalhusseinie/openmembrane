@@ -198,7 +198,10 @@ binary, oversized and concurrently changing files are reported as
 unverified, and user edits are marked so reviewers do not mistake edited
 wording for what the original evidence supported. Edited proposal content is
 re-checked for secrets and against the same content policy as extracted
-candidates before it is stored.
+candidates before it is stored. Every edit, including type- or scope-only
+changes, is also reclassified: sensitivity can be raised (for example to
+`confidential` for a `security` scope or customer data) but never lowered, so
+exporters keep excluding it by default.
 
 Raw source and transient evidence excerpts are not persisted. Local provenance
 contains repository-relative file/line coordinates, commit hashes/times, an

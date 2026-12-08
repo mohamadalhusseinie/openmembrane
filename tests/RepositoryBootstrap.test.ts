@@ -971,6 +971,9 @@ describe("repository bootstrap run history and outcomes", { timeout: 30_000 }, (
     const reopened = new RepositoryBootstrapService(reopenedState, config, () => ({ extract: async () => [] }), new ExecFileCommandRunner());
     expect((await reopened.listRuns({ runId: result.runId! })).runs).toEqual([run]);
     expect((await reopened.status()).history).toMatchObject({ runCount: 1, activeBaselineMemories: 1, pendingBaselineCandidates: 0 });
+    const [approved] = await reopenedState.memoryStore.list("project-a");
+    await reopenedState.memoryStore.save({ ...approved!, source: { ...approved!.source, tool: "github" } });
+    expect((await reopened.status()).history).toMatchObject({ activeBaselineMemories: 1 });
   });
 
   it.each([

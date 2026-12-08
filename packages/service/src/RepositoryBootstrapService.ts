@@ -611,7 +611,9 @@ export class RepositoryBootstrapService {
       this.project.memoryStore.list(projectId),
       this.project.pendingCandidateStore.list(projectId),
     ]);
-    const baseline = (source: { tool?: string } | undefined): boolean => source?.tool === "repository-bootstrap";
+    // GitHub Team imports rewrite the tool to "github" but keep repository provenance.
+    const baseline = (source: { tool?: string; repository?: unknown } | undefined): boolean =>
+      source?.tool === "repository-bootstrap" || source?.repository !== undefined;
     return {
       runCount: runs.length,
       ...(runs[0] ? { latestRun: runs[0] } : {}),

@@ -101,6 +101,22 @@ describe("MemoryApprovalService", () => {
       await expect(pendingCandidateStore.findById("project-a", "cand_bootstrap")).resolves.toMatchObject({ content: "Orders allow at most ten items." });
     });
 
+    it.each([
+      ["a security scope edit", { scope: "security" as const }],
+      ["customer data content", { content: "Customer email addresses are retained for ninety days." }],
+    ])("reclassifies an edited repository proposal as confidential after %s", async (_label, edit) => {
+      const { service, pendingCandidateStore } = await createService();
+      const saved = candidate({
+        id: "cand_bootstrap", content: "Orders allow at most ten items.", sensitivity: "internal", scope: "backend",
+        source: { ...repositorySource, repository: { ...repositorySource.repository, runId: "run_1" } },
+      });
+      await pendingCandidateStore.save(saved);
+
+      await expect(service.updateRepositoryCandidate("project-a", {
+        candidateId: "cand_bootstrap", runId: "run_1", expectedUpdatedAt: saved.updatedAt, ...edit,
+      })).resolves.toMatchObject({ sensitivity: "confidential" });
+    });
+
     it("throws CANDIDATE_NOT_FOUND when candidate does not exist", async () => {
       const { service } = await createService();
       await expect(service.approve("project-a", "cand_nonexistent")).rejects.toThrow(OpenMembraneError);

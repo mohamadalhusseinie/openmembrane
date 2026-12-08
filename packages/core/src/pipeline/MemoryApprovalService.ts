@@ -1,4 +1,5 @@
 import { createId, nowIso } from "@openmembrane/shared";
+import { MemoryClassifier } from "../classification/MemoryClassifier";
 import { Deduplicator, sessionCandidateFingerprint } from "../deduplication/Deduplicator";
 import { ConflictDetector } from "../deduplication/ConflictDetector";
 import { OpenMembraneError } from "../errors/OpenMembraneError";
@@ -40,6 +41,7 @@ export class MemoryApprovalService {
   private readonly secretDetector: SecretDetector;
   private readonly deduplicator: Deduplicator;
   private readonly policyEngine: PolicyEngine;
+  private readonly classifier: MemoryClassifier;
 
   constructor(options: MemoryApprovalServiceOptions) {
     this.memoryStore = options.memoryStore;
@@ -48,6 +50,7 @@ export class MemoryApprovalService {
     this.secretDetector = options.secretDetector ?? new SecretDetector();
     this.deduplicator = options.deduplicator ?? new Deduplicator();
     this.policyEngine = options.policyEngine ?? new PolicyEngine();
+    this.classifier = new MemoryClassifier(this.secretDetector);
   }
 
   async approve(
@@ -216,6 +219,9 @@ export class MemoryApprovalService {
         safeMessage: "This proposal contains detected secret material and cannot be saved.",
       });
     }
+    // Extraction-time classification must also apply to edits, including type/scope-only changes.
+    const classified = this.classifier.classify(updated).sensitivity;
+    if (sensitivityRank(classified) > sensitivityRank(updated.sensitivity)) updated = { ...updated, sensitivity: classified };
     if (input.content !== undefined) {
       const check = this.policyEngine.evaluate(updated);
       if (!check.allowed) throw new OpenMembraneError({
