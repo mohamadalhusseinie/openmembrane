@@ -206,6 +206,10 @@ snapshot and blame queries
 treat selected paths as literal filenames, and the untracked-file ignore
 recheck bypasses the index, so a name such as `docs/[ab].md` cannot match a
 different tracked file and skip the ignore check or lose its attribution.
+Every scanner Git command also runs with `-c protocol.allow=never`, so a
+partial (promisor) clone never lazily fetches a missing object: no remote,
+transport or credential helper is contacted, and missing blobs or history are
+reported as unavailable instead.
 
 Repository provenance stores only a SHA-256 fingerprint of the supporting
 lines, computed after secret redaction, so neither source text nor a

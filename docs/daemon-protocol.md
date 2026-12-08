@@ -193,7 +193,9 @@ longer match (including a shorter file); `missing` means the file or a parent
 directory no longer exists; `unavailable` means no fingerprint was recorded
 (older proposals) or the file cannot be read safely within the project — a
 link or junction in the path, traversal, absolute, ineligible, binary,
-oversized (>1 MiB), or concurrently changing file.
+oversized (>1 MiB), or concurrently changing file. Freshness checks read each
+referenced file once per response, at most four files at a time, and keep no
+file text after its ranges are fingerprinted.
 The review UI proxies status and
 decisions at `/api/repository/bootstrap`, run history at
 `/api/repository/bootstrap/runs`, using its bound project. It displays this

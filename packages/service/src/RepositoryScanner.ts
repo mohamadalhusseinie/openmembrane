@@ -5,7 +5,7 @@ import { createHash, createHmac, randomBytes } from "node:crypto";
 import { OpenMembraneError, SecretDetector } from "@openmembrane/core";
 import type { MemorySource } from "@openmembrane/core";
 import { readBoundedFile } from "./boundedFileRead";
-import type { CommandRunner, CommandResult } from "./collaboration/GitHubCli";
+import type { Command, CommandRunner, CommandResult } from "./collaboration/GitHubCli";
 
 type Evidence = NonNullable<MemorySource["repository"]>;
 const shaPattern = /^[a-f0-9]{40,64}$/;
@@ -56,7 +56,14 @@ export class RepositoryScanner {
   constructor(private readonly root: string, private readonly runner: CommandRunner, private readonly storageDir?: string) {}
 
   run(executable: string, args: readonly string[]): Promise<CommandResult> {
-    return this.runner.run({ executable, args, cwd: this.root, timeoutMs: 30_000 });
+    return this.exec({ executable, args, cwd: this.root, timeoutMs: 30_000 });
+  }
+
+  // Partial clones fetch missing objects on demand; forbidding every transport keeps scans Git-local
+  // so no promisor remote, transport or credential helper is contacted. Missing objects then fail as unavailable.
+  private exec(command: Command): Promise<CommandResult> {
+    return this.runner.run(command.executable === "git"
+      ? { ...command, args: ["-c", "protocol.allow=never", ...command.args] } : command);
   }
 
   private async allowed(): Promise<(path: string) => boolean> {
@@ -121,7 +128,7 @@ export class RepositoryScanner {
     const projectRoot = await realpath(resolve(this.root));
     const prefix = relative(gitRoot, projectRoot).split(sep).filter(Boolean).join("/");
     if (source === "snapshot") {
-      const tree = await this.runner.run({
+      const tree = await this.exec({
         executable: "git", args: ["ls-tree", "-r", "-l", "-z", "--full-tree", snapshot], cwd: this.root,
         timeoutMs: 30_000, maxBufferBytes: repositoryScanLimits.treeBytes,
       });
@@ -146,7 +153,7 @@ export class RepositoryScanner {
       return { files, omitted };
     }
     const runList = async (args: string[]): Promise<string[]> => {
-      const result = await this.runner.run({
+      const result = await this.exec({
         executable: "git", args, cwd: this.root, timeoutMs: 30_000,
         maxBufferBytes: repositoryScanLimits.treeBytes,
       });
@@ -258,7 +265,7 @@ export class RepositoryScanner {
   }
 
   async files(snapshot: string): Promise<{ paths: string[]; skipped: number }> {
-    const result = await this.runner.run({
+    const result = await this.exec({
       executable: "git", args: ["ls-tree", "-r", "-l", "-z", "--full-tree", snapshot], cwd: this.root,
       timeoutMs: 30_000, maxBufferBytes: repositoryScanLimits.treeBytes,
     });

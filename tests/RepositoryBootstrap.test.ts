@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ExtractionConfig, MemoryCandidate, MemoryExtractor } from "@openmembrane/core";
@@ -226,7 +227,7 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
     const { bootstrap, extract, run } = await fixture();
     const runCommand = run.getMockImplementation()!;
     let admitted = false;
-    run.mockImplementation(async command => admitted && command.args[0] === "cat-file"
+    run.mockImplementation(async command => admitted && command.args.includes("cat-file")
       ? { exitCode: 128, stdout: "", stderr: "Blob unavailable" }
       : runCommand(command));
     const source = "snapshot";
@@ -297,6 +298,21 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
     const scanner = new RepositoryScanner(root, new ExecFileCommandRunner());
     await expect(scanner.readWorkingFile("docs/[ab].md")).resolves.toBeUndefined();
     await expect(scanner.readWorkingFile("lib/[cd].md")).resolves.toMatchObject({ tracked: true, modified: false });
+  });
+
+  it("never lazily fetches missing partial-clone objects from a promisor remote", async () => {
+    const { root, sha } = await fixture();
+    await exec("git", ["config", "uploadpack.allowFilter", "true"], { cwd: root });
+    const clone = await mkdtemp(join(tmpdir(), "om-partial-"));
+    cleanup.push(() => rm(clone, { recursive: true, force: true }));
+    await exec("git", ["clone", "-q", "--no-checkout", "--filter=blob:none", pathToFileURL(root).href, clone]);
+    const missing = async () => (await exec("git", ["rev-list", "--objects", "--missing=print", sha], { cwd: clone })).stdout;
+    expect(await missing()).toMatch(/^\?[a-f0-9]+$/m);
+    const scanner = new RepositoryScanner(clone, new ExecFileCommandRunner());
+    await expect(scanner.read(sha, "rules.ts")).resolves.toBeUndefined();
+    await expect(scanner.previewFiles(sha, undefined, "snapshot")).rejects.toThrow("Could not read the repository files through Git");
+    await expect(scanner.history(sha, "rules.ts", 1, 1)).resolves.toEqual({ historyStatus: "unavailable", commits: [] });
+    expect(await missing()).toMatch(/^\?[a-f0-9]+$/m);
   });
 
   it("analyses committed content only when the snapshot source is chosen explicitly", async () => {
@@ -418,7 +434,7 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
     await expect(bootstrap.plan({ selectedPaths: ["README.md"] })).rejects.toMatchObject({
       code: "BOOTSTRAP_PREREQUISITE", safeMessage: status.message,
     });
-    expect(run.mock.calls.some(([command]) => ["ls-files", "ls-tree", "show", "cat-file"].includes(command.args[0] ?? ""))).toBe(false);
+    expect(run.mock.calls.some(([command]) => ["ls-files", "ls-tree", "show", "cat-file"].some(name => command.args.includes(name)))).toBe(false);
     expect(extract).not.toHaveBeenCalled();
   });
 
@@ -598,7 +614,7 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
       if (command.executable === "git" && command.args.includes("blame")) {
         return { exitCode: 0, stdout: `${sha} 1 1\ncommitter-time 1577934245\n`, stderr: "" };
       }
-      if (command.executable === "git" && command.args[0] === "rev-parse" && command.args[1] === "--is-shallow-repository") {
+      if (command.executable === "git" && command.args.includes("--is-shallow-repository")) {
         return { exitCode: 0, stdout: "false\n", stderr: "" };
       }
       return new ExecFileCommandRunner().run(command);
@@ -691,7 +707,7 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
     run.mockClear();
     const invitation = await bootstrap.invitation();
     expect(invitation).toMatchObject({ state: "consent_required", availableFiles: [], snapshotCommit: expect.any(String) });
-    expect(run.mock.calls.some(([command]) => ["ls-tree", "ls-files", "show", "cat-file"].includes(command.args[0] ?? ""))).toBe(false);
+    expect(run.mock.calls.some(([command]) => ["ls-tree", "ls-files", "show", "cat-file"].some(name => command.args.includes(name)))).toBe(false);
     await bootstrap.decide({ decision: "decline" });
     run.mockClear();
     await expect(bootstrap.invitation()).resolves.toBeUndefined();

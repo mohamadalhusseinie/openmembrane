@@ -35,34 +35,63 @@ export function evidenceFingerprint(redacted: string, startLine: number, endLine
 }
 
 type ProjectRead = { state: "missing" | "unavailable" } | { state: "read"; redacted: string };
+type RangeCheck = { startLine: number; endLine: number; evidenceHash: string; resolve: (freshness: EvidenceFreshness) => void };
+const maxConcurrentFreshnessReads = 4;
 
 /**
  * Compares recorded evidence fingerprints against the current project working tree.
  * Reads are confined to regular files under the project root; links, junctions,
  * traversal, ineligible, binary, oversized, or unstable files report `unavailable`.
+ * Checks for the same file are grouped into one read, at most four files are read at
+ * once, and file text is discarded as soon as the queued ranges are fingerprinted.
  */
 export class EvidenceFreshnessChecker {
-  private readonly reads = new Map<string, Promise<ProjectRead>>();
+  private readonly queued = new Map<string, RangeCheck[]>();
+  private readonly waiting: string[] = [];
+  private active = 0;
   private readonly detector = new SecretDetector();
 
   constructor(private readonly projectRoot: string) {}
 
-  async check(evidence: RepositoryEvidence): Promise<EvidenceFreshness> {
-    if (!evidence.evidenceHash) return "unavailable";
-    let read = this.reads.get(evidence.filePath);
-    if (!read) {
-      read = this.read(evidence.filePath).catch((): ProjectRead => ({ state: "unavailable" }));
-      this.reads.set(evidence.filePath, read);
-    }
-    const file = await read;
-    if (file.state !== "read") return file.state;
-    return evidenceFingerprint(file.redacted, evidence.startLine, evidence.endLine) === evidence.evidenceHash
-      ? "unchanged" : "changed";
+  check(evidence: RepositoryEvidence): Promise<EvidenceFreshness> {
+    const evidenceHash = evidence.evidenceHash;
+    if (!evidenceHash) return Promise.resolve("unavailable");
+    return new Promise(resolve => {
+      const range = { startLine: evidence.startLine, endLine: evidence.endLine, evidenceHash, resolve };
+      const group = this.queued.get(evidence.filePath);
+      if (group) return void group.push(range);
+      this.queued.set(evidence.filePath, [range]);
+      this.waiting.push(evidence.filePath);
+      // Defer dispatch so checks issued in the same tick (e.g. Promise.all) join this file's group.
+      queueMicrotask(() => this.drain());
+    });
   }
 
   async annotate<T extends { source: MemorySource }>(item: T): Promise<T & { evidenceFreshness?: EvidenceFreshness }> {
     const evidence = item.source.repository;
     return evidence ? { ...item, evidenceFreshness: await this.check(evidence) } : item;
+  }
+
+  private drain(): void {
+    while (this.active < maxConcurrentFreshnessReads && this.waiting.length > 0) {
+      const path = this.waiting.shift()!;
+      this.active++;
+      void this.process(path).finally(() => {
+        this.active--;
+        this.drain();
+      });
+    }
+  }
+
+  private async process(path: string): Promise<void> {
+    // Ranges queued while waiting for a slot share this read; later ones start a new group.
+    const ranges = this.queued.get(path) ?? [];
+    this.queued.delete(path);
+    const file = await this.read(path).catch((): ProjectRead => ({ state: "unavailable" }));
+    for (const range of ranges) {
+      range.resolve(file.state !== "read" ? file.state
+        : evidenceFingerprint(file.redacted, range.startLine, range.endLine) === range.evidenceHash ? "unchanged" : "changed");
+    }
   }
 
   private async read(path: string): Promise<ProjectRead> {

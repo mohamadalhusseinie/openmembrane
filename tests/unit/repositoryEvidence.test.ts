@@ -74,6 +74,30 @@ describe("repository evidence freshness", () => {
     expect(await new EvidenceFreshnessChecker(root).check(evidence("big.ts"))).toBe("unavailable");
   });
 
+  it("reads each file once with bounded concurrency when annotating a large queue", async () => {
+    const { root } = await project();
+    const paths = Array.from({ length: 20 }, (_, i) => `file${i}.ts`);
+    for (const path of paths) await writeFile(join(root, path), `${line}\n`);
+    const prototype = EvidenceFreshnessChecker.prototype as unknown as { read(path: string): Promise<unknown> };
+    const original = prototype.read;
+    let active = 0;
+    let peak = 0;
+    const read = vi.spyOn(prototype, "read").mockImplementation(async function (this: unknown, path: string) {
+      peak = Math.max(peak, ++active);
+      try {
+        await new Promise(resolve => setTimeout(resolve, 5));
+        return await original.call(this, path);
+      } finally { active--; }
+    });
+    const checker = new EvidenceFreshnessChecker(root);
+    const results = await Promise.all(paths.flatMap(path => [
+      checker.check(evidence(path)), checker.check(evidence(path, { evidenceHash: "0".repeat(64) })),
+    ]));
+    expect(results).toEqual(paths.flatMap(() => ["unchanged", "changed"]));
+    expect(read).toHaveBeenCalledTimes(paths.length);
+    expect(peak).toBeLessThanOrEqual(4);
+  });
+
   it("bounds the read when a file grows after it was checked", async () => {
     const { root } = await project();
     const path = join(root, "rules.ts");

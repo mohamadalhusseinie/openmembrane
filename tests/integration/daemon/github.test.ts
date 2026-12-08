@@ -47,6 +47,8 @@ class TeamRunner implements CommandRunner {
     }
     if (command.executable === "git") {
       if (command.args[0] === "clone") await mkdir(command.args[command.args.length - 1]!, { recursive: true });
+      // Team-repository commands run as `git -C <checkout> ...`; other git commands get a neutral success.
+      if (command.args[0] !== "-C") return ok();
       if (command.args[2] === "show") {
         if (command.args[3]?.endsWith(":.openmembrane/project.json")) {
           try {
