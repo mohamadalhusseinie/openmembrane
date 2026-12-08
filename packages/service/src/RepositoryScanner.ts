@@ -142,7 +142,8 @@ export class RepositoryScanner {
       runList(["ls-files", "--others", "--exclude-standard", "-z", "--full-name"]),
     ]);
     const statusResult = await this.runner.run({
-      executable: "git", args: ["status", "--porcelain", "-z", "--untracked-files=all"],
+      // core.fsmonitor can name a hook executable; scanning must never run project-configured code.
+      executable: "git", args: ["-c", "core.fsmonitor=false", "status", "--porcelain", "-z", "--untracked-files=all"],
       cwd: gitRoot, timeoutMs: 30_000, maxBufferBytes: repositoryScanLimits.treeBytes,
     });
     if (statusResult.exitCode !== 0) throw scanError();
@@ -229,7 +230,7 @@ export class RepositoryScanner {
       if (ignored.exitCode !== 1) throw scanError();
     }
     const status = tracked && modifiedHint === undefined
-      ? await this.run("git", ["status", "--porcelain", "--", path]) : undefined;
+      ? await this.run("git", ["-c", "core.fsmonitor=false", "status", "--porcelain", "--", path]) : undefined;
     if (status && status.exitCode !== 0) throw scanError();
     return {
       path, content, size: buffer.length,
@@ -284,7 +285,8 @@ export class RepositoryScanner {
 
   async history(snapshot: string, path: string, start: number, end: number): Promise<Pick<Evidence, "historyStatus" | "commits">> {
     const [blame, shallow] = await Promise.all([
-      this.run("git", ["blame", "--root", "--line-porcelain", "-L", `${start},${end}`, snapshot, "--", path]),
+      // --no-textconv: never run configured converters, and address the raw lines used as evidence.
+      this.run("git", ["blame", "--no-textconv", "--root", "--line-porcelain", "-L", `${start},${end}`, snapshot, "--", path]),
       this.run("git", ["rev-parse", "--is-shallow-repository"]),
     ]);
     if (blame.exitCode !== 0 || shallow.exitCode !== 0) return { historyStatus: "unavailable", commits: [] };

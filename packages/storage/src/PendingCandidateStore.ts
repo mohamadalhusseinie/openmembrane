@@ -53,6 +53,12 @@ export class JsonPendingCandidateStore implements PendingCandidateStore {
 
   async save(candidate: MemoryCandidate): Promise<MemoryCandidate> {
     await this.ensureMigrated();
+    // Edits can change type or scope; drop the old file and index entry so no stale duplicate remains.
+    const existing = await this.findById(candidate.projectId, candidate.id);
+    if (existing && (existing.type !== candidate.type || existing.scope !== candidate.scope)) {
+      await removeEntry(this.baseDir, existing.type, existing.scope, existing.id);
+      await removeFromIndexes(this.baseDir, existing.type, existing.id);
+    }
     await writeEntry(this.baseDir, candidate);
     await updateIndexesForEntry(this.baseDir, candidate);
     return candidate;

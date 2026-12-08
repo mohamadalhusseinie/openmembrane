@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, symlink, unlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -452,6 +452,25 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
     const plan = await bootstrap.plan({ selectedPaths: ["untracked.ts"] });
     expect(plan.files.map(file => file.path)).toEqual(["untracked.ts"]);
     expect(plan.omittedFiles).toBe(506);
+  });
+
+  it("never runs repository-configured blame textconv drivers or fsmonitor hooks", async () => {
+    const { root, git, bootstrap, run } = await fixture();
+    const marker = join(root, ".git", "textconv-ran").replace(/\\/g, "/");
+    await git("config", "diff.probe.textconv", `touch "${marker}"; cat`);
+    await writeFile(join(root, ".git", "info", "attributes"), "*.ts diff=probe\n");
+    // Prove the probe is live in this Git before asserting the scan avoids it.
+    await git("blame", "--", "rules.ts");
+    await expect(stat(marker)).resolves.toBeDefined();
+    await rm(marker);
+
+    const result = await bootstrap.decide({ decision: "accept", consentToken: (await bootstrap.status()).consentToken });
+    expect(result).toMatchObject({ state: "completed" });
+    await expect(stat(marker)).rejects.toMatchObject({ code: "ENOENT" });
+    // fsmonitor hooks are not reliably triggerable across Git builds, so assert every status query disables them.
+    const statusCalls = run.mock.calls.map(([command]) => command.args).filter(args => args.includes("status"));
+    expect(statusCalls.length).toBeGreaterThan(0);
+    for (const args of statusCalls) expect(args.slice(0, 2)).toEqual(["-c", "core.fsmonitor=false"]);
   });
 
   it("bounds candidate output and preserves the partial result when the limit is reached", async () => {

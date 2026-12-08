@@ -102,6 +102,28 @@ describe("MemoryApprovalService", () => {
     });
 
     it.each([
+      ["type", { type: "domain_knowledge" as const }],
+      ["scope", { scope: "frontend" as const }],
+    ])("relocates a JSON proposal when its %s is edited, leaving one queue entry that approves the edit", async (_field, edit) => {
+      const { service, pendingCandidateStore } = await createService();
+      const saved = candidate({
+        id: "cand_bootstrap", content: "Orders allow at most ten items.", type: "architecture_decision", scope: "backend",
+        source: { ...repositorySource, repository: { ...repositorySource.repository, runId: "run_1" } },
+      });
+      await pendingCandidateStore.save(saved);
+
+      await service.updateRepositoryCandidate("project-a", {
+        candidateId: "cand_bootstrap", runId: "run_1", expectedUpdatedAt: saved.updatedAt, ...edit,
+      });
+
+      const listed = await pendingCandidateStore.list("project-a");
+      expect(listed).toHaveLength(1);
+      expect(listed[0]).toMatchObject(edit);
+      await expect(service.approve("project-a", "cand_bootstrap")).resolves.toMatchObject(edit);
+      await expect(pendingCandidateStore.list("project-a")).resolves.toEqual([]);
+    });
+
+    it.each([
       ["a security scope edit", { scope: "security" as const }],
       ["customer data content", { content: "Customer email addresses are retained for ninety days." }],
     ])("reclassifies an edited repository proposal as confidential after %s", async (_label, edit) => {

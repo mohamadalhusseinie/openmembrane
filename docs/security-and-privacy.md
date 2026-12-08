@@ -188,6 +188,11 @@ its evidence interpretation, not verified stakeholder intent or approval.
 Conflicting repository proposals cannot be approved while the conflict remains
 active, including through the existing whole-queue bulk approval action.
 
+Scanning does not execute repository-configured Git programs: status queries
+run with `core.fsmonitor=false` and blame attribution runs with
+`--no-textconv`, so fsmonitor hooks and diff textconv drivers are never
+invoked, before or after consent.
+
 Repository provenance stores only a SHA-256 fingerprint of the supporting
 lines, computed after secret redaction, so neither source text nor a
 comparison oracle for detected secrets is persisted. Freshness checks for
