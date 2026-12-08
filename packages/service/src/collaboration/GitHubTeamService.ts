@@ -3,6 +3,7 @@ import { join, resolve } from "node:path";
 import type {
   CollaborationProjectConfig,
   CollaborationProposal,
+  CollaborationReview,
   CollaborationStore,
   DiagnosticsLogStore,
   MemoryEntry,
@@ -441,6 +442,7 @@ export class GitHubTeamService {
   ): Promise<void> {
     for (const proposal of proposals) {
       if (proposal.review === undefined || proposal.state === "active" || proposal.state === "rejected" || proposal.state === "conflict") continue;
+      if (!reviewBelongsTo(proposal.review, config.repository)) continue;
       const view = parsePullRequestView(await this.github.inspectPullRequest(repositoryAddress(config.repository), proposal.review.id));
       if (view === undefined) continue;
       const timestamp = this.now();
@@ -609,7 +611,7 @@ export class GitHubTeamService {
       return { kind: "rejected", code: "GITHUB_TEAM_NOT_CONFIGURED", message: "GitHub Team mode is not configured for this project." };
     }
 
-    const existing = await this.collaborationStore.getProposal(projectId, memoryId);
+    const existing = withoutForeignReview(await this.collaborationStore.getProposal(projectId, memoryId), config.repository);
     const timestamp = this.now();
     if (existing?.state === "sync_failed" && existing.retry.nextAttemptAt !== undefined && timestamp < existing.retry.nextAttemptAt) {
       return { kind: "retry_deferred", nextAttemptAt: existing.retry.nextAttemptAt };
@@ -1096,6 +1098,20 @@ function isLoginObject(value: unknown): value is { login: string } {
 
 function pullRequestId(url: string): string {
   return url.slice(url.lastIndexOf("/") + 1);
+}
+
+// Proposal records outlive repository replacement; a stored pull request number is meaningful only in its own repository.
+function reviewBelongsTo(review: CollaborationReview, repository: ConfigureGitHubTeamInput["repository"]): boolean {
+  return review.url.toLowerCase().startsWith(`${repositoryUrl(repository)}/pull/`.toLowerCase());
+}
+
+function withoutForeignReview(
+  proposal: CollaborationProposal | undefined,
+  repository: ConfigureGitHubTeamInput["repository"],
+): CollaborationProposal | undefined {
+  if (proposal?.review === undefined || reviewBelongsTo(proposal.review, repository)) return proposal;
+  const { review: _foreign, ...rest } = proposal;
+  return rest;
 }
 
 function proposalBranch(memoryId: string, timestamp: string, replacement: boolean): string {

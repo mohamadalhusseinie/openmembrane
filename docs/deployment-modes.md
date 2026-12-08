@@ -57,7 +57,10 @@ creates repositories:
    proposals remain unresolved. A replacement detaches memories imported from
    the previous repository and clears its sync checkpoint; local memories are
    kept. If that cleanup fails, the previous connection and checkout stay in
-   place and retrying the replacement completes it. Reconnecting the same
+   place and retrying the replacement completes it. Pull requests recorded
+   for the previous repository are never inspected or edited after a
+   replacement; later publications open new pull requests in the new
+   repository. Reconnecting the same
    repository refreshes its initialization state
    and default branch.
 5. Status: the flow reports **Connected** only after a fresh status read

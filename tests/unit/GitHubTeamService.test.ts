@@ -797,6 +797,34 @@ describe("GitHubTeamService proposal publication", () => {
     expect(runner.commands.map((command) => command.args.join(" "))).not.toContain(expect.stringContaining("pr edit 42"));
   });
 
+  it("does not reuse a pull request number recorded for a previously connected repository", async () => {
+    const storageDir = await createStorageDir();
+    const runner = new class extends PublicationRunner {
+      override async run(command: Command): Promise<CommandResult> {
+        if (command.executable === "gh" && command.args[0] === "pr" && command.args[1] === "view") {
+          this.commands.push(command);
+          return { exitCode: 0, stdout: JSON.stringify({ number: 42, url: "https://github.example.test/team/project-memory/pull/42", state: "OPEN", mergeCommit: null, closedBy: null }), stderr: "" };
+        }
+        return super.run(command);
+      }
+    }(githubProjectConfig(storageDir).checkoutPath);
+    const { service, collaborationStore } = createService(storageDir, runner);
+    await collaborationStore.saveProjectConfig(githubProjectConfig(storageDir));
+    await collaborationStore.saveProposal({
+      ...existingOpenProposal(),
+      state: "sync_failed",
+      review: { ...existingOpenProposal().review!, url: "https://github.com/team/old-memory/pull/42" },
+      retry: { status: "scheduled", attempts: 1, nextAttemptAt: "2026-09-12T11:00:00.000Z" },
+    });
+
+    await expect(service.updateProposal("mem_1", acceptedMemory())).resolves.toMatchObject({
+      kind: "published",
+      proposal: { review: { url: "https://github.example.test/team/project-memory/pull/1" } },
+    });
+    const commands = runner.commands.map((command) => command.args.join(" "));
+    expect(commands.filter((command) => command.startsWith("pr view 42") || command.startsWith("pr edit 42"))).toEqual([]);
+  });
+
   it("serializes concurrent publications for the same checkout", async () => {
     const storageDir = await createStorageDir();
     const runner = new QueuedPublicationRunner(githubProjectConfig(storageDir).checkoutPath);
