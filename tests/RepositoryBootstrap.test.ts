@@ -282,6 +282,15 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
     await expect(scanner.readWorkingFile("notes.md")).resolves.toBeUndefined();
   });
 
+  it("scans nothing when the storage directory is the project root", async () => {
+    const { root, sha } = await fixture();
+    const scanner = new RepositoryScanner(root, new ExecFileCommandRunner(), root);
+    await expect(scanner.previewFiles(sha)).resolves.toEqual({ files: [], omitted: 0 });
+    await expect(scanner.previewFiles(sha, undefined, "snapshot")).resolves.toEqual({ files: [], omitted: 0 });
+    await expect(scanner.files(sha)).resolves.toMatchObject({ paths: [] });
+    await expect(scanner.readWorkingFile("rules.ts")).resolves.toBeUndefined();
+  });
+
   it("treats selected filenames as literal Git pathspecs for tracking, ignore and status checks", async () => {
     const { root } = await fixture();
     const git = async (...args: string[]) => exec("git", args, { cwd: root });

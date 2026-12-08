@@ -75,6 +75,8 @@ export class RepositoryScanner {
     this.storagePrefix ??= this.resolveStoragePrefix();
     const prefix = await this.storagePrefix;
     if (prefix === undefined) return eligible;
+    // Storage at the project root means every path may be OpenMembrane data; scan nothing.
+    if (prefix === "") return () => false;
     const fold = (value: string): string => process.platform === "win32" ? value.toLowerCase() : value;
     const excluded = fold(prefix);
     return path => eligible(path) && fold(path) !== excluded && !fold(path).startsWith(`${excluded}/`);
@@ -89,7 +91,8 @@ export class RepositoryScanner {
     ]);
     for (const [base, target] of [[root, canonicalStorage], [resolve(this.root), storage]] as const) {
       const rel = relative(base, target);
-      if (rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)) return rel.split(sep).join("/");
+      if (rel === "") return "";
+      if (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)) return rel.split(sep).join("/");
     }
     return undefined;
   }

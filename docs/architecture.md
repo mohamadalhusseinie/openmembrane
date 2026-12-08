@@ -182,7 +182,8 @@ committed `HEAD` through `RepositoryScanner`. Working-tree discovery uses
 `git ls-files` for tracked files and `--others --exclude-standard` for
 untracked files, so nested `.gitignore`, `.git/info/exclude` and global
 excludes apply; deleted or unreadable files are omitted. A custom OpenMembrane
-storage directory inside the project root is excluded like `.openmembrane/`,
+storage directory inside the project root is excluded like `.openmembrane/`
+(storage at the project root itself excludes every file, so nothing is scanned),
 and untracked files are re-checked against current ignore rules immediately
 before they are read for provider egress. Non-Git folders and
 repositories without commits are reported as a `prerequisite` with guidance
