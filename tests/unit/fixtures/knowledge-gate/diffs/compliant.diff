@@ -1,0 +1,10 @@
+diff --git a/src/util/log.ts b/src/util/log.ts
+index 1111111..2222222 100644
+--- a/src/util/log.ts
++++ b/src/util/log.ts
+@@ -1,4 +1,4 @@
+ import { logger } from "./logger";
+ 
+ export function report(message: string): void {
+-  console.log(message);
++  logger.info(message);
