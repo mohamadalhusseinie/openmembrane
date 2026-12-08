@@ -325,4 +325,24 @@ describe("GitHub Team guided connect", () => {
     expect((await collaborationStore.listEvents("project-a")).filter((event) => event.type === "memory_removed"))
       .toEqual([expect.objectContaining({ memoryId: "mem_imported" })]);
   });
+
+  it("keeps the previous connection and checkout when replacement cleanup fails, and a retry completes it", async () => {
+    const { runner, service, collaborationStore, memoryStore } = await setup();
+    runner.add({ nameWithOwner: "team/memory" });
+    runner.add({ nameWithOwner: "team/other" });
+    await service.connect({ projectId: "project-a", repository: repo("team", "memory") });
+    const original = await collaborationStore.getProjectConfig("project-a");
+    await memoryStore.save(entry({ projectId: "project-a", id: "mem_imported", content: "Shared rule.", source: { kind: "import", tool: "github" } }));
+    const supersede = vi.spyOn(memoryStore, "supersede").mockRejectedValueOnce(new Error("disk full"));
+
+    await expect(service.connect({ projectId: "project-a", repository: repo("team", "other"), confirmReplace: true })).rejects.toThrow("disk full");
+    expect(await collaborationStore.getProjectConfig("project-a")).toEqual(original);
+    expect((await stat(original!.checkoutPath)).isDirectory()).toBe(true);
+
+    supersede.mockRestore();
+    expect(await service.connect({ projectId: "project-a", repository: repo("team", "other"), confirmReplace: true }))
+      .toMatchObject({ kind: "connected", config: { repository: { name: "other" } } });
+    expect(await memoryStore.list("project-a")).toEqual([]);
+    await expect(stat(original!.checkoutPath)).rejects.toMatchObject({ code: "ENOENT" });
+  });
 });

@@ -157,7 +157,7 @@ export class GitHubTeamService {
       }
       // A teammate may have initialized the repository (or changed its default branch) since it was connected.
       if (initialized) await this.github.fetchDefaultBranch(connected.checkoutPath, selected.defaultBranch);
-      const refreshed = await this.configureProject(
+      const refreshed = await this.prepareProject(
         { projectId, repository: { host: githubTeamHost, owner: selected.owner, name: selected.name } },
         connected.checkoutPath,
         operation,
@@ -187,7 +187,7 @@ export class GitHubTeamService {
     }
 
     const checkoutPath = await this.availableCheckoutPath(projectId, repositoryUrl(selected));
-    const result = await this.configureProject(
+    const result = await this.prepareProject(
       { projectId, repository: { host: githubTeamHost, owner: selected.owner, name: selected.name } },
       checkoutPath,
       operation,
@@ -198,11 +198,14 @@ export class GitHubTeamService {
       }
       return result;
     }
+    // Replacement order keeps every failure retryable: the previous connection stays saved until its imported
+    // memories are detached (idempotent), and its checkout is removed only after the new configuration is saved.
+    if (connected) await this.detachImportedMemories(projectId);
+    const config = await this.collaborationStore.saveProjectConfig(result.config);
     if (connected && connected.checkoutPath !== checkoutPath) {
       await rm(connected.checkoutPath, { recursive: true, force: true }).catch(() => undefined);
     }
-    if (connected) await this.detachImportedMemories(projectId);
-    return { kind: "connected", config: result.config };
+    return { kind: "connected", config };
   }
 
   // Memories imported from the previous repository must not keep serving retrieval after a replacement.
@@ -246,10 +249,11 @@ export class GitHubTeamService {
     return undefined;
   }
 
-  private async configureProject(
+  // Validates the repository and readies its checkout without persisting the configuration.
+  private async prepareProject(
     input: ConfigureGitHubTeamInput,
-    checkoutPath = collaborationCheckoutPath(this.storageDir, input.projectId),
-    operation = "configure_github_team",
+    checkoutPath: string,
+    operation: string,
   ): Promise<ConfigureGitHubTeamResult> {
     const validation = validateConfigureInput(input);
     if (validation !== undefined) {
@@ -316,8 +320,17 @@ export class GitHubTeamService {
       createdAt: timestamp,
       updatedAt: timestamp,
     };
-    await this.collaborationStore.saveProjectConfig(config);
     return { kind: "configured", config };
+  }
+
+  private async configureProject(
+    input: ConfigureGitHubTeamInput,
+    checkoutPath = collaborationCheckoutPath(this.storageDir, input.projectId),
+    operation = "configure_github_team",
+  ): Promise<ConfigureGitHubTeamResult> {
+    const result = await this.prepareProject(input, checkoutPath, operation);
+    if (result.kind === "configured") await this.collaborationStore.saveProjectConfig(result.config);
+    return result;
   }
 
   private async hasMatchingCheckout(checkoutPath: string, repositoryUrl: string): Promise<boolean> {
