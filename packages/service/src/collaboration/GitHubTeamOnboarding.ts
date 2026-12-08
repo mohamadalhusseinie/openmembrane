@@ -214,8 +214,8 @@ export async function validateGitHubRepository(
     return {
       kind: "invalid",
       code: "GITHUB_PROJECT_ID_MISMATCH",
-      message: `The repository belongs to OpenMembrane project "${metadata.repositoryProjectId}", but this project is "${projectId}". ` +
-        `Rerun with --project ${metadata.repositoryProjectId} or set OPENMEMBRANE_PROJECT_ID=${metadata.repositoryProjectId} if this is the same project.`,
+      message: `The repository belongs to OpenMembrane project ${JSON.stringify(metadata.repositoryProjectId)}, but this project is ` +
+        `${JSON.stringify(projectId)}. If this is the same project, rerun with that project ID using --project or OPENMEMBRANE_PROJECT_ID.`,
       localProjectId: projectId,
       repositoryProjectId: metadata.repositoryProjectId,
     };

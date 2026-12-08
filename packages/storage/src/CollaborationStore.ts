@@ -1,4 +1,4 @@
-import { readdir } from "node:fs/promises";
+import { readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import type {
   CollaborationCheckpoint,
@@ -83,6 +83,10 @@ export class JsonCollaborationStore implements CollaborationStore {
   async saveCheckpoint(checkpoint: CollaborationCheckpoint): Promise<CollaborationCheckpoint> {
     await writeJsonObject(join(this.baseDir, "checkpoints", `${checkpoint.projectId}.json`), checkpoint);
     return checkpoint;
+  }
+
+  async deleteCheckpoint(projectId: string): Promise<void> {
+    await rm(join(this.baseDir, "checkpoints", `${projectId}.json`), { force: true });
   }
 }
 

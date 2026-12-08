@@ -52,11 +52,22 @@ creates repositories:
    project ID. Names are matched case-insensitively and stored with GitHub's
    canonical owner and name.
 4. Confirmation: the flow shows the authentication disclosures below. Switching
-   from another connected repository requires explicit replacement
-   confirmation and is refused while publication proposals remain unresolved.
-5. Status: the flow reports whether `gh` is authenticated, the project is
-   connected, the repository is initialized, and shared memory is available.
-   An empty repository is initialized with the first accepted team memory.
+   from another connected repository (compared by host, owner, and name)
+   requires explicit replacement confirmation and is refused while publication
+   proposals remain unresolved. A replacement detaches memories imported from
+   the previous repository and clears its sync checkpoint; local memories are
+   kept. Reconnecting the same repository refreshes its initialization state
+   and default branch.
+5. Status: the flow reports **Connected** only after a fresh status read
+   confirms GitHub Team mode with the selected repository; otherwise it
+   reports the connection as unverified and asks you to check
+   `openmembrane team status` before retrying. It also reports whether `gh`
+   is authenticated and the repository is initialized. An empty repository is
+   initialized with the first accepted team memory. Connection and
+   initialization do not mean shared memory exists yet: shared memories
+   appear after the first memory proposal is merged into the default branch
+   and are imported on the next retrieval, so availability is reported as
+   pending or unverified.
 
 Disclosures shown before connecting:
 

@@ -102,7 +102,10 @@ checks that `gh` and `git` are installed, offers to run
 your private repositories with search and paging (or accepts `owner/name` or a
 GitHub URL with `--repo`), validates the selection, shows what `gh`
 authentication implies, and connects only after confirmation. Replacing an
-existing team repository needs a second confirmation. It refuses to run
+existing team repository needs a second confirmation and detaches memories
+imported from the previous repository. It reports **Connected** only after a
+fresh status check confirms the selected repository, and reports shared memory
+as pending until a memory proposal is merged. It refuses to run
 without a terminal; scripts should keep using `team configure`. The Review
 UI's **Team repository** view offers the same flow, opening `gh auth login`
 in a separate terminal window so OpenMembrane never handles the credentials.

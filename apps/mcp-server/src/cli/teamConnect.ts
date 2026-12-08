@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { createInterface } from "node:readline/promises";
 import { OpenMembraneClient, OpenMembraneClientError } from "@openmembrane/client";
 import type { EndpointResponse } from "@openmembrane/protocol";
+import { daemonEnvironment } from "../../../daemon/src/environment";
 import type { TeamConnectCommand } from "./parseArgs";
 
 type Client = Pick<OpenMembraneClient,
@@ -69,10 +70,9 @@ export async function runTeamConnect(
       : "The repository is already initialized for this OpenMembrane project.\n");
     io.write(disclosureText());
     const current = onboarding.connection?.repository;
-    const replacing = current !== undefined &&
-      `${current.owner}/${current.name}`.toLowerCase() !== `${selected.repository.owner}/${selected.repository.name}`.toLowerCase();
+    const replacing = current !== undefined && !sameRepository(current, selected.repository);
     if (replacing) {
-      io.write(`\nThis project is currently connected to ${current.owner}/${current.name}.\n`);
+      io.write(`\nThis project is currently connected to ${current.host}/${current.owner}/${current.name}.\n`);
       if (!await confirm(io, "Replace the current team repository?")) return cancelled(io);
     }
     if (!await confirm(io, "Connect this project to the repository?")) return cancelled(io);
@@ -86,9 +86,19 @@ export async function runTeamConnect(
       io.write(`Error [${connected.code}]: ${connected.message}\n`);
       return 1;
     }
-    io.write(connected.kind === "unchanged" ? "\nThe project was already connected to this repository.\n" : "\nConnected.\n");
-    io.write(formatStatus(await client.getCollaborationStatus(base), onboarding.account));
-    return 0;
+    io.write(connected.kind === "unchanged" ? "\nThe project was already connected to this repository.\n" : "\nConfiguration saved.\n");
+    let status: EndpointResponse<"getCollaborationStatus">;
+    try {
+      status = await client.getCollaborationStatus(base);
+    } catch (error) {
+      if (!(error instanceof OpenMembraneClientError)) throw error;
+      io.write(`Connected: unverified (status check failed: ${error.message}). Run "openmembrane team status" before retrying.\n`);
+      return 1;
+    }
+    const verified = status.mode === "github_team" && status.repository !== undefined &&
+      sameRepository(status.repository, connected.config.repository);
+    io.write(formatStatus(status, onboarding.account, verified));
+    return verified ? 0 : 1;
   } catch (error) {
     if (error instanceof OpenMembraneClientError && error.code === "E_REQUEST_TIMEOUT") {
       io.write("The request timed out and may still complete. Run \"openmembrane team status\" to check the connection.\n");
@@ -174,15 +184,31 @@ function formatPrerequisites(status: EndpointResponse<"getGitHubTeamOnboarding">
   ].join("\n");
 }
 
-function formatStatus(status: EndpointResponse<"getCollaborationStatus">, account: string | undefined): string {
-  const repository = status.repository ? `${status.repository.owner}/${status.repository.name}` : "none";
+function sameRepository(
+  left: { host: string; owner: string; name: string },
+  right: { host: string; owner: string; name: string },
+): boolean {
+  return `${left.host}/${left.owner}/${left.name}`.toLowerCase() === `${right.host}/${right.owner}/${right.name}`.toLowerCase();
+}
+
+function formatStatus(status: EndpointResponse<"getCollaborationStatus">, account: string | undefined, verified: boolean): string {
+  const repository = status.repository ? `${status.repository.host}/${status.repository.owner}/${status.repository.name}` : "none";
+  const connected = verified
+    ? `yes (${repository})`
+    : `unverified (status reports ${status.mode === "github_team" ? repository : "Local Private mode"}). Run "openmembrane team status" before retrying.`;
   return [
     `Authenticated: yes${account ? ` (${account})` : ""}`,
-    `Connected: ${status.mode === "github_team" ? `yes (${repository})` : "no"}`,
+    `Connected: ${connected}`,
     `Repository initialized: ${status.repositoryInitialized ? "yes" : "no (initialized with the first accepted team memory)"}`,
-    `Shared memory available: ${status.repositoryInitialized ? "yes" : "not yet"}`,
+    `Shared memory available: ${sharedMemoryState(status)}`,
     "",
   ].join("\n");
+}
+
+// Initialization only means metadata was pushed; shared memories exist once a proposal merges into the default branch.
+function sharedMemoryState(status: EndpointResponse<"getCollaborationStatus">): string {
+  if (!status.repositoryInitialized) return "pending (after the first memory proposal is merged)";
+  return "unverified (merged team memories are imported on the next retrieval)";
 }
 
 function terminalIo(): TeamConnectIo {
@@ -198,7 +224,7 @@ function terminalIo(): TeamConnectIo {
       }
     },
     runLogin: () => new Promise((resolve) => {
-      const child = spawn("gh", [...loginArgs], { stdio: "inherit", shell: false });
+      const child = spawn("gh", [...loginArgs], { stdio: "inherit", shell: false, env: daemonEnvironment() });
       child.on("error", () => resolve(-1));
       child.on("exit", (code) => resolve(code ?? -1));
     }),

@@ -65,16 +65,16 @@ export class GitHubCli {
   }
 
   repositoryFile(repository: string, path: string): Promise<CommandResult> {
-    return this.runGh(["api", `repos/${repository}/contents/${path}`, "-H", "Accept: application/vnd.github.raw"]);
+    return this.runGh(["api", "--hostname", "github.com", `repos/${repository}/contents/${path}`, "-H", "Accept: application/vnd.github.raw"]);
   }
 
   viewer(): Promise<CommandResult> {
-    return this.runGh(["api", "user", "--jq", ".login"]);
+    return this.runGh(["api", "--hostname", "github.com", "user", "--jq", ".login"]);
   }
 
   listViewerRepositories(page: number, perPage: number): Promise<CommandResult> {
     return this.runGh([
-      "api", "--method", "GET", "user/repos", "-f", `per_page=${perPage}`, "-f", `page=${page}`,
+      "api", "--hostname", "github.com", "--method", "GET", "user/repos", "-f", `per_page=${perPage}`, "-f", `page=${page}`,
       "-f", "affiliation=owner,collaborator,organization_member", "-f", "sort=updated",
     ]);
   }

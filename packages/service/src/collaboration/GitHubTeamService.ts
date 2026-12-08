@@ -151,7 +151,20 @@ export class GitHubTeamService {
     const connected = current?.mode === "github_team" ? current : undefined;
     const selected = validation.repository;
     if (connected && sameRepository(connected.repository, selected)) {
-      return { kind: "unchanged", config: connected };
+      const initialized = validation.state === "initialized";
+      if (connected.repositoryInitialized === initialized && connected.repository.defaultBranch === selected.defaultBranch) {
+        return { kind: "unchanged", config: connected };
+      }
+      // A teammate may have initialized the repository (or changed its default branch) since it was connected.
+      if (initialized) await this.github.fetchDefaultBranch(connected.checkoutPath, selected.defaultBranch);
+      const refreshed = await this.configureProject(
+        { projectId, repository: { host: githubTeamHost, owner: selected.owner, name: selected.name } },
+        connected.checkoutPath,
+        operation,
+      );
+      if (refreshed.kind === "rejected") return refreshed;
+      const config = await this.collaborationStore.saveProjectConfig({ ...refreshed.config, createdAt: connected.createdAt });
+      return { kind: "unchanged", config };
     }
     if (connected) {
       if (input.confirmReplace !== true) {
@@ -188,7 +201,18 @@ export class GitHubTeamService {
     if (connected && connected.checkoutPath !== checkoutPath) {
       await rm(connected.checkoutPath, { recursive: true, force: true }).catch(() => undefined);
     }
+    if (connected) await this.detachImportedMemories(projectId);
     return { kind: "connected", config: result.config };
+  }
+
+  // Memories imported from the previous repository must not keep serving retrieval after a replacement.
+  private async detachImportedMemories(projectId: string): Promise<void> {
+    await this.collaborationStore.deleteCheckpoint(projectId);
+    for (const memory of await this.memoryStore.list(projectId)) {
+      if (memory.source.kind !== "import" || memory.source.tool !== "github") continue;
+      await this.memoryStore.supersede(projectId, memory.id);
+      await this.appendEvent(projectId, memory.id, "memory_removed");
+    }
   }
 
   private async availableCheckoutPath(projectId: string, url: string): Promise<string> {

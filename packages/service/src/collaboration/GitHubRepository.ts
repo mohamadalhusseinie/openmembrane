@@ -114,6 +114,9 @@ export function validateProjectFile(content: string, projectId: string): Project
   if (value.schemaVersion !== repositorySchemaVersion) {
     return { kind: "quarantined", reason: "Unsupported repository schema version." };
   }
+  if (value.projectId.trim() === "") {
+    return { kind: "quarantined", reason: "Repository metadata has an invalid format." };
+  }
   if (value.projectId !== projectId) {
     return { kind: "quarantined", reason: "Project ID does not match the configured project.", repositoryProjectId: value.projectId };
   }

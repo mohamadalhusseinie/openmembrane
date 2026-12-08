@@ -249,6 +249,7 @@ class FailOnceProposalStore implements CollaborationStore {
   saveCheckpoint(checkpoint: import("@openmembrane/core").CollaborationCheckpoint) {
     return this.store.saveCheckpoint(checkpoint);
   }
+  deleteCheckpoint(projectId: string) { return this.store.deleteCheckpoint(projectId); }
 }
 
 function commandKey(executable: string, args: readonly string[]): string {

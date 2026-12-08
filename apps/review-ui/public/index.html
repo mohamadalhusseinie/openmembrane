@@ -1038,13 +1038,13 @@ async function validateTeamRepository(repository) {
     teamValidated = result.repository;
     const fullName = result.repository.owner + '/' + result.repository.name;
     const current = teamOnboarding && teamOnboarding.connection ? teamOnboarding.connection.repository : null;
-    const replacing = current && (current.owner + '/' + current.name).toLowerCase() !== fullName.toLowerCase();
+    const replacing = current && !sameTeamRepository(current, { host: 'github.com', ...result.repository });
     target.innerHTML = `<p><strong>${escapeHtml(fullName)}</strong> (default branch ${escapeHtml(result.repository.defaultBranch)})</p>
       <p class="hint">${result.state === 'empty'
         ? 'The repository is empty. OpenMembrane initializes it with the first accepted team memory.'
         : 'The repository is already initialized for this OpenMembrane project.'}</p>
       ${teamDisclosureHtml()}
-      ${replacing ? `<p role="alert">This project is currently connected to ${escapeHtml(current.owner + '/' + current.name)}. Connecting replaces it.</p>` : ''}
+      ${replacing ? `<p role="alert">This project is currently connected to ${escapeHtml(current.host + '/' + current.owner + '/' + current.name)}. Connecting replaces it.</p>` : ''}
       <div class="card-actions"><button class="btn btn-primary" type="button" onclick="connectTeamRepository(this, ${replacing ? 'true' : 'false'})">${replacing ? 'Replace and connect' : 'Connect repository'}</button></div>`;
   } catch (error) {
     if (request !== teamValidationRequest) return;
@@ -1063,12 +1063,31 @@ async function connectTeamRepository(button, replacing) {
       body: JSON.stringify({ repository: { host: 'github.com', owner: teamValidated.owner, name: teamValidated.name }, ...(replacing ? { confirmReplace: true } : {}) }),
     });
     if (result.kind === 'rejected') { showToast(result.message, 'error'); return; }
-    showToast(result.kind === 'unchanged' ? 'The project was already connected to ' + fullName + '.' : 'Connected to ' + fullName + '.', 'success');
     document.getElementById('team-validation').innerHTML = '';
     teamValidated = null;
+    let status = null;
+    try { status = await apiRequest('/api/team/status'); } catch { status = null; }
+    const verified = status && status.mode === 'github_team' && status.repository &&
+      sameTeamRepository(status.repository, result.config.repository);
+    if (verified) {
+      showToast(result.kind === 'unchanged' ? 'The project was already connected to ' + fullName + '.' : 'Connected to ' + fullName + '.', 'success');
+    } else {
+      showToast('The configuration was saved, but a fresh status check could not confirm the connection to ' + fullName + '. Check the status before retrying.', 'error');
+    }
     await loadTeam();
   } catch (error) { showToast(error.message, 'error'); }
   finally { button.disabled = false; }
+}
+
+function sameTeamRepository(left, right) {
+  return (left.host + '/' + left.owner + '/' + left.name).toLowerCase() === (right.host + '/' + right.owner + '/' + right.name).toLowerCase();
+}
+
+// Initialization only pushes metadata; shared memories exist once a memory proposal merges into the default branch.
+function teamSharedMemoryState(status) {
+  if (status.mode !== 'github_team') return 'no';
+  if (!status.repositoryInitialized) return 'pending (after the first memory proposal is merged)';
+  return 'unverified (merged team memories are imported on the next retrieval)';
 }
 
 async function loadTeamStatus() {
@@ -1081,7 +1100,7 @@ async function loadTeamStatus() {
       ${row('Authenticated', teamOnboarding && teamOnboarding.authenticated ? 'yes' : 'no')}
       ${row('Connected', connected ? 'yes (' + escapeHtml(status.repository.owner + '/' + status.repository.name) + ')' : 'no')}
       ${row('Repository initialized', status.repositoryInitialized ? 'yes' : connected ? 'not yet (initialized with the first accepted team memory)' : 'no')}
-      ${row('Shared memory available', status.repositoryInitialized ? 'yes' : 'not yet')}</ul>`;
+      ${row('Shared memory available', teamSharedMemoryState(status))}</ul>`;
   } catch (error) { target.innerHTML = errorHtml(error, 'loadTeamStatus()'); }
 }
 

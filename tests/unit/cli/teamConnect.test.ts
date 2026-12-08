@@ -26,8 +26,8 @@ function fakeClient(overrides: Record<string, unknown> = {}) {
       kind: "listed", repositories: [{ owner: "acme", name: "memory", archived: false, canPush: true }], page: 1, complete: true,
     })),
     validateGitHubRepository: vi.fn(async () => ({ kind: "valid", repository, state: "empty" })),
-    connectGitHubTeam: vi.fn(async () => ({ kind: "connected", config: {} })),
-    getCollaborationStatus: vi.fn(async () => ({ mode: "github_team", repository, repositoryInitialized: false })),
+    connectGitHubTeam: vi.fn(async () => ({ kind: "connected", config: { repository } })),
+    getCollaborationStatus: vi.fn(async () => ({ mode: "github_team", repository, repositoryInitialized: false, proposals: { proposed: 0, active: 0, rejected: 0, syncFailed: 0, conflict: 0 }, retries: [] })),
     ...overrides,
   } as never;
 }
@@ -50,8 +50,8 @@ describe("runTeamConnect", () => {
       repository: { host: "github.com", owner: "acme", name: "memory" },
     }));
     expect(io.output()).toContain("never reads, stores, or transmits your GitHub token");
-    expect(io.output()).toContain("Connected: yes (acme/memory)");
-    expect(io.output()).toContain("Shared memory available: not yet");
+    expect(io.output()).toContain("Connected: yes (github.com/acme/memory)");
+    expect(io.output()).toContain("Shared memory available: pending (after the first memory proposal is merged)");
   });
 
   it("does not connect when the user declines", async () => {
@@ -79,7 +79,36 @@ describe("runTeamConnect", () => {
       getGitHubTeamOnboarding: vi.fn(async () => ({ ...onboarding, connection: { repository: { ...repository, name: "old" } } })),
     }) as unknown as Record<string, ReturnType<typeof vi.fn>>;
     expect(await runTeamConnect({ command: "team-connect", repository: "acme/memory" }, client as never, io)).toBe(0);
-    expect(io.output()).toContain("currently connected to acme/old");
+    expect(io.output()).toContain("currently connected to github.com/acme/old");
     expect(client.connectGitHubTeam).toHaveBeenCalledWith(expect.objectContaining({ confirmReplace: true }));
+  });
+
+  it("treats a same-named repository on another host as a replacement", async () => {
+    const io = fakeIo(["y", "y"]);
+    const client = fakeClient({
+      getGitHubTeamOnboarding: vi.fn(async () => ({ ...onboarding, connection: { repository: { ...repository, host: "ghe.example.test" } } })),
+    }) as unknown as Record<string, ReturnType<typeof vi.fn>>;
+    expect(await runTeamConnect({ command: "team-connect", repository: "acme/memory" }, client as never, io)).toBe(0);
+    expect(client.connectGitHubTeam).toHaveBeenCalledWith(expect.objectContaining({ confirmReplace: true }));
+  });
+
+  it("reports an unverified connection when fresh status does not match", async () => {
+    const io = fakeIo(["y"]);
+    const client = fakeClient({
+      getCollaborationStatus: vi.fn(async () => ({ mode: "local_private", proposals: { proposed: 0, active: 0, rejected: 0, syncFailed: 0, conflict: 0 }, retries: [] })),
+    });
+    expect(await runTeamConnect({ command: "team-connect", repository: "acme/memory" }, client, io)).toBe(1);
+    expect(io.output()).toContain("Connected: unverified");
+    expect(io.output()).not.toContain("Connected: yes");
+  });
+
+  it("reports an unverified connection when the status check fails", async () => {
+    const { OpenMembraneClientError } = await import("@openmembrane/client");
+    const io = fakeIo(["y"]);
+    const client = fakeClient({
+      getCollaborationStatus: vi.fn(async () => { throw new OpenMembraneClientError("E_DAEMON_UNAVAILABLE", "daemon stopped"); }),
+    });
+    expect(await runTeamConnect({ command: "team-connect", repository: "acme/memory" }, client, io)).toBe(1);
+    expect(io.output()).toContain("Connected: unverified (status check failed");
   });
 });

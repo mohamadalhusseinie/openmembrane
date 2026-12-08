@@ -7,6 +7,7 @@ import { JsonCollaborationStore, JsonMemoryStore } from "@openmembrane/storage";
 import { GitHubCli, type Command, type CommandResult, type CommandRunner } from "../../packages/service/src/collaboration/GitHubCli";
 import { GitHubTeamService } from "../../packages/service/src/collaboration/GitHubTeamService";
 import { parseRepositoryReference } from "../../packages/service/src/collaboration/GitHubTeamOnboarding";
+import { entry } from "./helpers";
 
 const tempDirs: string[] = [];
 afterEach(async () => {
@@ -45,8 +46,8 @@ class OnboardingRunner implements CommandRunner {
       if (this.ghMissing) return { exitCode: -1, stdout: "", stderr: "", errorCode: "ENOENT" };
       if (args[0] === "--version") return ok("gh version 2.60.0 (2024-10-01)\nhttps://github.com/cli/cli\n");
       if (args[0] === "auth") return this.authenticated ? ok() : fail("You are not logged into any GitHub hosts.");
-      if (args[0] === "api" && args[1] === "user") return ok("octocat\n");
-      if (args[0] === "api" && args[3] === "user/repos") return this.listResult ?? ok("[]");
+      if (args[0] === "api" && args[1] === "--hostname" && args[2] === "github.com" && args[3] === "user") return ok("octocat\n");
+      if (args[0] === "api" && args[1] === "--hostname" && args[2] === "github.com" && args[5] === "user/repos") return this.listResult ?? ok("[]");
       if (args[0] === "repo" && args[1] === "view") {
         if (this.viewFailure) return fail(this.viewFailure);
         const nameWithOwner = args[2]!.replace(/^github\.com\//, "");
@@ -62,8 +63,8 @@ class OnboardingRunner implements CommandRunner {
           url: `https://github.com/${repository.nameWithOwner}`,
         }));
       }
-      if (args[0] === "api" && args[1]?.startsWith("repos/")) {
-        const nameWithOwner = args[1].split("/").slice(1, 3).join("/");
+      if (args[0] === "api" && args[1] === "--hostname" && args[2] === "github.com" && args[3]?.startsWith("repos/")) {
+        const nameWithOwner = args[3].split("/").slice(1, 3).join("/");
         const file = this.repositories.get(nameWithOwner.toLowerCase())?.projectFile;
         return file === undefined ? fail("gh: Not Found (HTTP 404)") : ok(file);
       }
@@ -85,6 +86,7 @@ class OnboardingRunner implements CommandRunner {
         const repository = this.repositories.get(url.replace("https://github.com/", "").toLowerCase());
         return ok(repository?.isEmpty === false ? `${"a".repeat(40)}\trefs/heads/main\n` : "");
       }
+      if (args[2] === "fetch") return ok();
       if (args[2] === "show") {
         const url = this.clones.get(args[1]!) ?? "";
         const file = this.repositories.get(url.replace("https://github.com/", "").toLowerCase())?.projectFile;
@@ -107,16 +109,17 @@ async function setup() {
   const runner = new OnboardingRunner();
   const collaborationStore = new JsonCollaborationStore(storageDir);
   const diagnostics = new Diagnostics();
+  const memoryStore = new JsonMemoryStore(storageDir);
   const service = new GitHubTeamService({
     collaborationStore,
-    memoryStore: new JsonMemoryStore(storageDir),
+    memoryStore,
     diagnosticsLogStore: diagnostics,
     github: new GitHubCli(runner),
     storageDir,
     refreshInferredRelationships: vi.fn(async () => []),
     now: () => "2026-09-12T12:00:00.000Z",
   });
-  return { runner, service, collaborationStore, diagnostics, storageDir };
+  return { runner, service, collaborationStore, memoryStore, diagnostics, storageDir };
 }
 
 const projectFile = (projectId: string) => `${JSON.stringify({ schemaVersion: 1, projectId, defaultBranch: "main" })}\n`;
@@ -211,7 +214,16 @@ describe("GitHub Team onboarding", () => {
     expect(result).toMatchObject({
       kind: "invalid", code: "GITHUB_PROJECT_ID_MISMATCH", localProjectId: "project-a", repositoryProjectId: "other-project",
     });
-    expect(result.kind === "invalid" && result.message).toContain("--project other-project");
+    expect(result.kind === "invalid" && result.message).toContain("\"other-project\"");
+    expect(result.kind === "invalid" && result.message).not.toMatch(/openmembrane team|--project other-project/);
+  });
+
+  it("treats a blank repository project ID as incompatible metadata", async () => {
+    const { runner, service } = await setup();
+    runner.add({ nameWithOwner: "team/memory", isEmpty: false, projectFile: projectFile("  ") });
+    expect(await service.validateRepository("project-a", repo("team", "memory"))).toMatchObject({
+      kind: "invalid", code: "GITHUB_REPOSITORY_INCOMPATIBLE",
+    });
   });
 
   it("reports unavailable and rate-limited validation separately", async () => {
@@ -246,6 +258,22 @@ describe("GitHub Team guided connect", () => {
     expect(await collaborationStore.getProjectConfig("project-a")).toMatchObject({ repository: { owner: "team", name: "memory" } });
   });
 
+  it("refreshes a stale connection when the same repository was initialized since connecting", async () => {
+    const { runner, service } = await setup();
+    runner.add({ nameWithOwner: "team/memory" });
+    const first = await service.connect({ projectId: "project-a", repository: repo("team", "memory") });
+    expect(first).toMatchObject({ kind: "connected", config: { repositoryInitialized: false } });
+
+    runner.add({ nameWithOwner: "team/memory", isEmpty: false, projectFile: projectFile("project-a") });
+    const refreshed = await service.connect({ projectId: "project-a", repository: repo("team", "memory") });
+    expect(refreshed).toMatchObject({ kind: "unchanged", config: { repositoryInitialized: true } });
+    if (first.kind !== "connected" || refreshed.kind !== "unchanged") throw new Error("unexpected result");
+    expect(refreshed.config.createdAt).toBe(first.config.createdAt);
+    expect(refreshed.config.checkoutPath).toBe(first.config.checkoutPath);
+    expect(runner.commands.some((command) => command.args[2] === "fetch")).toBe(true);
+    expect(await service.inspectOnboarding("project-a")).toMatchObject({ connection: { repositoryInitialized: true } });
+  });
+
   it("revalidates before saving and keeps prior state on rejection", async () => {
     const { runner, service, collaborationStore, diagnostics } = await setup();
     runner.add({ nameWithOwner: "team/memory", isPrivate: false });
@@ -262,7 +290,7 @@ describe("GitHub Team guided connect", () => {
   });
 
   it("requires confirmation and no unresolved proposals before replacing a repository", async () => {
-    const { runner, service, collaborationStore, storageDir } = await setup();
+    const { runner, service, collaborationStore, memoryStore, storageDir } = await setup();
     runner.add({ nameWithOwner: "team/memory" });
     runner.add({ nameWithOwner: "team/other" });
     await service.connect({ projectId: "project-a", repository: repo("team", "memory") });
@@ -282,11 +310,19 @@ describe("GitHub Team guided connect", () => {
     expect(await collaborationStore.getProjectConfig("project-a")).toEqual(original);
 
     await collaborationStore.saveProposal({ ...(await collaborationStore.getProposal("project-a", "mem_1"))!, state: "active" });
+    const memory = { projectId: "project-a" } as const;
+    await memoryStore.save(entry({ ...memory, id: "mem_imported", content: "Shared rule.", source: { kind: "import", tool: "github" } }));
+    await memoryStore.save(entry({ ...memory, id: "mem_local", content: "Local rule." }));
+    await collaborationStore.saveCheckpoint({ projectId: "project-a", defaultBranchCommit: "a".repeat(40), syncedAt: "2026-09-12" });
     const replaced = await service.connect({ projectId: "project-a", repository: repo("team", "other"), confirmReplace: true });
     expect(replaced).toMatchObject({ kind: "connected", config: { repository: { name: "other" } } });
     if (replaced.kind !== "connected") throw new Error("expected connected");
     expect(replaced.config.checkoutPath).not.toBe(original!.checkoutPath);
     expect(replaced.config.checkoutPath.startsWith(join(storageDir, "collaboration", "repos", "project-a."))).toBe(true);
     await expect(stat(original!.checkoutPath)).rejects.toMatchObject({ code: "ENOENT" });
+    expect((await memoryStore.list("project-a")).map((entry) => entry.id)).toEqual(["mem_local"]);
+    expect(await collaborationStore.getCheckpoint("project-a")).toBeUndefined();
+    expect((await collaborationStore.listEvents("project-a")).filter((event) => event.type === "memory_removed"))
+      .toEqual([expect.objectContaining({ memoryId: "mem_imported" })]);
   });
 });

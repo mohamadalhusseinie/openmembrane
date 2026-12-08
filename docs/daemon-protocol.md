@@ -91,7 +91,7 @@ Guided GitHub Team onboarding uses four additive endpoints:
 | `GET /v1/collaboration/github-team/onboarding` | `gh`/`git` availability and versions, github.com authentication and account, current connection, unresolved proposals, and the login command |
 | `GET /v1/collaboration/github-team/repositories` | One page (`page`, optional `query` filter applied to that page) of the viewer's private repositories, flagged `archived` and `canPush` |
 | `POST /v1/collaboration/github-team/validate` | Validates an `owner/name` or GitHub.com URL and returns `valid` (`empty`/`initialized`) or `invalid` with a stable code |
-| `POST /v1/collaboration/github-team/connect` | Revalidates and connects a GitHub.com repository; `confirmReplace` is required to switch repositories |
+| `POST /v1/collaboration/github-team/connect` | Revalidates and connects a GitHub.com repository; `confirmReplace` is required to switch repositories (compared by host, owner, and name). A replacement detaches memories imported from the previous repository; reconnecting the same repository returns `unchanged` with refreshed initialization state |
 
 Listing and connecting failures (for example authentication, rate limits, or
 missing replacement confirmation) return HTTP 422 with a safe code and

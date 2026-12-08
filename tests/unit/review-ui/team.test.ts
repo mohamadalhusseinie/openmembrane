@@ -1,6 +1,8 @@
+import { EventEmitter } from "node:events";
+import type { ChildProcess, SpawnOptions } from "node:child_process";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { OpenMembraneClientError } from "@openmembrane/client";
-import { createGitHubLoginLauncher, githubLoginCommand, terminalCandidates } from "../../../apps/review-ui/src/githubLogin";
+import { createGitHubLoginLauncher, createSpawner, githubLoginCommand, terminalCandidates } from "../../../apps/review-ui/src/githubLogin";
 import { createReviewServer } from "../../../apps/review-ui/src/server";
 import type { ReviewUiContext } from "../../../apps/review-ui/src/context";
 
@@ -28,6 +30,43 @@ describe("GitHub login launcher", () => {
     const failing = createGitHubLoginLauncher({ platform: "linux", spawner: async () => false });
     expect(await failing()).toEqual({ kind: "manual", command: githubLoginCommand });
     expect(terminalCandidates("darwin")[0]?.command).toBe("osascript");
+  });
+
+  it("clears gh token variables in the spawn environment and inside Unix terminal commands", async () => {
+    const original = { ...process.env };
+    process.env.GH_TOKEN = "secret-token";
+    process.env.GITHUB_ENTERPRISE_TOKEN = "secret-token";
+    try {
+      const spawner = vi.fn(async (_command: string, _args: readonly string[], _options: SpawnOptions) => true);
+      await createGitHubLoginLauncher({ platform: "linux", spawner })();
+      const env = spawner.mock.calls[0]?.[2].env ?? {};
+      expect(env.GH_TOKEN).toBeUndefined();
+      expect(env.GITHUB_ENTERPRISE_TOKEN).toBeUndefined();
+    } finally {
+      process.env = original;
+    }
+    for (const candidate of terminalCandidates("linux")) {
+      expect(candidate.args.join(" ")).toContain("env -u GH_TOKEN -u GITHUB_TOKEN -u GH_ENTERPRISE_TOKEN -u GITHUB_ENTERPRISE_TOKEN gh auth login");
+    }
+    expect(terminalCandidates("darwin")[0]?.args[1]).toContain("env -u GH_TOKEN");
+  });
+
+  it("treats a launcher that exits non-zero within the grace period as failed", async () => {
+    const child = (exitCode: number | undefined, error = false) => {
+      const emitter = Object.assign(new EventEmitter(), { unref: vi.fn() });
+      setTimeout(() => {
+        if (error) emitter.emit("error", new Error("ENOENT"));
+        else if (exitCode !== undefined) emitter.emit("exit", exitCode);
+      }, 1);
+      return emitter as unknown as ChildProcess;
+    };
+    expect(await createSpawner(() => child(1), 1_000)("x", [], {})).toBe(false);
+    expect(await createSpawner(() => child(0, true), 1_000)("x", [], {})).toBe(false);
+    expect(await createSpawner(() => child(0), 1_000)("x", [], {})).toBe(true);
+    const running = child(undefined);
+    expect(await createSpawner(() => running, 10)("x", [], {})).toBe(true);
+    expect((running as unknown as { unref: ReturnType<typeof vi.fn> }).unref).toHaveBeenCalled();
+    expect(await createSpawner(() => { throw new Error("spawn failed"); }, 10)("x", [], {})).toBe(false);
   });
 });
 

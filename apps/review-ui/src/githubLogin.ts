@@ -1,7 +1,13 @@
-import { spawn, type SpawnOptions } from "node:child_process";
+import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
+import { daemonEnvironment } from "../../daemon/src/environment.js";
 
 export const githubLoginCommand = "gh auth login --hostname github.com --web";
 const loginArgs = ["gh", "auth", "login", "--hostname", "github.com", "--web"] as const;
+// Terminal servers (gnome-terminal, Terminal.app) may start the shell with their own environment, so token
+// variables gh honours are also cleared inside the launched command, not only in the spawn environment.
+const ghTokenVariables = ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"] as const;
+const unixLoginArgs = ["env", ...ghTokenVariables.flatMap((name) => ["-u", name]), ...loginArgs] as const;
+const unixLoginCommand = unixLoginArgs.join(" ");
 
 export type GitHubLoginResult =
   | { readonly kind: "launched"; readonly command: string }
@@ -17,28 +23,50 @@ interface TerminalCandidate {
 
 export function terminalCandidates(platform: NodeJS.Platform): readonly TerminalCandidate[] {
   if (platform === "win32") {
+    // `start` opens a new console that inherits the filtered spawn environment.
     return [{ command: "cmd.exe", args: ["/d", "/c", "start", "\"\"", "cmd.exe", "/k", ...loginArgs] }];
   }
   if (platform === "darwin") {
-    return [{ command: "osascript", args: ["-e", `tell application "Terminal" to do script "${githubLoginCommand}"`, "-e", "tell application \"Terminal\" to activate"] }];
+    return [{ command: "osascript", args: ["-e", `tell application "Terminal" to do script "${unixLoginCommand}"`, "-e", "tell application \"Terminal\" to activate"] }];
   }
   return [
-    { command: "x-terminal-emulator", args: ["-e", ...loginArgs] },
-    { command: "gnome-terminal", args: ["--", ...loginArgs] },
-    { command: "konsole", args: ["-e", ...loginArgs] },
-    { command: "xterm", args: ["-e", ...loginArgs] },
+    { command: "x-terminal-emulator", args: ["-e", ...unixLoginArgs] },
+    { command: "gnome-terminal", args: ["--", ...unixLoginArgs] },
+    { command: "konsole", args: ["-e", ...unixLoginArgs] },
+    { command: "xterm", args: ["-e", ...unixLoginArgs] },
   ];
 }
 
-const defaultSpawner: Spawner = (command, args, options) => new Promise((resolve) => {
-  try {
-    const child = spawn(command, [...args], options);
-    child.once("error", () => resolve(false));
-    child.once("spawn", () => { child.unref(); resolve(true); });
-  } catch {
-    resolve(false);
-  }
-});
+type SpawnFunction = (command: string, args: string[], options: SpawnOptions) => ChildProcess;
+
+/**
+ * Starts a terminal launcher and waits briefly so a launcher that exits non-zero right away
+ * (no display, unsupported terminal) counts as a failure and the next candidate is tried.
+ */
+export function createSpawner(spawnFn: SpawnFunction = spawn, graceMs = 1_500): Spawner {
+  return (command, args, options) => new Promise((resolve) => {
+    let settled = false;
+    const finish = (started: boolean, child?: ChildProcess): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      child?.unref();
+      resolve(started);
+    };
+    const timer = setTimeout(() => finish(true, child), graceMs);
+    let child: ChildProcess | undefined;
+    try {
+      child = spawnFn(command, [...args], options);
+    } catch {
+      finish(false);
+      return;
+    }
+    child.once("error", () => finish(false));
+    child.once("exit", (code) => finish(code === 0, child));
+  });
+}
+
+const defaultSpawner = createSpawner();
 
 /**
  * Opens `gh auth login` in a visible terminal so the user completes GitHub's own device/browser flow.
@@ -64,6 +92,7 @@ export function createGitHubLoginLauncher(options: {
       for (const candidate of terminalCandidates(platform)) {
         const started = await spawner(candidate.command, candidate.args, {
           detached: true, stdio: "ignore", shell: false, windowsHide: false, windowsVerbatimArguments: platform === "win32",
+          env: daemonEnvironment(),
         });
         if (started) {
           launchedAt = now();

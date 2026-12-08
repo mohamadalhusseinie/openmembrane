@@ -32,8 +32,8 @@ class TeamRunner implements CommandRunner {
         nameWithOwner: "team/memory", isPrivate: true, isArchived: false, isEmpty: true, viewerPermission: "WRITE",
         defaultBranchRef: null, url: "https://github.example.test/team/memory",
       }));
-      if (command.args[0] === "api" && command.args[1] === "user") return ok("octocat\n");
-      if (command.args[0] === "api" && command.args[3] === "user/repos") {
+      if (command.args[0] === "api" && command.args[2] === "github.com" && command.args[3] === "user") return ok("octocat\n");
+      if (command.args[0] === "api" && command.args[2] === "github.com" && command.args[5] === "user/repos") {
         return this.failure === "rate" ? { exitCode: 1, stdout: "", stderr: "API rate limit exceeded" }
           : ok(JSON.stringify([{ owner: { login: "team" }, name: "memory", private: true, archived: false, permissions: { push: true } }]));
       }
