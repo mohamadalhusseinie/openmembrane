@@ -306,11 +306,17 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
     const clone = await mkdtemp(join(tmpdir(), "om-partial-"));
     cleanup.push(() => rm(clone, { recursive: true, force: true }));
     await exec("git", ["clone", "-q", "--no-checkout", "--filter=blob:none", pathToFileURL(root).href, clone]);
+    // Per-protocol allowances override protocol.allow; they must not re-enable lazy fetching.
+    await exec("git", ["config", "protocol.file.allow", "always"], { cwd: clone });
     const missing = async () => (await exec("git", ["rev-list", "--objects", "--missing=print", sha], { cwd: clone })).stdout;
     expect(await missing()).toMatch(/^\?[a-f0-9]+$/m);
     const scanner = new RepositoryScanner(clone, new ExecFileCommandRunner());
     await expect(scanner.read(sha, "rules.ts")).resolves.toBeUndefined();
-    await expect(scanner.previewFiles(sha, undefined, "snapshot")).rejects.toThrow("Could not read the repository files through Git");
+    // Depending on the Git version, a missing blob is either omitted or fails the preview safely.
+    await expect(scanner.previewFiles(sha, undefined, "snapshot").catch((error: Error) => error.message))
+      .resolves.toSatisfy(result => typeof result === "string"
+        ? result.includes("Could not read the repository files through Git")
+        : (result as { files: unknown[] }).files.length === 0);
     await expect(scanner.history(sha, "rules.ts", 1, 1)).resolves.toEqual({ historyStatus: "unavailable", commits: [] });
     expect(await missing()).toMatch(/^\?[a-f0-9]+$/m);
   });

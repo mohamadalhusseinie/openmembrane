@@ -9,6 +9,8 @@ export interface Command {
   cwd?: string;
   timeoutMs?: number;
   maxBufferBytes?: number;
+  /** Variables merged over the runner's base environment for this command only. */
+  env?: Readonly<Record<string, string>>;
 }
 
 export interface CommandResult {
@@ -180,7 +182,9 @@ export class ExecFileCommandRunner implements CommandRunner {
     try {
       const { stdout, stderr } = await execFileAsync(command.executable, [...command.args], {
         ...(command.cwd === undefined ? {} : { cwd: command.cwd }),
-        ...(this.environment === undefined ? {} : { env: this.environment() }),
+        ...(this.environment === undefined && command.env === undefined ? {} : {
+          env: { ...(this.environment?.() ?? process.env), ...command.env },
+        }),
         encoding: "utf8",
         shell: false,
         windowsHide: true,

@@ -59,11 +59,15 @@ export class RepositoryScanner {
     return this.exec({ executable, args, cwd: this.root, timeoutMs: 30_000 });
   }
 
-  // Partial clones fetch missing objects on demand; forbidding every transport keeps scans Git-local
-  // so no promisor remote, transport or credential helper is contacted. Missing objects then fail as unavailable.
+  // Partial clones fetch missing objects on demand. GIT_ALLOW_PROTOCOL takes precedence over every
+  // protocol.* config (including per-protocol allowances), so an allowlist naming no real transport keeps
+  // scans Git-local: no promisor remote, transport or credential helper is contacted, and missing objects
+  // fail as unavailable. GIT_NO_LAZY_FETCH (Git 2.44+) and protocol.allow=never are defence in depth.
   private exec(command: Command): Promise<CommandResult> {
-    return this.runner.run(command.executable === "git"
-      ? { ...command, args: ["-c", "protocol.allow=never", ...command.args] } : command);
+    return this.runner.run(command.executable === "git" ? {
+      ...command, args: ["-c", "protocol.allow=never", ...command.args],
+      env: { ...command.env, GIT_ALLOW_PROTOCOL: "none", GIT_NO_LAZY_FETCH: "1" },
+    } : command);
   }
 
   private async allowed(): Promise<(path: string) => boolean> {
