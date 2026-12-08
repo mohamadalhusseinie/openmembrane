@@ -226,7 +226,7 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
     const { bootstrap, extract, run } = await fixture();
     const runCommand = run.getMockImplementation()!;
     let admitted = false;
-    run.mockImplementation(async command => admitted && command.args[0] === "show"
+    run.mockImplementation(async command => admitted && command.args[0] === "cat-file"
       ? { exitCode: 128, stdout: "", stderr: "Blob unavailable" }
       : runCommand(command));
     const source = "snapshot";
@@ -358,7 +358,7 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
     expect(evidence.every(item => item?.contentHash === undefined)).toBe(true);
   });
 
-  it("does not attribute assume-unchanged edits that differ from the snapshot blob", async () => {
+  it("detects assume-unchanged edits from the snapshot blob and does not attribute them", async () => {
     const { state, root, git, run, extract } = await fixture();
     await git("update-index", "--assume-unchanged", "rules.ts");
     await writeFile(join(root, "rules.ts"), "export const maxOrderQuantity = 77;\n");
@@ -368,7 +368,7 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
     })]);
     const bootstrap = new RepositoryBootstrapService(state, config, () => ({ extract }), { run });
     const status = await bootstrap.status();
-    expect(status.availableFiles.find(file => file.path === "rules.ts")).toMatchObject({ tracked: true, modified: false });
+    expect(status.availableFiles.find(file => file.path === "rules.ts")).toMatchObject({ tracked: true, modified: true });
     const plan = await bootstrap.plan({ selectedPaths: ["rules.ts"] });
     await bootstrap.decide({
       decision: "accept", consentToken: status.consentToken, selectionToken: plan.selectionToken,
@@ -401,7 +401,7 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
     await expect(bootstrap.plan({ selectedPaths: ["README.md"] })).rejects.toMatchObject({
       code: "BOOTSTRAP_PREREQUISITE", safeMessage: status.message,
     });
-    expect(run.mock.calls.some(([command]) => ["ls-files", "ls-tree", "show"].includes(command.args[0] ?? ""))).toBe(false);
+    expect(run.mock.calls.some(([command]) => ["ls-files", "ls-tree", "show", "cat-file"].includes(command.args[0] ?? ""))).toBe(false);
     expect(extract).not.toHaveBeenCalled();
   });
 
@@ -544,23 +544,31 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
     expect(plan.omittedFiles).toBe(506);
   });
 
-  it("never runs repository-configured blame textconv drivers or fsmonitor hooks", async () => {
+  it("never runs repository-configured textconv drivers, clean filters or fsmonitor hooks", async () => {
     const { root, git, bootstrap, run } = await fixture();
     const marker = join(root, ".git", "textconv-ran").replace(/\\/g, "/");
+    const filterMarker = join(root, ".git", "filter-ran").replace(/\\/g, "/");
     await git("config", "diff.probe.textconv", `touch "${marker}"; cat`);
-    await writeFile(join(root, ".git", "info", "attributes"), "*.ts diff=probe\n");
-    // Prove the probe is live in this Git before asserting the scan avoids it.
+    await git("config", "filter.probe.clean", `touch "${filterMarker}"; cat`);
+    await writeFile(join(root, ".git", "info", "attributes"), "*.ts diff=probe filter=probe\n");
+    // Prove both probes are live in this Git before asserting the scan avoids them.
     await git("blame", "--", "rules.ts");
     await expect(stat(marker)).resolves.toBeDefined();
     await rm(marker);
+    await writeFile(join(root, "rules.ts"), "export const changed = true;\n");
+    await git("status", "--porcelain");
+    await expect(stat(filterMarker)).resolves.toBeDefined();
+    await rm(filterMarker);
 
-    const result = await bootstrap.decide({ decision: "accept", consentToken: (await bootstrap.status()).consentToken });
+    const status = await bootstrap.status();
+    expect(status.availableFiles).toContainEqual(expect.objectContaining({ path: "rules.ts", tracked: true, modified: true }));
+    const result = await bootstrap.decide({ decision: "accept", consentToken: status.consentToken });
     expect(result).toMatchObject({ state: "completed" });
     await expect(stat(marker)).rejects.toMatchObject({ code: "ENOENT" });
-    // fsmonitor hooks are not reliably triggerable across Git builds, so assert every status query disables them.
-    const statusCalls = run.mock.calls.map(([command]) => command.args).filter(args => args.includes("status"));
-    expect(statusCalls.length).toBeGreaterThan(0);
-    for (const args of statusCalls) expect(args.slice(args.indexOf("-c"), args.indexOf("-c") + 2)).toEqual(["-c", "core.fsmonitor=false"]);
+    await expect(stat(filterMarker)).rejects.toMatchObject({ code: "ENOENT" });
+    // fsmonitor hooks and clean filters run through status/diff index refreshes, which the scan never performs.
+    const commands = run.mock.calls.map(([command]) => command.args);
+    expect(commands.filter(args => args.includes("status") || args.includes("diff") || args.includes("show"))).toEqual([]);
   });
 
   it("bounds candidate output and preserves the partial result when the limit is reached", async () => {
@@ -666,7 +674,7 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
     run.mockClear();
     const invitation = await bootstrap.invitation();
     expect(invitation).toMatchObject({ state: "consent_required", availableFiles: [], snapshotCommit: expect.any(String) });
-    expect(run.mock.calls.some(([command]) => ["ls-tree", "ls-files", "show"].includes(command.args[0] ?? ""))).toBe(false);
+    expect(run.mock.calls.some(([command]) => ["ls-tree", "ls-files", "show", "cat-file"].includes(command.args[0] ?? ""))).toBe(false);
     await bootstrap.decide({ decision: "decline" });
     run.mockClear();
     await expect(bootstrap.invitation()).resolves.toBeUndefined();

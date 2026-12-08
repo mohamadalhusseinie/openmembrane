@@ -190,10 +190,15 @@ its evidence interpretation, not verified stakeholder intent or approval.
 Conflicting repository proposals cannot be approved while the conflict remains
 active, including through the existing whole-queue bulk approval action.
 
-Scanning does not execute repository-configured Git programs: status queries
-run with `core.fsmonitor=false` and blame attribution runs with
-`--no-textconv`, so fsmonitor hooks and diff textconv drivers are never
-invoked, before or after consent. Per-file tracking, status and blame queries
+Scanning does not execute repository-configured Git programs, before or after
+consent. It never runs `git status` or `git diff`: working-tree changes are
+detected by hashing the raw file bytes (and their LF-normalized form) as a Git
+blob in-process and comparing the result with the pinned snapshot's blob id
+from `git ls-tree`, so clean/process filters and fsmonitor hooks never run, and
+edits hidden by `assume-unchanged` are still treated as modified. Snapshot
+content is read with `git cat-file blob` and blame attribution runs with
+`--no-textconv`, so diff textconv drivers are never invoked. Per-file tracking,
+snapshot and blame queries
 treat selected paths as literal filenames, and the untracked-file ignore
 recheck bypasses the index, so a name such as `docs/[ab].md` cannot match a
 different tracked file and skip the ignore check or lose its attribution.

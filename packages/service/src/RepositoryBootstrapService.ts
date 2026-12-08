@@ -352,7 +352,7 @@ export class RepositoryBootstrapService {
         return;
       }
       const workingFile = workingTree
-        ? await this.scanner.readWorkingFile(path, record.budget === "expanded" ? 128 * 1024 : repositoryScanLimits.fileBytes)
+        ? await this.scanner.readWorkingFile(path, record.budget === "expanded" ? 128 * 1024 : repositoryScanLimits.fileBytes, undefined, undefined, snapshot)
         : undefined;
       const raw = workingTree ? workingFile?.content : await this.scanner.read(snapshot, path);
       if (workingFile && workingFile.contentHash !== record.contentHashes?.[path]) {
@@ -370,7 +370,7 @@ export class RepositoryBootstrapService {
         });
         continue;
       }
-      // git status can miss tracked edits (e.g. assume-unchanged), so attribute only content matching the snapshot blob.
+      // Attribute history only to content that matches the pinned snapshot blob.
       const committed = workingFile?.tracked && !workingFile.modified
         ? await this.scanner.read(snapshot, path).catch(() => undefined)
         : undefined;

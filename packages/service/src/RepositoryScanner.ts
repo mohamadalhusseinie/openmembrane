@@ -1,7 +1,7 @@
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { lstat, realpath } from "node:fs/promises";
 import type { Stats } from "node:fs";
-import { createHmac, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { OpenMembraneError, SecretDetector } from "@openmembrane/core";
 import type { MemorySource } from "@openmembrane/core";
 import { readBoundedFile } from "./boundedFileRead";
@@ -13,6 +13,16 @@ const shaPattern = /^[a-f0-9]{40,64}$/;
 // secret that is never stored keeps them from acting as an offline oracle for redacted secrets.
 const contentDigestKey = randomBytes(32);
 const contentDigest = (content: string | Buffer): string => createHmac("sha256", contentDigestKey).update(content).digest("hex");
+const gitBlobId = (content: Buffer, objectId: string): string =>
+  createHash(objectId.length === 64 ? "sha256" : "sha1").update(`blob ${content.length}\0`).update(content).digest("hex");
+// Compare raw bytes (and their LF form, for autocrlf checkouts) with the snapshot blob in-process:
+// `git status` would run repository-configured clean/process filters to hash modified files.
+const matchesBlob = (content: Buffer, objectId: string | undefined): boolean => {
+  if (!objectId) return false;
+  if (gitBlobId(content, objectId) === objectId) return true;
+  const normalized = Buffer.from(content.toString("latin1").replace(/\r\n/g, "\n"), "latin1");
+  return normalized.length !== content.length && gitBlobId(normalized, objectId) === objectId;
+};
 export const repositoryScanLimits = { files: 100, fileBytes: 64 * 1024, totalBytes: 1024 * 1024, treeBytes: 16 * 1024 * 1024 } as const;
 export interface RepositoryPreviewFile {
   path: string;
@@ -147,15 +157,10 @@ export class RepositoryScanner {
       runList(["ls-files", "--cached", "-z", "--full-name"]),
       runList(["ls-files", "--others", "--exclude-standard", "-z", "--full-name"]),
     ]);
-    const statusResult = await this.runner.run({
-      // core.fsmonitor can name a hook executable; scanning must never run project-configured code.
-      executable: "git", args: ["-c", "core.fsmonitor=false", "status", "--porcelain", "-z", "--untracked-files=all"],
-      cwd: gitRoot, timeoutMs: 30_000, maxBufferBytes: repositoryScanLimits.treeBytes,
-    });
-    if (statusResult.exitCode !== 0) throw scanError();
-    const modifiedPaths = new Set(statusResult.stdout.split("\0").filter(Boolean).map(record => {
-      const repoPath = record.slice(3);
-      return prefix && repoPath.startsWith(`${prefix}/`) ? repoPath.slice(prefix.length + 1) : repoPath;
+    // ls-tree reads objects only; it never runs filters, hooks or fsmonitor.
+    const snapshotBlobs = new Map((await runList(["ls-tree", "-r", "-z", "--full-tree", snapshot])).flatMap(record => {
+      const match = record.match(/^\d+ blob ([a-f0-9]+)\t([\s\S]+)$/);
+      return match ? [[match[2]!, match[1]!] as const] : [];
     }));
     const untracked = new Set(untrackedPaths);
     const files: RepositoryPreviewFile[] = [];
@@ -168,13 +173,12 @@ export class RepositoryScanner {
         omitted++;
         continue;
       }
-      const file = await this.readWorkingFile(path, maxFileBytes, !untracked.has(repoPath), modifiedPaths.has(path) || untracked.has(repoPath));
-      if (!file) continue;
       const tracked = !untracked.has(repoPath);
-      const modified = modifiedPaths.has(path) || !tracked;
+      const file = await this.readWorkingFile(path, maxFileBytes, tracked, tracked ? snapshotBlobs.get(repoPath) ?? null : null);
+      if (!file) continue;
       files.push({
         path, size: Buffer.byteLength(file.content, "utf8"), contentHash: file.contentHash,
-        tracked, modified, category: fileCategory(path),
+        tracked, modified: file.modified, category: fileCategory(path),
       });
     }
     return { files, omitted };
@@ -184,7 +188,8 @@ export class RepositoryScanner {
     path: string,
     maxFileBytes = repositoryScanLimits.fileBytes,
     trackedHint?: boolean,
-    modifiedHint?: boolean,
+    snapshotBlobHint?: string | null,
+    snapshot = "HEAD",
   ): Promise<RepositoryWorkingFile | undefined> {
     if (!(await this.allowed())(path) || path.includes("\0") || path.split(/[\\/]/).some(part => part === "." || part === "..")) return undefined;
     const root = await realpath(resolve(this.root));
@@ -195,7 +200,7 @@ export class RepositoryScanner {
     };
     if (!within(fullPath)) return undefined;
     try {
-      return await this.readContainedFile(path, root, fullPath, within, maxFileBytes, trackedHint, modifiedHint);
+      return await this.readContainedFile(path, root, fullPath, within, maxFileBytes, trackedHint, snapshotBlobHint, snapshot);
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code === "ENOENT" || code === "ENOTDIR" || code === "EACCES" || code === "EPERM" || code === "EIO") return undefined;
@@ -210,7 +215,8 @@ export class RepositoryScanner {
     within: (candidate: string) => boolean,
     maxFileBytes: number,
     trackedHint: boolean | undefined,
-    modifiedHint: boolean | undefined,
+    snapshotBlobHint: string | null | undefined,
+    snapshot: string,
   ): Promise<RepositoryWorkingFile | undefined> {
     let current = root;
     let component: Stats | undefined;
@@ -237,13 +243,16 @@ export class RepositoryScanner {
       if (ignored.exitCode === 0) return undefined;
       if (ignored.exitCode !== 1) throw scanError();
     }
-    const status = tracked && modifiedHint === undefined
-      ? await this.run("git", ["--literal-pathspecs", "-c", "core.fsmonitor=false", "status", "--porcelain", "--", path]) : undefined;
-    if (status && status.exitCode !== 0) throw scanError();
+    let snapshotBlob = snapshotBlobHint ?? undefined;
+    if (tracked && snapshotBlobHint === undefined) {
+      const entry = await this.run("git", ["--literal-pathspecs", "ls-tree", "-z", snapshot, "--", path]);
+      if (entry.exitCode !== 0) throw scanError();
+      snapshotBlob = entry.stdout.match(/^\d+ blob ([a-f0-9]+)\t/)?.[1];
+    }
     return {
       path, content, size: buffer.length,
       contentHash: contentDigest(buffer),
-      tracked, modified: modifiedHint ?? (!tracked || (status?.stdout.length ?? 0) > 0),
+      tracked, modified: !tracked || !matchesBlob(buffer, snapshotBlob),
       category: fileCategory(path),
     };
   }
@@ -287,7 +296,8 @@ export class RepositoryScanner {
     const projectRoot = await realpath(resolve(this.root));
     const projectPath = relative(gitRoot, projectRoot).split(sep).filter(Boolean).join("/");
     const repositoryPath = projectPath ? `${projectPath}/${path}` : path;
-    const result = await this.run("git", ["show", `${snapshot}:${repositoryPath}`]);
+    // cat-file never applies textconv or other attribute-driven conversions.
+    const result = await this.run("git", ["cat-file", "blob", `${snapshot}:${repositoryPath}`]);
     return result.exitCode !== 0 || result.stdout.includes("\0") ? undefined : result.stdout;
   }
 
