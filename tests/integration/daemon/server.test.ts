@@ -142,8 +142,9 @@ describe("daemon HTTP protocol", { timeout: process.platform === "win32" ? 15_00
     expect((await call("revokeKnowledgeGateRule", { ruleId: replacement.rule.id, reason: "Obsolete." })).rule.status).toBe("revoked");
     await expect(api.call("revokeKnowledgeGateRule", { ruleId: "rule_missing", reason: "Gone." }))
       .rejects.toMatchObject({ code: "KNOWLEDGE_GATE_RULE_NOT_FOUND" });
-    // GitHub configure is covered separately with the CommandRunner seam.
-    expect([...covered].sort()).toEqual(Object.keys(endpoints).filter((name) => name !== "configureGitHubTeamMode").sort());
+    // GitHub endpoints are covered separately with the CommandRunner seam.
+    const githubEndpoints = new Set(["configureGitHubTeamMode", "getGitHubTeamOnboarding", "listGitHubRepositories", "validateGitHubRepository", "connectGitHubTeam"]);
+    expect([...covered].sort()).toEqual(Object.keys(endpoints).filter((name) => !githubEndpoints.has(name)).sort());
   });
 
   it("requires the token on every endpoint except data-free health", async () => {

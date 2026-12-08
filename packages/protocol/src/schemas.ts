@@ -301,6 +301,71 @@ export const configureGitHubTeamResponseSchema = z.discriminatedUnion("kind", [
 export const collaborationStatusRequestSchema = projectRequestSchema;
 export const collaborationStatusResponseSchema = z.object({
   mode: z.enum(collaborationModes), repository: repositorySchema.optional(),
+  repositoryInitialized: z.boolean().optional(),
   proposals: z.object({ proposed: count, active: count, rejected: count, syncFailed: count, conflict: count }),
   retries: z.array(z.object({ memoryId: text, attempts: count, nextAttemptAt: text })),
 });
+const toolStatusSchema = z.object({ available: z.boolean(), version: text.optional() });
+export const githubTeamOnboardingRequestSchema = projectRequestSchema;
+export const githubTeamOnboardingResponseSchema = z.object({
+  host: text,
+  projectId: text,
+  gh: toolStatusSchema,
+  git: toolStatusSchema,
+  authenticated: z.boolean(),
+  account: text.optional(),
+  connection: z.object({ repository: repositorySchema, repositoryInitialized: z.boolean() }).optional(),
+  unresolvedProposals: count,
+  loginCommand: text,
+});
+export const listGitHubRepositoriesRequestSchema = projectRequestSchema.extend({
+  query: z.string().max(200).optional(),
+  page: z.number().int().positive().max(1_000).optional(),
+});
+export const listGitHubRepositoriesResponseSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("listed"),
+    repositories: z.array(z.object({ owner: text, name: text, archived: z.boolean(), canPush: z.boolean() })),
+    page: z.number().int().positive(),
+    nextPage: z.number().int().positive().optional(),
+    complete: z.boolean(),
+  }),
+  z.object({
+    kind: z.literal("rejected"),
+    code: z.enum(["GITHUB_CLI_UNAVAILABLE", "GITHUB_AUTH_REQUIRED", "GITHUB_RATE_LIMITED", "GITHUB_REPOSITORY_LIST_FAILED"]),
+    message: text,
+  }),
+]);
+const repositoryValidationCodes = [
+  "GITHUB_REPOSITORY_REFERENCE_INVALID", "GITHUB_REPOSITORY_UNAVAILABLE", "GITHUB_REPOSITORY_NOT_PRIVATE",
+  "GITHUB_REPOSITORY_ARCHIVED", "GITHUB_REPOSITORY_READ_ONLY", "GITHUB_REPOSITORY_NOT_EMPTY",
+  "GITHUB_REPOSITORY_INCOMPATIBLE", "GITHUB_PROJECT_ID_MISMATCH", "GITHUB_RATE_LIMITED",
+] as const;
+export const validateGitHubRepositoryRequestSchema = projectRequestSchema.extend({ repository: text.max(500) });
+export const validateGitHubRepositoryResponseSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("valid"), repository: repositorySchema, state: z.enum(["empty", "initialized"]) }),
+  z.object({
+    kind: z.literal("invalid"),
+    code: z.enum(repositoryValidationCodes),
+    message: text,
+    localProjectId: text.optional(),
+    repositoryProjectId: text.optional(),
+  }),
+]);
+export const connectGitHubTeamRequestSchema = projectRequestSchema.extend({
+  repository: z.object({ host: z.literal("github.com").optional(), owner: text, name: text }),
+  confirmReplace: z.boolean().optional(),
+});
+export const connectGitHubTeamResponseSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.enum(["connected", "unchanged"]), config: collaborationConfigSchema }),
+  z.object({
+    kind: z.literal("rejected"),
+    code: z.enum([
+      "GITHUB_CONFIGURATION_INVALID", "GITHUB_CLI_UNAVAILABLE", "GITHUB_AUTH_REQUIRED",
+      "GITHUB_REPOSITORY_NOT_INITIALIZED", "GITHUB_CHECKOUT_FAILED",
+      "GITHUB_REPLACE_CONFIRMATION_REQUIRED", "GITHUB_UNRESOLVED_PROPOSALS",
+      ...repositoryValidationCodes,
+    ]),
+    message: text,
+  }),
+]);

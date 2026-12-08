@@ -94,7 +94,11 @@ export function createManifestFile(input: {
   };
 }
 
-export function validateProjectFile(content: string, projectId: string): ValidationResult<RepositoryProjectFile> {
+export type ProjectFileValidationResult =
+  | { kind: "valid"; value: RepositoryProjectFile }
+  | { kind: "quarantined"; reason: string; repositoryProjectId?: string };
+
+export function validateProjectFile(content: string, projectId: string): ProjectFileValidationResult {
   const parsed = parseObject(content, "Repository metadata is not valid JSON.");
   if (parsed.kind === "quarantined") {
     return parsed;
@@ -110,8 +114,11 @@ export function validateProjectFile(content: string, projectId: string): Validat
   if (value.schemaVersion !== repositorySchemaVersion) {
     return { kind: "quarantined", reason: "Unsupported repository schema version." };
   }
+  if (value.projectId.trim() === "") {
+    return { kind: "quarantined", reason: "Repository metadata has an invalid format." };
+  }
   if (value.projectId !== projectId) {
-    return { kind: "quarantined", reason: "Project ID does not match the configured project." };
+    return { kind: "quarantined", reason: "Project ID does not match the configured project.", repositoryProjectId: value.projectId };
   }
 
   return { kind: "valid", value: value as unknown as RepositoryProjectFile };
