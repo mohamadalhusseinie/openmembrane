@@ -321,6 +321,22 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
     expect(await missing()).toMatch(/^\?[a-f0-9]+$/m);
   });
 
+  it("never runs a configured fsmonitor hook while previewing the working tree", async () => {
+    // Some hosts inject `core.fsmonitor=false` through GIT_CONFIG_*; clear it so the hook is live.
+    vi.stubEnv("GIT_CONFIG_COUNT", "0");
+    vi.stubEnv("GIT_CONFIG_PARAMETERS", "");
+    const { root, git, sha } = await fixture();
+    const marker = join(root, "fsmonitor-ran");
+    const hook = join(root, "fsmonitor.sh");
+    await writeFile(hook, `#!/bin/sh\necho ran >> '${marker.replace(/\\/g, "/")}'\nprintf '2\\0/'\n`, { mode: 0o755 });
+    await git("config", "core.fsmonitor", hook.replace(/\\/g, "/"));
+    await git("status", "--short");
+    await expect(stat(marker)).resolves.toBeDefined();
+    await rm(marker);
+    await new RepositoryScanner(root, new ExecFileCommandRunner()).previewFiles(sha);
+    await expect(stat(marker)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
   it("analyses committed content only when the snapshot source is chosen explicitly", async () => {
     const { state, root, run, extract } = await fixture();
     await writeFile(join(root, "rules.ts"), "export const maxOrderQuantity = 999;\n");

@@ -206,7 +206,9 @@ snapshot and blame queries
 treat selected paths as literal filenames, and the untracked-file ignore
 recheck bypasses the index, so a name such as `docs/[ab].md` cannot match a
 different tracked file and skip the ignore check or lose its attribution.
-Every scanner Git command also runs with `GIT_ALLOW_PROTOCOL=none` (which
+Every scanner Git command also runs with `-c core.fsmonitor=false`, because
+`git ls-files` would otherwise invoke a configured fsmonitor hook when the
+index carries saved fsmonitor state. It also runs with `GIT_ALLOW_PROTOCOL=none` (which
 takes precedence over all `protocol.*` configuration, including per-protocol
 allowances), `GIT_NO_LAZY_FETCH=1` and `-c protocol.allow=never`, so a
 partial (promisor) clone never lazily fetches a missing object: no remote,
