@@ -318,6 +318,11 @@ usage instructions and stored memories.
 
 ## Existing project bootstrap
 
+For a step-by-step walkthrough of the full onboarding workflow, including
+GitHub Team boundaries and Review UI accessibility, see
+[Onboarding an Existing Project](docs/repository-bootstrap.md). This section is
+the reference for setup, flags, outcomes and exit codes.
+
 OpenMembrane can propose knowledge from an existing project's committed code
 and documentation, including implemented business constraints, architecture,
 and explicit conventions. The first MCP rules/context retrieval includes a
@@ -436,8 +441,10 @@ response is capped at 2,048 output tokens, and three explicit retries are
 allowed. The Git tree listing has a separate 16 MiB
 metadata limit; exceeding it fails the scan explicitly rather than reporting a
 partial listing as complete. Recognized secret filenames, lockfiles, common
-generated/vendor directories, symlinks, binaries, ignored files and out-of-root
-paths are excluded; detected secrets are redacted before extraction. Selected
+generated/vendor directories, symlinks, binaries, ignored untracked files and
+out-of-root paths are excluded; tracked files that match ignore patterns remain
+eligible, so leave them out of the selection if they must not be sent. Detected
+secrets are redacted before extraction. Selected
 working-tree contents are hash-checked again immediately before provider egress.
 Skipped counts make these limits visible.
 This is a bounded initial assessment, not an exhaustive repository audit.
@@ -604,6 +611,7 @@ npm run build
 
 - [Setup guides](docs/setup/) — per-tool installation for OpenCode, Claude Code, Codex, VS Code/Copilot and Cursor
 - [Daemon Protocol](docs/daemon-protocol.md) — transport, authentication and lifecycle
+- [Onboarding an Existing Project](docs/repository-bootstrap.md) — complete repository bootstrap workflow, limits and Team boundaries
 - [Knowledge Gate](docs/knowledge-gate.md) — committed PR-gate snapshot schema, approval, base-revision loading, and the core change-evaluation contract
 - [Architecture](docs/architecture.md) — pipeline design, type schemas, MCP tool surface, package dependencies
 - [Security and Privacy](docs/security-and-privacy.md) — secret handling, data storage rules, LLM usage policy
