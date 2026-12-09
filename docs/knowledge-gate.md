@@ -1,0 +1,274 @@
+# Knowledge Gate Snapshot
+
+The knowledge gate snapshot is the committed, reviewable set of project rules
+that a pull-request knowledge gate may evaluate. It is distinct from the local
+memory store and from [static exports](../README.md#static-fallback-files):
+memories never enter the snapshot unless a person explicitly approves them.
+
+This document defines snapshot schema version 1, the commands that read and
+change it, and the core evaluation contract that judges a change against it.
+The evaluation contract is a library API in `@openmembrane/core`; no CLI
+command or GitHub check runs it yet (see [Evaluating Changes](#evaluating-changes)).
+
+## Source Of Truth
+
+- The snapshot lives at `openmembrane/knowledge-gate.json` in the repository
+  and is changed through normal commits and pull-request review.
+- Only `openmembrane gate approve|revoke|supersede` (or the matching daemon
+  endpoints) write it. `remember`, candidate approval, ingestion, GitHub Team
+  sync, and `openmembrane export` never create or modify it.
+- Every write is local: the daemon writes the file in the project directory
+  and never commits or pushes it. Commit the change yourself so it is
+  reviewed like any other change. In Local Private mode no provider is
+  contacted. In [GitHub Team mode](deployment-modes.md#github-team),
+  `gate approve` first refreshes shared memory from the team repository (the
+  same pre-read refresh as retrieval) so it approves the current memory; it
+  never writes the snapshot to that repository. `revoke`, `supersede`, and
+  `gate validate` never contact a provider.
+- A gate must load the snapshot from the pull request's **base revision**, not
+  from the pull request head, so a change cannot approve the rules that judge
+  it. Snapshot edits take effect only after they merge into the base branch.
+
+## Schema Version 1
+
+```json
+{
+  "schemaVersion": 1,
+  "rules": [
+    {
+      "id": "rule_…",
+      "revision": 1,
+      "status": "active",
+      "sourceMemoryId": "mem_…",
+      "type": "forbidden_pattern",
+      "content": "Do not call console.log in production code.",
+      "scope": "frontend",
+      "paths": ["src/**"],
+      "level": "enforceable",
+      "assertion": { "kind": "forbidden_regex", "pattern": "console\\.log\\(", "flags": "i" },
+      "approval": {
+        "approvedAt": "2026-05-08T00:00:00.000Z",
+        "enforcementApprovedAt": "2026-05-08T00:00:00.000Z"
+      },
+      "history": [{ "revision": 1, "change": "created", "at": "2026-05-08T00:00:00.000Z" }]
+    }
+  ]
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `schemaVersion` | Must be `1`. Any other version is rejected as unsupported. |
+| `id` | Stable `rule_` identifier, unique within the snapshot. |
+| `revision` | Increments on every update, supersession, or revocation; equals the last `history` entry. |
+| `status` | `active`, `superseded`, or `revoked`. Only `active` rules are evaluated. |
+| `sourceMemoryId` | ID of the approved memory. At most one active rule per memory. |
+| `type` | `coding_rule`, `architecture_decision`, `known_gotcha`, `testing_rule`, `deployment_rule`, `security_rule`, `forbidden_pattern`, or `domain_knowledge`. Project facts and session summaries are not gate rules. |
+| `content` | Approved rule text, copied from the memory. Must be non-empty, trimmed, within the memory content limit, and secret-free. Active rules must not duplicate each other's content. |
+| `scope` | Memory scope (for example `global`, `frontend`). |
+| `paths` | Sorted, unique repository-relative glob patterns using `/`; no absolute paths or empty, `.` or `..` segments. Empty means the whole repository. |
+| `level` | `advisory` (default) or `enforceable`. |
+| `assertion` | Optional verifiable check. Version 1 supports `forbidden_regex` with a `pattern` (max 500 characters) and optional `flags` from `imsu`. Required for `enforceable` rules. |
+| `approval` | `approvedAt`, plus `enforcementApprovedAt` only for enforceable rules. |
+| `supersededBy` | Replacement rule ID in the same snapshot; present only on superseded rules. Chains must not cycle. |
+| `history` | Ordered revision records: `revision`, `change` (`created`, `updated`, `superseded`, `revoked`), UTC `at`, optional `reason` (max 500 characters, required for revocation). |
+
+Unknown fields are rejected at every level. The file is written
+deterministically (rules sorted by ID, fixed key order, two-space indentation,
+trailing newline) so revisions produce small, reviewable diffs.
+
+## Privacy
+
+Approval copies only the fields above. Session IDs, source excerpts, content
+hashes, confidence, tags, and timestamps from the memory store are never
+written. Secret and confidential memories, superseded memories, and content
+or reasons that contain credentials are rejected, so the committed file never
+carries data that local exports would exclude by default.
+
+## Approving And Revising Rules
+
+```sh
+openmembrane gate approve <memoryId> [--paths <a,b>] [--preview]
+openmembrane gate approve <memoryId> --enforceable --forbidden-regex <pattern> [--regex-flags <imsu>]
+openmembrane gate revoke <ruleId> --reason "Obsolete after the migration"
+openmembrane gate supersede <ruleId> --replacement-id <ruleId> [--reason <text>]
+```
+
+- Rules are **advisory by default**. Advisory rules may carry an assertion but
+  never block a pull request.
+- `--enforceable` is never inferred from memory type, content, or an assertion;
+  it requires the flag plus an explicit, valid `--forbidden-regex` assertion.
+- Approving a memory that already has an active rule restates the whole rule
+  and records an `updated` revision. Omitted options reset to defaults
+  (advisory, unscoped, no assertion) instead of inheriting earlier values.
+  Re-approving identical fields reports `unchanged` and writes nothing.
+- `revoke` and `supersede` keep the rule and its history in the file with a new
+  revision, so reviewers see what changed and why. Revoked or superseded rules
+  cannot be revised; approve a new rule instead. To replace a rule whose memory
+  was superseded, approve the replacement memory and then supersede the old rule.
+- `--preview` returns the would-be file without writing it.
+- If the existing file is invalid or uses an unsupported schema version, every
+  mutation fails with `KNOWLEDGE_GATE_INVALID` and leaves the file untouched.
+
+These commands run through the local daemon (see
+[Daemon Protocol](daemon-protocol.md)); they read the memory from the project
+store and write only `openmembrane/knowledge-gate.json`.
+
+## Loading The Baseline
+
+`openmembrane gate validate` reads the snapshot without the daemon or the
+memory store, so it works in CI and in local-only setups:
+
+```sh
+openmembrane gate validate --ref "$BASE_SHA" --output json   # CI: pinned base revision
+openmembrane gate validate                                    # working tree file
+openmembrane gate validate --file path/to/knowledge-gate.json
+```
+
+`--ref` reads `openmembrane/knowledge-gate.json` from that commit's tree,
+resolved from the repository root whatever the current subdirectory, and
+ignores working-tree and pull-request-head edits. In CI, pass the pull request
+base SHA and make sure that commit is fetched.
+
+This release provides the base-revision loader only. No OpenMembrane CI
+workflow or GitHub check calls it yet: pull-request evaluation and the
+opt-in GitHub Actions integration are later stories of the PR knowledge gate
+epic. Until then, a repository can run the command above in its own workflow.
+
+| Exit code | Status | Meaning |
+| --- | --- | --- |
+| `0` | `loaded` | The snapshot is valid; the report lists active, enforceable, and advisory rule counts. |
+| `1` | `invalid` | Malformed JSON, schema violations, an unsupported `schemaVersion`, or an unreadable/unknown revision. Issues are printed with JSON paths. |
+| `2` | `absent` | No snapshot exists at that revision or path. |
+
+Invalid and absent are distinct non-passing outcomes: a gate must never treat
+either as "no violations". Whether an absent snapshot skips or fails the gate
+is the caller's decision.
+
+## Evaluating Changes
+
+`evaluateKnowledgeGate` in `@openmembrane/core` compares a change against a
+loaded baseline. It is provider-neutral (no GitHub types or API calls),
+read-only (it never touches the memory store, the snapshot file, or approved
+memory, and never treats the change as new knowledge), and works without an
+external model. The `check-pr` CLI and the GitHub check that will call it are
+later stories of the PR knowledge gate epic.
+
+### Input
+
+- `baseline` from `loadKnowledgeGateBaseline`, read from the base revision,
+  and `baselineRevision`, the revision it was read from. It must equal the
+  change set's `baseRevision`; otherwise the evaluation is
+  `unable_to_evaluate` (`baseline_revision_mismatch`).
+- `changeSet`: `baseRevision`, `headRevision`, and `files`. Each file has a
+  repository-relative `path` (the old path for deletions), `status`
+  (`added`, `modified`, `deleted`, `renamed`, `copied`), `previousPath` for
+  renames and copies, optional `binary` and `generated` flags, an optional
+  `noTextChanges` assertion, and `hunks` with numbered `added`, `removed`,
+  and `context` lines. Set `noTextChanges: true` only when the file's
+  content is known to be unchanged (mode-only change, pure rename or copy,
+  or new empty file); a non-deleted text file with no hunks and no assertion
+  is treated as an omitted patch. The change set is validated first;
+  inconsistent hunk counts, line numbers, or coordinates (a start of `0` is
+  only valid for an empty side, and the absent side of an added or deleted
+  file must start at `0`), hunks without any added or removed line, and hunks
+  that are out of order, overlap
+  on either side, or leave unequal unchanged gaps between sides (including
+  before the first hunk), are rejected, never repaired.
+- `parseUnifiedDiff(text, { baseRevision, headRevision })` builds a change set
+  from `git diff` output with the default `a/`/`b/` prefixes, including
+  quoted paths, renames, copies, deletions, mode changes, and binary markers.
+  It sets `noTextChanges` only from complete git metadata: a mode-only change
+  (`old mode` and `new mode` without an `index` line), a 100% similar rename
+  or copy (without an `index` line), or a new file pointing at the empty
+  blob. Other diff formats, any content before the first `diff --git`
+  header, and `---`/`+++` or rename/copy paths that disagree with the
+  `diff --git` line (checked for quoted and unquoted renames alike) are
+  rejected as unsupported.
+- Optional `scopes` restricts scoped rules (rules scoped `global` or
+  `unknown` always apply), `limits` overrides the bounds below, and
+  `evaluators` replaces the default evaluator list.
+
+### Rule Selection And Evaluation
+
+Only `active` rules are considered, in rule ID order. For each rule:
+
+1. **Applicability.** A rule is skipped with a reason (`scope_excluded`,
+   `no_matching_files`, `generated_files_only`, `no_content_changes`) when it
+   does not apply. Path patterns are anchored to the whole repository path:
+   `*` and `?` stay within one segment, `**` spans segments, and an empty
+   `paths` list matches every file. Matching runs in time linear in the path
+   and pattern lengths, so adversarial paths cannot stall selection. A renamed or copied file matches through
+   either its new or previous path.
+2. **Evaluator.** The first evaluator whose `supports(rule)` is true judges the
+   rule against the readable applicable files' hunks: changed lines plus the
+   bounded context the diff carries. Evaluators receive a deeply frozen copy
+   of the rule and a frozen file list, so they cannot alter approved
+   knowledge or the evaluated input. The default evaluator handles the
+   schema v1 `forbidden_regex` assertion: an *added* line matching the pattern
+   is a violation; removed lines never are, and a change with no added lines is
+   skipped (`no_added_lines`). Matching runs in a separate V8 context with a
+   one-second budget per rule; a pattern that exceeds it (for example through
+   catastrophic backtracking) makes the rule `unable_to_evaluate`
+   (`evaluation_timeout`).
+3. **Outcome.** Each rule result reports `skipped`, `compliant`,
+   `violations`, or `unable_to_evaluate`. Skipped rules are never reported as
+   compliant. A relevant rule is `unable_to_evaluate` when no evaluator
+   supports it (`no_evaluator`, for example an advisory rule without an
+   assertion), the evaluator's `supports` or `evaluate` throws or `evaluate`
+   returns a malformed result (`evaluator_error`), or an applicable file
+   could not be assessed (`unreadable_files`, listed in `unevaluatedPaths`):
+   binary, oversized, or omitted content, or a file renamed or copied into
+   the rule's paths from outside them, whose unchanged content is not in the
+   diff.
+
+### File Handling
+
+| Case | Coverage | Behavior |
+| --- | --- | --- |
+| Text change within limits | `text` | Evaluated. |
+| Deletion | `text` | Only removed lines exist, so added-content checks skip it. |
+| Pure rename or copy (`noTextChanges`) | `no_text_changes` | Matched by both paths; content checks skip it when both paths are in scope. Moving into a rule's paths from outside them is `unable_to_evaluate`. |
+| Mode-only change (`noTextChanges`) | `no_text_changes` | Does not make a rule applicable. |
+| Text file without hunks and without `noTextChanges` | `unavailable` | Treated as an omitted patch; applicable rules become `unable_to_evaluate`. |
+| Binary file | `binary` | Never evaluated; applicable rules become `unable_to_evaluate`. |
+| Oversized file (over 5,000 changed lines or a line over 2,000 characters by default) | `oversized` | As binary. |
+| Generated file (`generated: true`, set by the caller, including generated binaries) | `generated` | Excluded from evaluation and listed in `files`. |
+| More than 1,000 files by default | — | The whole evaluation is `unable_to_evaluate` (`too_many_files`). |
+| More than 100,000 hunk lines (added, removed, and context) by default | — | The whole evaluation is `unable_to_evaluate` (`too_many_lines`). |
+
+Every changed file appears in the result's `files` list with its coverage,
+so nothing is silently dropped.
+
+### Output
+
+`state` is:
+
+- `findings` when any rule produced a finding (other rules may still be
+  `unable_to_evaluate`; check `rules`);
+- `unable_to_evaluate` when there are no findings but a relevant rule could
+  not be assessed, or the whole input could not be evaluated (`reason`:
+  `baseline_absent`, `baseline_invalid`, `baseline_revision_mismatch`,
+  `unsupported_input` with `issues`, `too_many_files`, or `too_many_lines`);
+- `passed` otherwise, including when no rule applies.
+
+Each finding carries a stable `finding_` ID (derived from the rule ID and
+revision, evaluator, location, and evidence), the rule ID, revision, source
+memory ID, type, and level, `severity`, `evaluator`, `location`, a short
+source-free `evidence` description, `rationale` (the approved rule text), and
+`remediation`. A `line` location is used only when the line is an added line
+in the diff; otherwise the finding is attached to the `file` or, without a
+trustworthy file, the whole `change_set`. Findings never quote changed source
+lines: evaluator-provided `evidence` and `remediation` text that repeats a
+diff line (8 or more characters), matches the secret detector, or exceeds
+500 characters is replaced with a generic message. Evaluator-provided
+`reason` values in rule results are kept only when they are short
+snake_case codes; anything else is reported as `unspecified`. `severity` is `error` only for an `enforceable` rule judged by a
+deterministic evaluator and `warning` otherwise; deciding whether a finding
+blocks a check, and formatting it for people, is left to callers.
+
+## Migration
+
+Version 1 is the first schema. Future versions will be introduced explicitly;
+an older OpenMembrane that encounters a newer `schemaVersion` reports the
+snapshot as invalid and asks you to upgrade rather than guessing at its meaning.

@@ -249,6 +249,7 @@ class FailOnceProposalStore implements CollaborationStore {
   saveCheckpoint(checkpoint: import("@openmembrane/core").CollaborationCheckpoint) {
     return this.store.saveCheckpoint(checkpoint);
   }
+  deleteCheckpoint(projectId: string) { return this.store.deleteCheckpoint(projectId); }
 }
 
 function commandKey(executable: string, args: readonly string[]): string {
@@ -265,7 +266,7 @@ function repositoryView(input: { isPrivate: boolean; defaultBranch?: string | nu
     stdout: JSON.stringify({
       nameWithOwner: "team/project-memory",
       isPrivate: input.isPrivate,
-      defaultBranch: input.defaultBranch === null ? null : { name: input.defaultBranch ?? "main" },
+      defaultBranchRef: input.defaultBranch === null ? null : { name: input.defaultBranch ?? "main" },
       url: "https://github.example.test/team/project-memory",
     }),
     stderr: "",
@@ -320,7 +321,7 @@ function addGitHubChecks(runner: ExpectedCommandRunner, view: CommandResult): vo
   runner.respond("gh", ["auth", "status", "--hostname", "github.example.test"], success());
   runner.respond(
     "gh",
-    ["repo", "view", "github.example.test/team/project-memory", "--json", "nameWithOwner,isPrivate,defaultBranch,url"],
+    ["repo", "view", "github.example.test/team/project-memory", "--json", "nameWithOwner,isPrivate,defaultBranchRef,url"],
     view,
   );
 }
@@ -678,7 +679,7 @@ describe("GitHubTeamService.configure", () => {
     runner.respondSequence("gh", ["auth", "status", "--hostname", "github.example.test"], [success(), success()]);
     runner.respondSequence(
       "gh",
-      ["repo", "view", "github.example.test/team/project-memory", "--json", "nameWithOwner,isPrivate,defaultBranch,url"],
+      ["repo", "view", "github.example.test/team/project-memory", "--json", "nameWithOwner,isPrivate,defaultBranchRef,url"],
       [repositoryView({ isPrivate: true }), repositoryView({ isPrivate: true })],
     );
     const checkoutPath = join(storageDir, "collaboration", "repos", "project-a");
@@ -794,6 +795,34 @@ describe("GitHubTeamService proposal publication", () => {
     });
 
     expect(runner.commands.map((command) => command.args.join(" "))).not.toContain(expect.stringContaining("pr edit 42"));
+  });
+
+  it("does not reuse a pull request number recorded for a previously connected repository", async () => {
+    const storageDir = await createStorageDir();
+    const runner = new class extends PublicationRunner {
+      override async run(command: Command): Promise<CommandResult> {
+        if (command.executable === "gh" && command.args[0] === "pr" && command.args[1] === "view") {
+          this.commands.push(command);
+          return { exitCode: 0, stdout: JSON.stringify({ number: 42, url: "https://github.example.test/team/project-memory/pull/42", state: "OPEN", mergeCommit: null, closedBy: null }), stderr: "" };
+        }
+        return super.run(command);
+      }
+    }(githubProjectConfig(storageDir).checkoutPath);
+    const { service, collaborationStore } = createService(storageDir, runner);
+    await collaborationStore.saveProjectConfig(githubProjectConfig(storageDir));
+    await collaborationStore.saveProposal({
+      ...existingOpenProposal(),
+      state: "sync_failed",
+      review: { ...existingOpenProposal().review!, url: "https://github.com/team/old-memory/pull/42" },
+      retry: { status: "scheduled", attempts: 1, nextAttemptAt: "2026-09-12T11:00:00.000Z" },
+    });
+
+    await expect(service.updateProposal("mem_1", acceptedMemory())).resolves.toMatchObject({
+      kind: "published",
+      proposal: { review: { url: "https://github.example.test/team/project-memory/pull/1" } },
+    });
+    const commands = runner.commands.map((command) => command.args.join(" "));
+    expect(commands.filter((command) => command.startsWith("pr view 42") || command.startsWith("pr edit 42"))).toEqual([]);
   });
 
   it("serializes concurrent publications for the same checkout", async () => {
@@ -1336,7 +1365,16 @@ describe("GitHubTeamService refreshBeforeRetrieval", () => {
     const { service, collaborationStore, memoryStore } = createService(storageDir, runner);
     await collaborationStore.saveProjectConfig(githubProjectConfig(storageDir));
     await memoryStore.save({ ...acceptedMemory({ id: "mem_old", content: "Use pnpm for package management." }), source: { kind: "import", tool: "github" } });
-    await memoryStore.save(acceptedMemory({ id: "mem_new", content: "Use yarn for package management." }));
+    const repository = {
+      runId: "run_1", evidenceClassification: "documented_intent" as const, filePath: "package.json", startLine: 2, endLine: 2,
+      snapshotCommit: "a".repeat(40), observedAt: configuredAt, evidenceHash: "b".repeat(64), userEditedAt: configuredAt,
+      attribution: "line_history" as const, historyStatus: "available" as const, commits: [],
+      pullRequestStatus: "not_requested" as const, pullRequests: [],
+    };
+    await memoryStore.save({
+      ...acceptedMemory({ id: "mem_new", content: "Use yarn for package management." }),
+      source: { kind: "import", tool: "repository-bootstrap", repository },
+    });
     await memoryStore.supersede("project-a", "mem_new");
     await collaborationStore.saveProposal({
       ...existingOpenProposal(),
@@ -1347,7 +1385,7 @@ describe("GitHubTeamService refreshBeforeRetrieval", () => {
     await service.refreshBeforeRetrieval("project-a");
 
     await expect(memoryStore.list("project-a")).resolves.toEqual([
-      expect.objectContaining({ id: "mem_new", status: "active", source: { kind: "import", tool: "github" } }),
+      expect.objectContaining({ id: "mem_new", status: "active", source: { kind: "import", tool: "github", repository } }),
     ]);
     await expect(memoryStore.findById("project-a", "mem_old")).resolves.toMatchObject({ status: "superseded" });
     await expect(collaborationStore.getProposal("project-a", "mem_new")).resolves.toMatchObject({ state: "active" });

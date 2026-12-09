@@ -170,7 +170,111 @@ Future implementations:
 
 The core must not hardwire a single LLM provider.
 
-Note: The extractor is only used by CLI/daemon ingestion. The primary `remember` tool bypasses extraction entirely — the AI tool does the extraction and provides structured content directly.
+The extractor is used by CLI/daemon transcript ingestion and consented
+repository bootstrapping. The primary `remember` tool bypasses extraction
+entirely — the AI tool provides structured content directly.
+
+### Repository bootstrap
+
+The daemon-owned `RepositoryBootstrapService` previews a bounded set of eligible
+files from the current working tree (the default) or, when explicitly chosen,
+committed `HEAD` through `RepositoryScanner`. Working-tree discovery uses
+`git ls-files` for tracked files and `--others --exclude-standard` for
+untracked files, so nested `.gitignore`, `.git/info/exclude` and global
+excludes apply; deleted or unreadable files are omitted. A custom OpenMembrane
+storage directory inside the project root is excluded like `.openmembrane/`
+(storage at the project root itself excludes every file, so nothing is scanned),
+and untracked files are re-checked against current ignore rules immediately
+before they are read for provider egress. Non-Git folders and
+repositories without commits are reported as a `prerequisite` with guidance
+and are never scanned. Evidence from modified or untracked files is marked
+`uncommitted` with a content hash and no blame or PR attribution. The selected OpenMembrane project may be a repository root
+or a nested monorepo component; Git snapshot paths are translated from the
+component-relative preview paths without expanding the selected project scope.
+Each plan binds the selected project-relative paths,
+content hashes, source, snapshot, budget, project and extractor configuration
+to a selection token. Acceptance requires both the current consent token and
+the selection token. Working-tree content is re-read and hash-checked before
+provider egress; changed selections must be previewed and confirmed again.
+The service reuses the configured `MemoryExtractor`
+with repository-specific prompts treating source as untrusted data and requiring
+an exact, small supporting excerpt. The service validates that excerpt against
+the redacted file. Repository chunking preserves original whitespace and
+newlines rather than normalizing paragraph separators, so each chunk remains
+an exact source substring. The service
+resolves line coordinates itself, obtains Git blame metadata,
+and optionally looks up associated merged PRs through `gh`. Provider-returned
+paths, commit IDs, dates and PR guesses are never trusted.
+Each finding must also classify its evidence as documented intent, observed
+implementation, or inference. That classification is retained with provenance
+and displayed during review; it describes the evidence, not stakeholder
+agreement or verified requirements.
+
+Candidates pass through `MemoryPipeline.processStructured` with `requireReview`.
+This disables automatic saving and supersession without bypassing safety,
+confidence or deduplication rules. Raw source and the transient excerpt are not
+persisted. `source.repository` retains file/line coordinates, the scanned commit,
+observation time, evidence-line commits/dates, merged PR references and explicit
+history/lookup status. It also keeps an `evidenceHash` — a SHA-256 fingerprint
+of the secret-redacted supporting lines — and `userEditedAt` once a user edits
+the proposal or memory. Approval copies this provenance into the memory entry.
+When candidates or memories are returned, `EvidenceFreshnessChecker` re-reads
+the evidence file from the current project working tree (confined to the
+canonical project root, refusing links, junctions, traversal and ineligible
+files) and adds a response-only `evidenceFreshness` of `unchanged`, `changed`,
+`missing` or `unavailable`. Freshness is never persisted. Both this checker and
+the scanner's working-tree reads allocate at most the size cap plus one byte,
+so a file growing after its size check cannot force an unbounded read.
+Approval recomputes conflicts against current active memory: a repository
+proposal is blocked only while a conflict still exists, and recorded links
+resolved by later edits are neither superseded locally nor sent as GitHub Team
+removals.
+User-rejected repository evidence has a durable disposition fingerprint over
+the snapshot, location, evidence hash and content, so replaying the same
+evidence does not resurrect it while changed file contents at the same
+location are proposed again.
+Approval rechecks repository proposals against active memories and blocks
+unresolved conflicts; bulk approval reports and skips them rather than
+superseding existing knowledge without a separate resolution.
+
+Each run receives a durable run ID, which lets the review UI filter its pending
+proposals separately from the ordinary candidate queue. The service supports
+explicit cancellation; an extractor's late result is discarded and completed
+file results remain pending for review. A manual retry starts a new run over the
+confirmed scope instead of resuming checkpoints; existing partial proposals
+remain associated with the earlier run and pass through normal deduplication
+and conflict checks. Users can also explicitly rerun a completed baseline;
+successful reruns do not consume the bounded failure-retry allowance. Each provider response is capped
+at 2,048 output tokens. Standard and explicitly confirmed expanded attempts
+are bounded to 400/800 candidate outputs and 5/10 minutes, respectively, and
+allow no more than three retries after failure. The UI polls durable file checkpoints
+while extraction is active; a time or output limit leaves partial proposals
+pending and reports the reason instead of implying a complete scan.
+
+The local bootstrap state is keyed by project ID, canonical project root and
+memory backend under `bootstrap/`. Root aliases share the same service instance,
+consent and checkpoints; Windows path identities are case-normalized. JSON and
+SQLite databases have separate scan lifecycles, so switching backends cannot
+reuse another database's checkpoints or interrupt its scan. It persists consent,
+snapshot, selected source and paths, content hashes, budget, processed-file
+checkpoints and counts. Bounded run summaries (outcome, coverage and candidate
+counts, limits, timestamps and a selection fingerprint, but no paths, source,
+prompts or responses) are kept per project root in
+`bootstrap/runs/<scope-hash>.json` for JSON or the `bootstrap_runs` table for
+SQLite, pruned to the newest 50 runs. Provider failures are classified into
+distinct outcomes (rate limit, timeout, unsupported capability, invalid output,
+provider error) from sanitized error metadata. The request awaits the bounded
+scan, but provider calls and the scan's Git reads run outside the daemon store queue.
+Admission, restart reconciliation, candidate persistence, diagnostics and
+checkpoints are serialized with other store operations so retrieval, status and
+review remain available during extraction without concurrent JSON writes. Sanitized provider diagnostics are buffered and flushed
+through that queue before successful or failed extraction returns.
+After a crash, bootstrap restores the terminal outcome from the current record
+if history still shows it as running. Runs without a terminal record become
+`interrupted` and require explicit retry, never an automatic rescan.
+Successful initial scans are not repeated; declined consent leaves
+session capture unchanged. Limits, setup and attribution caveats are documented
+in [Existing project bootstrap](../README.md#existing-project-bootstrap).
 
 ## Memory Candidate Schema
 
@@ -334,6 +438,7 @@ Audit event types:
 - `memory_saved`
 - `candidate_queued`
 - `candidate_rejected`
+- `candidate_updated` (a pending repository proposal was edited before review)
 - `memory_superseded`
 - `memory_updated`
 
@@ -375,7 +480,10 @@ array. Pending and superseded entries are never part of the retrieval set.
 The connected AI client decides how to use this grounding when generating its
 answer; stored memories cannot override system or user instructions. Retrieval
 is local and deterministic without external model calls. Lexical misses are
-measured separately; opt-in semantic/hybrid retrieval is deferred to #97.
+measured separately. Vector search is not implemented; the
+[vector search evaluation](design/vector-search-evaluation.md) recommends
+lexical normalization first and optional local embeddings only if a
+predefined, measurable adoption gate passes.
 
 MCP is the main tool-facing access layer for the MVP, but it is not the entire product.
 

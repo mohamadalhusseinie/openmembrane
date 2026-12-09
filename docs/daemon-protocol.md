@@ -33,7 +33,22 @@ for the retained tools and maintenance replacements.
 All CLI data commands accept `--project <id>` and
 `--output text|json|markdown`. Ingest retains its JSON default; context and
 management commands default to text. CLI failures exit nonzero and retain
-the daemon's safe error code and diagnostic ID.
+the daemon's safe error code and diagnostic ID. With `--output json`, a
+failure writes `{"error":{"code","message","diagnosticId","exitCode"}}` to
+stderr and leaves stdout empty. Client commands use these exit codes: `0`
+success, `1` unexpected failure (including request timeouts), `2` invalid
+usage or a policy refusal (for example `VALIDATION_ERROR`, `*_NOT_FOUND`,
+`SECRET_CANDIDATE`), `3` consent or confirmation required
+(`BOOTSTRAP_CONSENT_REQUIRED`), `4` prerequisite unavailable (daemon not
+running, `BOOTSTRAP_PREREQUISITE`, `EXTRACTION_CONFIG_ERROR`), `5` partial
+completion (a bootstrap run that reached a limit or completed with skipped
+files, or `candidates approve-all`
+with skipped candidates), and `6` a cancelled bootstrap run. Partial and
+cancelled results are still printed to stdout. The daemon returns
+`BOOTSTRAP_CONSENT_REQUIRED` for missing, stale, or changed consent and
+selection tokens or an unconfirmed expanded budget, and
+`BOOTSTRAP_PREREQUISITE` when no committed Git snapshot or enabled extractor
+is available; both use HTTP 422 like other validation refusals.
 Caller opt-outs (`OPENMEMBRANE_EXTRACTION_ENABLED=false` or
 `OPENMEMBRANE_EXTRACTION_PROVIDER=mock`) are carried to ingestion as
 `extractionEnabled: false`. The service then uses its local mock extractor
@@ -61,8 +76,166 @@ audit before retrying a mutation.
 | `export [--targets <a,b>] [--output-dir <path>] [--include-confidential] [--preview]` | `exportStaticMemoryFiles` |
 | `diagnostics [--severity <level>] [--code <code>] [--limit <n>]` | `getDiagnostics` |
 | `audit [--limit <n>]` | `listAuditLog` |
+| `team connect [--repo <owner/name\|url>] [--project <id>]` | `getGitHubTeamOnboarding`, `listGitHubRepositories`, `validateGitHubRepository`, `connectGitHubTeam` (interactive terminal only) |
 | `team configure --owner <owner> --repo <name> [--host <host>]` | `configureGitHubTeamMode` |
 | `team status` | `getCollaborationStatus` |
+| `bootstrap status [--source working_tree|snapshot]` | `getRepositoryBootstrapStatus` |
+| `bootstrap plan --files <paths> [--source working_tree|snapshot] [--budget standard|expanded]` | `planRepositoryBootstrap` |
+| `bootstrap accept` / `retry --consent-token <token> --selection-token <token> --files <paths>` | `decideRepositoryBootstrap` |
+| `bootstrap decline` | `decideRepositoryBootstrap` |
+| `bootstrap cancel --run-id <id>` | `cancelRepositoryBootstrap` |
+| `bootstrap runs [--limit <n>] [--run-id <id>]` | `listRepositoryBootstrapRuns` |
+| `gate approve <memoryId> [--paths <a,b>] [--enforceable --forbidden-regex <pattern> [--regex-flags <imsu>]] [--preview]` | `approveKnowledgeGateRule` |
+| `gate revoke <ruleId> --reason <text> [--preview]` | `revokeKnowledgeGateRule` |
+| `gate supersede <ruleId> --replacement-id <ruleId> [--reason <text>] [--preview]` | `supersedeKnowledgeGateRule` |
+
+`GET /v1/repository/bootstrap` accepts project routing fields and optional
+`source: working_tree|snapshot` (default `working_tree`; the plan and decision
+requests use the same default); it returns the eligible file preview for that
+source, file omissions, active `runId`, and `state` (`consent_required`,
+`declined`, `running`, `completed`, `failed`, `cancelled`),
+`consentToken` (bound to the source), optional `snapshotCommit`,
+`extractionDestination`, `canScan`, `message`, optional `prerequisite`
+(`git_repository` for a non-Git folder, `initial_commit` for a repository
+without commits; no files are listed or scanned and planning fails with
+`BOOTSTRAP_PREREQUISITE` and the same guidance), `scannedFiles`, `skippedFiles`, `pendingCount` and
+`rejectedCount`. Repository evidence may carry `uncommitted: true` when it came
+from a modified or untracked working-tree file; such evidence has
+`historyStatus: "unavailable"` and no commits. Preview file `contentHash`
+values are keyed per daemon process and are only meaningful within it.
+Counts describe the scan, not the current review queue. Running/completed status reports
+the scanned snapshot even when current `HEAD` has changed.
+`POST /v1/repository/bootstrap/plan` accepts a distinct selected path list,
+source and budget and returns a content-bound `selectionToken`, included paths,
+byte count and approximate token estimate. Standard limits are 100 files,
+64 KiB per file and 1 MiB total; expanded limits are 200 files, 128 KiB per
+file and 4 MiB total and require explicit confirmation.
+`POST` to `/v1/repository/bootstrap` accepts `decision: accept|decline|retry`,
+a matching `consentToken`, `selectionToken` and selected file list for
+acceptance/retry, and optional `lookupPullRequests: true`.
+The token binds the canonical project root, project ID, selected database
+backend/storage directory, current snapshot and daemon extractor configuration;
+stale consent fails safely. Acceptance starts a bounded synchronous scan and
+returns its final status. `POST /v1/repository/bootstrap/cancel` aborts an
+active run by ID; late provider output is discarded. Failed or cancelled scans
+preserve partial proposals and require an explicit retry, which creates a new
+run over the confirmed scope rather than resuming execution checkpoints.
+Declining, cancellation and completion are persisted.
+Status also includes optional `outcome` and `history` (`runCount`,
+`latestRun`, `activeBaselineMemories`, `pendingBaselineCandidates`).
+`outcome` is one of `findings`, `no_findings`, `all_filtered`, `partial`,
+`missing_provider`, `unsupported_capability`, `consent_refused`,
+`no_eligible_files`, `unreadable_files`, `changed_files`,
+`invalid_provider_output`, `rate_limited`, `timeout`, `provider_error`,
+`budget_exhausted`, `cancelled` or `interrupted`; failed decision errors
+carry the same value in `details.outcome` with the `runId` when a run exists.
+A scan with no readable selected files returns a `failed` status with
+`unreadable_files`; a scan that otherwise completes with both analysed and
+unreadable files returns `completed` with `partial`. A confirmed working-tree
+content hash mismatch aborts the scan with `changed_files`.
+`GET /v1/repository/bootstrap/runs` accepts project routing fields, optional
+`limit` (1?50; defaults to all retained runs) and `runId`, and returns `{ runs }` newest first.
+Each run summary contains `runId`, `state`, optional `outcome`, `budgetLimit`,
+`endedAt` and `diagnosticId`, `startedAt`, `updatedAt`, `source`,
+`snapshotCommit`, a selection fingerprint, `budget`, `limits`,
+`coverage` (`planned`, `analysed`, `skipped`, `failed`, `excluded` and
+bounded reason counts), `candidates` (`extracted`, `pending`, `conflicts`,
+`duplicates`, `filtered`), `partialCoverage` and `retryCount`. Summaries
+never contain file paths, source, prompts or provider responses. After a daemon
+crash, a terminal current record repairs its stale history entry. An ownerless
+run still left `running` is reported as `failed` with outcome `interrupted`;
+its pending proposals are kept.
+Status includes processed/selected file counts, extracted output count, attempt
+limits, retry usage, and whether the output or time limit was reached. While a
+run is `running`, status omits the file-scope preview (`availableFiles` is empty
+and `omittedFiles` is 0) so progress polling does not walk the repository.
+Otherwise `availableFiles` lists at most 500 files and `omittedFiles` counts
+further eligible paths without reading them. A plan validates each selected
+path directly, so files beyond the preview can be selected by path; its
+`omittedFiles` counts the other eligible paths not in the selection. Standard
+and expanded scans cap provider responses at 2,048 output tokens and allow
+400/800 candidate outputs within 5/10 minutes per attempt, respectively;
+expanded limits require explicit confirmation. Failed runs allow at most
+three retries; an explicit rerun after completion does not consume that limit.
+Root aliases share decisions and scan ownership. JSON and SQLite databases
+retain separate scan decisions/checkpoints; changing backends requires its own
+consent and cannot reuse proposals/checkpoints from the other database.
+
+Both operations respect caller `extractionEnabled: false`; acceptance/retry
+is blocked even when the daemon has a provider configured. The client carries
+`OPENMEMBRANE_EXTRACTION_ENABLED=false` or `OPENMEMBRANE_EXTRACTION_PROVIDER=mock`
+to these operations. Callers cannot enable or configure a provider over HTTP.
+MCP rules/context responses include optional `repositoryBootstrap` while a
+committed project awaits its initial consent decision. This is an invitation,
+not scan authorization. It omits the file-scope preview (`availableFiles` is
+empty) so retrieval stays fast; read the bootstrap status to preview files. The
+seven MCP tools remain unchanged; consent is a CLI or review-UI action.
+
+Candidate and memory `source.repository` optionally contain `filePath`,
+`startLine`, `endLine`, `snapshotCommit`, `observedAt`,
+`evidenceClassification: documented_intent|observed_implementation|inference`,
+`attribution: line_history`,
+`historyStatus: available|shallow|unavailable`, `commits` (SHA and commit time),
+`pullRequestStatus: resolved|not_requested|unavailable`, and `pullRequests`
+(number, URL, merge time). The evidence identifies changes to supporting lines,
+not a verified requirement-introduction date. A terminating excerpt newline
+does not extend its inclusive line range into the following line.
+New proposals also record `evidenceHash`, a SHA-256 fingerprint of the
+secret-redacted, LF-normalized supporting lines (never the lines themselves),
+and `userEditedAt` once a user edits the proposal or the resulting memory.
+Responses that return repository-backed candidates or memories
+(`listMemoryCandidates`, `updateMemoryCandidate`, `approveMemoryCandidate`,
+local `approveAllCandidates`, `listMemories`, `getMemory`, local `updateMemory`,
+`reviewStaleMemories`) add a computed, never-persisted top-level
+`evidenceFreshness: unchanged|changed|missing|unavailable` comparing that
+fingerprint with the current working-tree file. `changed` means the lines no
+longer match (including a shorter file); `missing` means the file or a parent
+directory no longer exists; `unavailable` means no fingerprint was recorded
+(older proposals) or the file cannot be read safely within the project — a
+link or junction in the path, traversal, absolute, ineligible, binary,
+oversized (>1 MiB), or concurrently changing file. Freshness checks read each
+referenced file once per response, at most four files at a time, and keep no
+file text after its ranges are fingerprinted.
+The review UI proxies status and
+decisions at `/api/repository/bootstrap`, run history at
+`/api/repository/bootstrap/runs`, using its bound project. It displays this
+evidence, its freshness and any user edit in the queue and saved-memory editor;
+changed, missing or unavailable evidence is labelled as unverified.
+Approving a repository proposal that conflicts with active memory fails with
+`REPOSITORY_CONFLICT` (HTTP 422) until the conflict is resolved. Whole-queue
+bulk approval skips those proposals and reports the reason.
+
+`gate validate [--ref <rev> | --file <path>]` is the only command that does
+not use the daemon: it reads and validates the snapshot locally (from git when
+`--ref` is given) so CI can load the base-revision baseline without project
+memory. See [Knowledge Gate](knowledge-gate.md).
+
+`POST /v1/knowledge-gate/rules`, `/v1/knowledge-gate/rules/revoke`, and
+`/v1/knowledge-gate/rules/supersede` mutate the project's
+`openmembrane/knowledge-gate.json`. Each accepts `preview` and returns the
+repository-relative `path`, the `change` (`created`, `updated`, `superseded`,
+`revoked`, or `unchanged`), whether the file was `written`, the resulting
+`rule`, and the full serialized `content`. Approval reads the memory through
+the daemon's store (`MEMORY_NOT_FOUND` when missing); rejected approvals and
+transitions return `KNOWLEDGE_GATE_REJECTED`, an existing invalid file returns
+`KNOWLEDGE_GATE_INVALID` without being overwritten, and an unknown rule ID
+returns 404 `KNOWLEDGE_GATE_RULE_NOT_FOUND`.
+
+Guided GitHub Team onboarding uses four additive endpoints:
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /v1/collaboration/github-team/onboarding` | `gh`/`git` availability and versions, github.com authentication and account, current connection, unresolved proposals, and the login command |
+| `GET /v1/collaboration/github-team/repositories` | One page (`page`, optional `query` filter applied to that page) of the viewer's private repositories, flagged `archived` and `canPush` |
+| `POST /v1/collaboration/github-team/validate` | Validates an `owner/name` or GitHub.com URL and returns `valid` (`empty`/`initialized`) or `invalid` with a stable code |
+| `POST /v1/collaboration/github-team/connect` | Revalidates and connects a GitHub.com repository; `confirmReplace` is required to switch repositories (compared by host, owner, and name). A replacement detaches memories imported from the previous repository; reconnecting the same repository returns `unchanged` with refreshed initialization state |
+
+Listing and connecting failures (for example authentication, rate limits, or
+missing replacement confirmation) return HTTP 422 with a safe code and
+diagnostic ID. `getCollaborationStatus` also reports `repositoryInitialized`.
+The daemon never starts `gh auth login`; the CLI and Review UI launch it in
+a user-visible terminal. Repository metadata uses `gh`'s `defaultBranchRef`
+field.
 
 The additive `POST /v1/context/cli` preserves the CLI's existing context
 ranking, filters and untruncated results, with a full pending-candidate

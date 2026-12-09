@@ -3,6 +3,7 @@ import { join, resolve } from "node:path";
 import type {
   CollaborationProjectConfig,
   CollaborationProposal,
+  CollaborationReview,
   CollaborationStore,
   DiagnosticsLogStore,
   MemoryEntry,
@@ -22,6 +23,18 @@ import {
   validateProjectFile,
 } from "./GitHubRepository";
 import { GitHubCli, type CommandResult, type GitHubPullRequestView, type GitHubRepositoryView } from "./GitHubCli";
+import {
+  githubTeamHost,
+  inspectGitHubTeamOnboarding,
+  listGitHubRepositories,
+  unresolvedProposalStates,
+  validateGitHubRepository,
+  type GitHubRepositoryListResult,
+  type GitHubRepositoryReference,
+  type GitHubRepositoryValidation,
+  type GitHubRepositoryValidationCode,
+  type GitHubTeamOnboardingStatus,
+} from "./GitHubTeamOnboarding";
 
 export interface ConfigureGitHubTeamInput {
   projectId: string;
@@ -46,6 +59,20 @@ export type GitHubTeamConfigurationErrorCode =
   | "GITHUB_REPOSITORY_NOT_PRIVATE"
   | "GITHUB_REPOSITORY_NOT_INITIALIZED"
   | "GITHUB_CHECKOUT_FAILED";
+
+export interface ConnectGitHubTeamInput extends ConfigureGitHubTeamInput {
+  confirmReplace?: boolean;
+}
+
+export type ConnectGitHubTeamErrorCode =
+  | GitHubTeamConfigurationErrorCode
+  | GitHubRepositoryValidationCode
+  | "GITHUB_REPLACE_CONFIRMATION_REQUIRED"
+  | "GITHUB_UNRESOLVED_PROPOSALS";
+
+export type ConnectGitHubTeamResult =
+  | { kind: "connected" | "unchanged"; config: CollaborationProjectConfig }
+  | { kind: "rejected"; code: ConnectGitHubTeamErrorCode; message: string };
 
 export type PublishAcceptedMemoryResult =
   | { kind: "published"; proposal: CollaborationProposal }
@@ -90,6 +117,118 @@ export class GitHubTeamService {
     return this.runProjectOperation(input.projectId, () => this.configureProject(input));
   }
 
+  async connect(input: ConnectGitHubTeamInput): Promise<ConnectGitHubTeamResult> {
+    return this.runProjectOperation(input.projectId, () => this.connectProject(input));
+  }
+
+  inspectOnboarding(projectId: string): Promise<GitHubTeamOnboardingStatus> {
+    return inspectGitHubTeamOnboarding(this.github, this.collaborationStore, projectId);
+  }
+
+  listRepositories(input: { query?: string; page?: number }): Promise<GitHubRepositoryListResult> {
+    return listGitHubRepositories(this.github, input);
+  }
+
+  validateRepository(projectId: string, repository: GitHubRepositoryReference): Promise<GitHubRepositoryValidation> {
+    return validateGitHubRepository(this.github, projectId, repository);
+  }
+
+  private async connectProject(input: ConnectGitHubTeamInput): Promise<ConnectGitHubTeamResult> {
+    const operation = "connect_github_team";
+    const { projectId } = input;
+    const invalidInput = validateConfigureInput(input);
+    if (invalidInput !== undefined) return this.reject(projectId, "GITHUB_CONFIGURATION_INVALID", invalidInput, operation);
+    if (input.repository.host !== githubTeamHost) {
+      return this.reject(projectId, "GITHUB_CONFIGURATION_INVALID", "Guided connection supports GitHub.com repositories only.", operation);
+    }
+    const unavailable = await this.checkAvailability(projectId, githubTeamHost, operation);
+    if (unavailable) return unavailable;
+
+    // Re-validate immediately before saving: the repository may have changed since the user picked it.
+    const validation = await validateGitHubRepository(this.github, projectId, input.repository);
+    if (validation.kind === "invalid") return this.reject(projectId, validation.code, validation.message, operation);
+
+    const current = await this.collaborationStore.getProjectConfig(projectId);
+    const connected = current?.mode === "github_team" ? current : undefined;
+    const selected = validation.repository;
+    if (connected && sameRepository(connected.repository, selected)) {
+      const initialized = validation.state === "initialized";
+      if (connected.repositoryInitialized === initialized && connected.repository.defaultBranch === selected.defaultBranch) {
+        return { kind: "unchanged", config: connected };
+      }
+      // A teammate may have initialized the repository (or changed its default branch) since it was connected.
+      if (initialized) await this.github.fetchDefaultBranch(connected.checkoutPath, selected.defaultBranch);
+      const refreshed = await this.prepareProject(
+        { projectId, repository: { host: githubTeamHost, owner: selected.owner, name: selected.name } },
+        connected.checkoutPath,
+        operation,
+      );
+      if (refreshed.kind === "rejected") return refreshed;
+      const config = await this.collaborationStore.saveProjectConfig({ ...refreshed.config, createdAt: connected.createdAt });
+      return { kind: "unchanged", config };
+    }
+    if (connected) {
+      if (input.confirmReplace !== true) {
+        return this.reject(
+          projectId,
+          "GITHUB_REPLACE_CONFIRMATION_REQUIRED",
+          `This project is connected to ${connected.repository.owner}/${connected.repository.name}. Confirm the replacement to switch repositories.`,
+          operation,
+        );
+      }
+      const proposals = await this.collaborationStore.listProposals(projectId);
+      if (proposals.some((proposal) => unresolvedProposalStates.has(proposal.state))) {
+        return this.reject(
+          projectId,
+          "GITHUB_UNRESOLVED_PROPOSALS",
+          "Resolve proposed, failed, or conflicting memory proposals before switching repositories.",
+          operation,
+        );
+      }
+    }
+
+    const checkoutPath = await this.availableCheckoutPath(projectId, repositoryUrl(selected));
+    const result = await this.prepareProject(
+      { projectId, repository: { host: githubTeamHost, owner: selected.owner, name: selected.name } },
+      checkoutPath,
+      operation,
+    );
+    if (result.kind === "rejected") {
+      if (checkoutPath !== connected?.checkoutPath && checkoutPath !== collaborationCheckoutPath(this.storageDir, projectId)) {
+        await rm(checkoutPath, { recursive: true, force: true }).catch(() => undefined);
+      }
+      return result;
+    }
+    // Replacement order keeps every failure retryable: the previous connection stays saved until its imported
+    // memories are detached (idempotent), and its checkout is removed only after the new configuration is saved.
+    if (connected) await this.detachImportedMemories(projectId);
+    const config = await this.collaborationStore.saveProjectConfig(result.config);
+    if (connected && connected.checkoutPath !== checkoutPath) {
+      await rm(connected.checkoutPath, { recursive: true, force: true }).catch(() => undefined);
+    }
+    return { kind: "connected", config };
+  }
+
+  // Memories imported from the previous repository must not keep serving retrieval after a replacement.
+  private async detachImportedMemories(projectId: string): Promise<void> {
+    await this.collaborationStore.deleteCheckpoint(projectId);
+    for (const memory of await this.memoryStore.list(projectId)) {
+      if (memory.source.kind !== "import" || memory.source.tool !== "github") continue;
+      await this.memoryStore.supersede(projectId, memory.id);
+      await this.appendEvent(projectId, memory.id, "memory_removed");
+    }
+  }
+
+  private async availableCheckoutPath(projectId: string, url: string): Promise<string> {
+    const defaultPath = collaborationCheckoutPath(this.storageDir, projectId);
+    if (!await pathExists(defaultPath) || await this.hasMatchingCheckout(defaultPath, url)) return defaultPath;
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      const candidate = `${defaultPath}.${createId("checkout")}`;
+      if (!await pathExists(candidate)) return candidate;
+    }
+    return `${defaultPath}.${createId("checkout")}`;
+  }
+
   async checkAvailability(
     projectId: string,
     host?: string,
@@ -111,13 +250,18 @@ export class GitHubTeamService {
     return undefined;
   }
 
-  private async configureProject(input: ConfigureGitHubTeamInput): Promise<ConfigureGitHubTeamResult> {
+  // Validates the repository and readies its checkout without persisting the configuration.
+  private async prepareProject(
+    input: ConfigureGitHubTeamInput,
+    checkoutPath: string,
+    operation: string,
+  ): Promise<ConfigureGitHubTeamResult> {
     const validation = validateConfigureInput(input);
     if (validation !== undefined) {
-      return this.reject(input.projectId, "GITHUB_CONFIGURATION_INVALID", validation);
+      return this.reject(input.projectId, "GITHUB_CONFIGURATION_INVALID", validation, operation);
     }
 
-    const unavailable = await this.checkAvailability(input.projectId, input.repository.host, "configure_github_team");
+    const unavailable = await this.checkAvailability(input.projectId, input.repository.host, operation);
     if (unavailable) return unavailable;
 
     const repository = repositoryAddress(input.repository);
@@ -128,25 +272,25 @@ export class GitHubTeamService {
         input.projectId,
         "GITHUB_REPOSITORY_UNAVAILABLE",
         "The selected GitHub repository is unavailable or cannot be accessed.",
+        operation,
       );
     }
     if (!view.isPrivate) {
-      return this.reject(input.projectId, "GITHUB_REPOSITORY_NOT_PRIVATE", "The selected repository must be private.");
+      return this.reject(input.projectId, "GITHUB_REPOSITORY_NOT_PRIVATE", "The selected repository must be private.", operation);
     }
 
-    const defaultBranch = view.defaultBranch?.name ?? "main";
-    const checkoutPath = collaborationCheckoutPath(this.storageDir, input.projectId);
+    const defaultBranch = view.defaultBranchRef?.name ?? "main";
     await mkdir(resolve(checkoutPath, ".."), { recursive: true });
     if (!await this.hasMatchingCheckout(checkoutPath, repositoryUrl(input.repository))) {
       const clone = await this.github.clone(repositoryUrl(input.repository), checkoutPath);
       if (!succeeded(clone)) {
-        return this.reject(input.projectId, "GITHUB_CHECKOUT_FAILED", "OpenMembrane could not create the repository checkout.");
+        return this.reject(input.projectId, "GITHUB_CHECKOUT_FAILED", "OpenMembrane could not create the repository checkout.", operation);
       }
     }
 
     const remoteRefs = await this.github.remoteRefs(checkoutPath);
     if (!succeeded(remoteRefs)) {
-      return this.reject(input.projectId, "GITHUB_CHECKOUT_FAILED", "OpenMembrane could not inspect the repository checkout.");
+      return this.reject(input.projectId, "GITHUB_CHECKOUT_FAILED", "OpenMembrane could not inspect the repository checkout.", operation);
     }
 
     if (remoteRefs.stdout.trim() !== "") {
@@ -157,6 +301,7 @@ export class GitHubTeamService {
           input.projectId,
           "GITHUB_REPOSITORY_NOT_INITIALIZED",
           "The selected repository is not empty or initialized for this OpenMembrane project.",
+          operation,
         );
       }
     }
@@ -176,8 +321,17 @@ export class GitHubTeamService {
       createdAt: timestamp,
       updatedAt: timestamp,
     };
-    await this.collaborationStore.saveProjectConfig(config);
     return { kind: "configured", config };
+  }
+
+  private async configureProject(
+    input: ConfigureGitHubTeamInput,
+    checkoutPath = collaborationCheckoutPath(this.storageDir, input.projectId),
+    operation = "configure_github_team",
+  ): Promise<ConfigureGitHubTeamResult> {
+    const result = await this.prepareProject(input, checkoutPath, operation);
+    if (result.kind === "configured") await this.collaborationStore.saveProjectConfig(result.config);
+    return result;
   }
 
   private async hasMatchingCheckout(checkoutPath: string, repositoryUrl: string): Promise<boolean> {
@@ -288,6 +442,7 @@ export class GitHubTeamService {
   ): Promise<void> {
     for (const proposal of proposals) {
       if (proposal.review === undefined || proposal.state === "active" || proposal.state === "rejected" || proposal.state === "conflict") continue;
+      if (!reviewBelongsTo(proposal.review, config.repository)) continue;
       const view = parsePullRequestView(await this.github.inspectPullRequest(repositoryAddress(config.repository), proposal.review.id));
       if (view === undefined) continue;
       const timestamp = this.now();
@@ -388,7 +543,11 @@ export class GitHubTeamService {
     if (current !== undefined && current.source.kind !== "import" && !sameSharedMemory(current, memory)) {
       const existing = await this.collaborationStore.getProposal(projectId, memory.id);
       if (isSupersededProposalStaging(current, existing, memory)) {
-        await this.memoryStore.save({ ...memory, source: { kind: "import", tool: "github" } });
+        // Repository provenance stays local: it is never in the shared payload but must survive activation.
+        await this.memoryStore.save({
+          ...memory,
+          source: { kind: "import", tool: "github", ...(current.source.repository ? { repository: current.source.repository } : {}) },
+        });
         await this.appendEvent(projectId, memory.id, "memory_imported");
         return true;
       }
@@ -407,7 +566,9 @@ export class GitHubTeamService {
       return false;
     }
     if (current !== undefined && sameSharedMemory(current, memory)) return true;
-    await this.memoryStore.save({ ...memory, source: { kind: "import", tool: "github" } });
+    // Keep local repository provenance only while the imported content still matches what the evidence supports.
+    const repository = current?.content === memory.content ? current.source.repository : undefined;
+    await this.memoryStore.save({ ...memory, source: { kind: "import", tool: "github", ...(repository ? { repository } : {}) } });
     await this.appendEvent(projectId, memory.id, "memory_imported");
     return true;
   }
@@ -456,7 +617,7 @@ export class GitHubTeamService {
       return { kind: "rejected", code: "GITHUB_TEAM_NOT_CONFIGURED", message: "GitHub Team mode is not configured for this project." };
     }
 
-    const existing = await this.collaborationStore.getProposal(projectId, memoryId);
+    const existing = withoutForeignReview(await this.collaborationStore.getProposal(projectId, memoryId), config.repository);
     const timestamp = this.now();
     if (existing?.state === "sync_failed" && existing.retry.nextAttemptAt !== undefined && timestamp < existing.retry.nextAttemptAt) {
       return { kind: "retry_deferred", nextAttemptAt: existing.retry.nextAttemptAt };
@@ -729,12 +890,12 @@ export class GitHubTeamService {
     }
   }
 
-  private async reject(
+  private async reject<C extends ConnectGitHubTeamErrorCode = GitHubTeamConfigurationErrorCode>(
     projectId: string,
-    code: GitHubTeamConfigurationErrorCode,
+    code: C,
     message: string,
     operation = "configure_github_team",
-  ): Promise<GitHubTeamUnavailableResult> {
+  ): Promise<{ kind: "rejected"; code: C; message: string }> {
     try {
       await this.diagnosticsLogStore.append({
         id: createId("diag"),
@@ -945,6 +1106,20 @@ function pullRequestId(url: string): string {
   return url.slice(url.lastIndexOf("/") + 1);
 }
 
+// Proposal records outlive repository replacement; a stored pull request number is meaningful only in its own repository.
+function reviewBelongsTo(review: CollaborationReview, repository: ConfigureGitHubTeamInput["repository"]): boolean {
+  return review.url.toLowerCase().startsWith(`${repositoryUrl(repository)}/pull/`.toLowerCase());
+}
+
+function withoutForeignReview(
+  proposal: CollaborationProposal | undefined,
+  repository: ConfigureGitHubTeamInput["repository"],
+): CollaborationProposal | undefined {
+  if (proposal?.review === undefined || reviewBelongsTo(proposal.review, repository)) return proposal;
+  const { review: _foreign, ...rest } = proposal;
+  return rest;
+}
+
 function proposalBranch(memoryId: string, timestamp: string, replacement: boolean): string {
   if (!replacement) return `openmembrane/memory/${memoryId}`;
   return `openmembrane/memory/${memoryId}/${timestamp.replace(/[:.]/g, "-")}`;
@@ -956,6 +1131,21 @@ function retryDelayMs(attempts: number): number {
 
 function collaborationCheckoutPath(storageDir: string, projectId: string): string {
   return join(storageDir, "collaboration", "repos", projectId);
+}
+
+function sameRepository(left: ConfigureGitHubTeamInput["repository"], right: ConfigureGitHubTeamInput["repository"]): boolean {
+  return left.host.toLowerCase() === right.host.toLowerCase() &&
+    left.owner.toLowerCase() === right.owner.toLowerCase() &&
+    left.name.toLowerCase() === right.name.toLowerCase();
+}
+
+async function pathExists(path: string): Promise<boolean> {
+  try {
+    await stat(path);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function succeeded(result: CommandResult): boolean {
@@ -972,7 +1162,7 @@ function parseRepositoryView(result: CommandResult, expectedNameWithOwner: strin
       return undefined;
     }
     const view = parsed as Record<string, unknown>;
-    const defaultBranch = view.defaultBranch;
+    const defaultBranch = view.defaultBranchRef;
     if (view.nameWithOwner !== expectedNameWithOwner ||
       typeof view.isPrivate !== "boolean" ||
       typeof view.url !== "string" ||
@@ -981,7 +1171,7 @@ function parseRepositoryView(result: CommandResult, expectedNameWithOwner: strin
       return undefined;
     }
     if (defaultBranch === null) {
-      return { nameWithOwner: view.nameWithOwner, isPrivate: view.isPrivate, defaultBranch: null, url: view.url };
+      return { nameWithOwner: view.nameWithOwner, isPrivate: view.isPrivate, defaultBranchRef: null, url: view.url };
     }
     const name = (defaultBranch as Record<string, unknown>).name;
     if (typeof name !== "string" || name.trim() === "") {
@@ -990,7 +1180,7 @@ function parseRepositoryView(result: CommandResult, expectedNameWithOwner: strin
     return {
       nameWithOwner: view.nameWithOwner,
       isPrivate: view.isPrivate,
-      defaultBranch: { name },
+      defaultBranchRef: { name },
       url: view.url,
     };
   } catch {

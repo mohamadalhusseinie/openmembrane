@@ -74,6 +74,102 @@ async function seed(projectRoot: string) {
 }
 
 describe("daemon HTTP protocol", { timeout: process.platform === "win32" ? 15_000 : 5000 }, () => {
+  it("invites bootstrap on first retrieval and runs a consented scan through the real provider/client boundary", async () => {
+    let providerCalls = 0;
+    let releaseProvider = (): void => {};
+    const provider = createServer((req, res) => {
+      req.resume();
+      providerCalls++;
+      releaseProvider = () => {
+        releaseProvider = () => {};
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ memories: [{
+          content: "Orders have a maximum quantity of ten.", type: "domain_knowledge", confidence: "high",
+          excerpt: "export const maxOrderQuantity = 10;",
+          evidenceClassification: "observed_implementation",
+        }] }) } }] }));
+      };
+    });
+    await new Promise<void>(resolve => provider.listen(0, "127.0.0.1", resolve));
+    try {
+      const address = provider.address();
+      if (!address || typeof address === "string") throw new Error("Expected TCP provider.");
+      vi.stubEnv("OPENMEMBRANE_EXTRACTION_PROVIDER", "llm");
+      vi.stubEnv("OPENMEMBRANE_EXTRACTION_ENABLED", "true");
+      vi.stubEnv("OPENMEMBRANE_EXTRACTION_API_KEY", "fixture-only");
+      vi.stubEnv("OPENMEMBRANE_EXTRACTION_BASE_URL", `http://127.0.0.1:${address.port}/v1`);
+      const { root, alpha, client, daemon, paths } = await setup();
+      const git = promisify(execFile);
+      for (const args of [
+        ["init"], ["config", "user.name", "Fixture"], ["config", "user.email", "fixture@example.invalid"],
+      ]) await git("git", args, { cwd: alpha });
+      await writeFile(join(alpha, "rules.ts"), "export const maxOrderQuantity = 10;\n");
+      await git("git", ["add", "rules.ts"], { cwd: alpha });
+      await git("git", ["-c", "commit.gpgSign=false", "commit", "-m", "Initial rule"], { cwd: alpha });
+      const api = client();
+      const invitation = (await api.getProjectRules()).repositoryBootstrap!;
+      expect(invitation).toMatchObject({ state: "consent_required", canScan: true });
+      expect(providerCalls).toBe(0);
+      const plan = await api.planRepositoryBootstrap({ selectedPaths: ["rules.ts"] });
+      const optedOut = client(alpha, { OPENMEMBRANE_EXTRACTION_ENABLED: "false" });
+      const optedOutStatus = await optedOut.getRepositoryBootstrapStatus();
+      expect(optedOutStatus.canScan).toBe(false);
+      await expect(optedOut.decideRepositoryBootstrap({
+        decision: "accept", consentToken: optedOutStatus.consentToken,
+        selectionToken: plan.selectionToken, selectedPaths: ["rules.ts"],
+      }))
+        .rejects.toMatchObject({ code: "BOOTSTRAP_PREREQUISITE" });
+      expect(providerCalls).toBe(0);
+      const scan = api.decideRepositoryBootstrap({
+        decision: "accept", consentToken: invitation.consentToken,
+        selectionToken: plan.selectionToken, selectedPaths: ["rules.ts"],
+      });
+      const concurrentChecks = (async () => {
+        await vi.waitFor(() => expect(providerCalls).toBe(1), { timeout: 5000 });
+        const responsive = new OpenMembraneClient({
+          endpoint: daemon.endpoint, daemonPaths: paths, projectRoot: alpha, requestTimeoutMs: 1500,
+        });
+        expect(await responsive.getRepositoryBootstrapStatus()).toMatchObject({ state: "running" });
+        await expect(responsive.cancelRepositoryBootstrap({ runId: "run_unknown" }))
+          .rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+        const alias = join(root, "alpha-alias");
+        await symlink(alpha, alias, process.platform === "win32" ? "junction" : "dir");
+        const aliasStatus = await responsive.call("getRepositoryBootstrapStatus", { projectRoot: alias });
+        expect(aliasStatus).toMatchObject({ state: "running", consentToken: invitation.consentToken });
+        await expect(responsive.call("decideRepositoryBootstrap", { projectRoot: alias, decision: "decline" }))
+          .rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+        const sqliteStatus = await responsive.call("getRepositoryBootstrapStatus", { storageBackend: "sqlite" });
+        expect(sqliteStatus).toMatchObject({ state: "consent_required", scannedFiles: 0, pendingCount: 0 });
+        expect(sqliteStatus.consentToken).not.toBe(invitation.consentToken);
+        await responsive.call("decideRepositoryBootstrap", { storageBackend: "sqlite", decision: "decline" });
+        expect(await responsive.getRepositoryBootstrapStatus()).toMatchObject({ state: "running" });
+        expect(await responsive.listMemoryCandidates()).toEqual([]);
+        expect((await responsive.remember({
+          content: "Use isolated integration fixtures for every daemon test.", type: "testing_rule", confidence: "high",
+        })).savedCount).toBe(1);
+        expect((await responsive.getProjectRules()).rules).toHaveLength(1);
+        await expect(responsive.decideRepositoryBootstrap({ decision: "decline" }))
+          .rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+      })().finally(() => releaseProvider());
+      const [result] = await Promise.all([scan, concurrentChecks]);
+      expect(result).toMatchObject({ state: "completed", scannedFiles: 1, pendingCount: 1 });
+      expect(providerCalls).toBe(1);
+      expect(await api.call("getRepositoryBootstrapStatus", { storageBackend: "sqlite" }))
+        .toMatchObject({ state: "declined", scannedFiles: 0 });
+      expect((await api.getDiagnostics()).some(event => event.code === "EXTRACTION_COMPLETE" && event.operation === "repository_bootstrap")).toBe(true);
+      expect((await api.getProjectRules()).repositoryBootstrap).toBeUndefined();
+      expect(await api.listMemories()).toMatchObject([{ content: "Use isolated integration fixtures for every daemon test." }]);
+      expect((await api.listMemoryCandidates())[0]?.source.repository).toMatchObject({
+        filePath: "rules.ts", startLine: 1, endLine: 1,
+        evidenceClassification: "observed_implementation", pullRequestStatus: "not_requested",
+      });
+    } finally {
+      releaseProvider();
+      provider.closeAllConnections();
+      await new Promise<void>((resolve, reject) => provider.close(error => error ? reject(error) : resolve()));
+    }
+  }, 30_000);
+
   it("serves every project endpoint with schema-valid results", async () => {
     const { alpha, client } = await setup();
     await seed(alpha);
@@ -88,6 +184,8 @@ describe("daemon HTTP protocol", { timeout: process.platform === "win32" ? 15_00
       return value;
     }
     expect(await call("health", {})).toEqual({});
+    expect(await call("getRepositoryBootstrapStatus", {})).toMatchObject({ state: "consent_required", canScan: false });
+    expect(await call("decideRepositoryBootstrap", { decision: "decline" })).toMatchObject({ state: "declined" });
     const saved = await call("remember", {
       content: "Use dedicated integration fixtures for the alpha subsystem.", type: "testing_rule", confidence: "high",
     });
@@ -126,8 +224,30 @@ describe("daemon HTTP protocol", { timeout: process.platform === "win32" ? 15_00
     expect(relationship.origin).toBe("manual");
     expect((await call("removeRelationship", { relationshipId: relationship.id, rationale: "No longer related." })).status).toBe("removed");
     expect(await call("getCollaborationStatus", {})).toMatchObject({ mode: "local_private" });
-    // GitHub configure is covered separately with the CommandRunner seam.
-    expect([...covered].sort()).toEqual(Object.keys(endpoints).filter((name) => name !== "configureGitHubTeamMode").sort());
+    expect(await call("listRepositoryBootstrapRuns", { limit: 5 })).toEqual({ runs: [] });
+    const gateMemory = await call("remember", {
+      content: "Run the daemon contract tests before every release.", type: "testing_rule", confidence: "high",
+    });
+    const approved = await call("approveKnowledgeGateRule", { memoryId: gateMemory.saved[0]!.id, paths: ["apps/**"] });
+    expect(approved).toMatchObject({ change: "created", written: true, rule: { level: "advisory" } });
+    expect(await readFile(join(alpha, "openmembrane", "knowledge-gate.json"), "utf8")).toBe(approved.content);
+    const replacementMemory = await call("remember", {
+      content: "Run protocol fixture tests whenever endpoints change.", type: "testing_rule", confidence: "high",
+    });
+    const replacement = await call("approveKnowledgeGateRule", { memoryId: replacementMemory.saved[0]!.id });
+    expect((await call("supersedeKnowledgeGateRule", {
+      ruleId: approved.rule.id, replacementRuleId: replacement.rule.id,
+    })).rule.status).toBe("superseded");
+    expect((await call("revokeKnowledgeGateRule", { ruleId: replacement.rule.id, reason: "Obsolete." })).rule.status).toBe("revoked");
+    await expect(api.call("revokeKnowledgeGateRule", { ruleId: "rule_missing", reason: "Gone." }))
+      .rejects.toMatchObject({ code: "KNOWLEDGE_GATE_RULE_NOT_FOUND" });
+    // GitHub endpoints are covered separately with the CommandRunner seam; bootstrap planning,
+    // cancellation, and candidate edits are covered by their dedicated integration tests.
+    const separatelyCovered = new Set([
+      "configureGitHubTeamMode", "getGitHubTeamOnboarding", "listGitHubRepositories", "validateGitHubRepository", "connectGitHubTeam",
+      "cancelRepositoryBootstrap", "planRepositoryBootstrap", "updateMemoryCandidate",
+    ]);
+    expect([...covered].sort()).toEqual(Object.keys(endpoints).filter((name) => !separatelyCovered.has(name)).sort());
   });
 
   it("requires the token on every endpoint except data-free health", async () => {

@@ -1,10 +1,13 @@
 import { createId, nowIso } from "@openmembrane/shared";
+import { OpenMembraneError } from "../errors/OpenMembraneError";
 import {
   confidenceValues,
   memoryScopes,
   memoryTypes,
   recommendedActions,
   sensitivityValues,
+  repositoryEvidenceClassifications,
+  type RepositoryEvidenceClassification,
   type Confidence,
   type MemoryCandidate,
   type MemoryScope,
@@ -28,6 +31,7 @@ function safeEnum<T extends string>(
 export interface ParseExtractionOptions {
   sessionId?: string | undefined;
   tool?: string | undefined;
+  repository?: boolean;
 }
 
 export function parseExtractionResponse(
@@ -39,22 +43,27 @@ export function parseExtractionResponse(
   try {
     parsed = JSON.parse(raw);
   } catch {
+    if (options?.repository) throw invalidRepositoryResponse();
     return [];
   }
 
   let items: unknown[];
 
   if (Array.isArray(parsed)) {
+    if (options?.repository) throw invalidRepositoryResponse();
     items = parsed;
   } else if (typeof parsed === "object" && parsed !== null) {
     const obj = parsed as Record<string, unknown>;
-    const arrayKey = Object.keys(obj).find((k) => Array.isArray(obj[k]));
-    if (arrayKey) {
-      items = obj[arrayKey] as unknown[];
+    if (options?.repository) {
+      if (!Array.isArray(obj.memories)) throw invalidRepositoryResponse();
+      items = obj.memories;
     } else {
-      return [];
+      const arrayKey = Object.keys(obj).find((k) => Array.isArray(obj[k]));
+      if (!arrayKey) return [];
+      items = obj[arrayKey] as unknown[];
     }
   } else {
+    if (options?.repository) throw invalidRepositoryResponse();
     return [];
   }
 
@@ -73,6 +82,13 @@ export function parseExtractionResponse(
     }
     if (options?.tool !== undefined) {
       source.tool = options.tool;
+    }
+    if (options?.repository) {
+      if (!isRepositoryEvidenceClassification(rec.evidenceClassification)) {
+        throw invalidRepositoryResponse();
+      }
+      source.evidenceClassification = rec.evidenceClassification;
+      if (typeof rec.excerpt === "string") source.excerpt = rec.excerpt;
     }
 
     results.push({
@@ -101,4 +117,17 @@ export function parseExtractionResponse(
   }
 
   return results;
+}
+
+function invalidRepositoryResponse(): OpenMembraneError {
+  return new OpenMembraneError({
+    code: "EXTRACTION_PROVIDER_ERROR",
+    message: "The repository extractor returned invalid JSON; retry with a compatible model.",
+    details: { failureKind: "invalid_output" },
+  });
+}
+
+function isRepositoryEvidenceClassification(value: unknown): value is RepositoryEvidenceClassification {
+  return typeof value === "string" &&
+    repositoryEvidenceClassifications.some(classification => classification === value);
 }

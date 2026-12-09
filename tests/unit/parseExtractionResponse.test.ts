@@ -4,6 +4,46 @@ import { parseExtractionResponse } from "@openmembrane/core";
 describe("parseExtractionResponse", () => {
   const projectId = "proj_test123";
 
+  it.each([{ warnings: [] }, { warnings: [{ content: "Not a repository fact" }] }])("reads repository memories instead of an unrelated leading array: %j", ({ warnings }) => {
+    const raw = JSON.stringify({
+      warnings,
+      memories: [{
+        content: "An order's quantity limit is 10.", excerpt: "export const maxOrderQuantity = 10;",
+        evidenceClassification: "observed_implementation",
+      }],
+    });
+    const result = parseExtractionResponse(raw, projectId, { repository: true });
+    expect(result).toHaveLength(1);
+    expect(result[0]).toMatchObject({
+      content: "An order's quantity limit is 10.",
+      source: { excerpt: "export const maxOrderQuantity = 10;", evidenceClassification: "observed_implementation" },
+    });
+  });
+
+  it("rejects repository findings without an explicit evidence classification", () => {
+    const raw = JSON.stringify({ memories: [{ content: "An order's quantity limit is 10.", excerpt: "export const maxOrderQuantity = 10;" }] });
+    expect(() => parseExtractionResponse(raw, projectId, { repository: true }))
+      .toThrow("The repository extractor returned invalid JSON");
+  });
+
+  it.each(["documented_intent", "observed_implementation", "inference"] as const)(
+    "preserves the %s repository evidence classification",
+    evidenceClassification => {
+      const raw = JSON.stringify({ memories: [{
+        content: "An order's quantity limit is 10.", excerpt: "export const maxOrderQuantity = 10;", evidenceClassification,
+      }] });
+      expect(parseExtractionResponse(raw, projectId, { repository: true })[0]?.source.evidenceClassification)
+        .toBe(evidenceClassification);
+    },
+  );
+
+  it("fails explicitly on unsupported repository response shapes", () => {
+    for (const response of [null, "unsupported", {}, []]) {
+      expect(() => parseExtractionResponse(JSON.stringify(response), projectId, { repository: true }))
+        .toThrow("The repository extractor returned invalid JSON");
+    }
+  });
+
   it("parses valid JSON array with complete objects", () => {
     const raw = JSON.stringify([
       {

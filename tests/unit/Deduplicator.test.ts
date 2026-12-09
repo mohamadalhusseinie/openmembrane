@@ -1,8 +1,22 @@
 import { describe, expect, it } from "vitest";
-import { Deduplicator, normalizeMemoryContent } from "@openmembrane/core";
+import { Deduplicator, normalizeMemoryContent, sessionCandidateFingerprint } from "@openmembrane/core";
 import { candidate, entry } from "./helpers";
 
 const deduplicator = new Deduplicator();
+
+describe("sessionCandidateFingerprint", () => {
+  it("changes for repository evidence with different contents at the same location", () => {
+    const repository = {
+      filePath: "src/rules.ts", startLine: 1, endLine: 1, snapshotCommit: "a".repeat(40),
+      observedAt: "2026-11-28T00:00:00.000Z", attribution: "line_history" as const, historyStatus: "available" as const, commits: [],
+      pullRequestStatus: "not_requested" as const, pullRequests: [],
+    };
+    const withHash = (evidenceHash: string) => candidate({
+      source: { kind: "import", tool: "repository-bootstrap", repository: { ...repository, evidenceHash } },
+    });
+    expect(sessionCandidateFingerprint(withHash("b".repeat(64)))).not.toBe(sessionCandidateFingerprint(withHash("c".repeat(64))));
+  });
+});
 
 describe("normalizeMemoryContent", () => {
   it("lowercases text", () => {

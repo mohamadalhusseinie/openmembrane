@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createReviewUiContext } from "../../../apps/review-ui/src/context";
 import { createReviewServer } from "../../../apps/review-ui/src/server";
-import { diagnosticsResponseSchema, exportResponseSchema, knowledgeGraphResponseSchema, relationshipResponseSchema, staleMemoriesResponseSchema } from "@openmembrane/protocol";
+import { diagnosticsResponseSchema, exportResponseSchema, knowledgeGraphResponseSchema, relationshipResponseSchema, repositoryBootstrapStatusSchema, staleMemoriesResponseSchema } from "@openmembrane/protocol";
 import { setupSurfaceDaemon } from "./helpers";
 import { OpenMembraneClient, OpenMembraneClientError } from "@openmembrane/client";
 import { MemoryApprovalService } from "@openmembrane/core";
@@ -48,6 +48,25 @@ async function setup(many = false, timeoutMs?: number) {
 }
 
 describe("review UI proxy and real daemon", { timeout: 20_000 }, () => {
+  it("exposes bootstrap consent/status through the bound project and refuses caller extraction opt-outs", async () => {
+    const { request, client } = await setup();
+    const statusResponse = await request("/api/repository/bootstrap");
+    expect(statusResponse.status).toBe(200);
+    const status = repositoryBootstrapStatusSchema.parse(await statusResponse.json());
+    expect(status).toMatchObject({ state: "consent_required", canScan: false });
+    expect((await request("/api/repository/bootstrap", "POST", { decision: "accept" })).status).toBe(400);
+    expect((await request("/api/repository/bootstrap", "POST", { decision: "accept", consentToken: status.consentToken })).status).toBe(400);
+    const declined = await request("/api/repository/bootstrap", "POST", {
+      decision: "decline", projectRoot: "ignored-browser-project", projectId: "ignored-project",
+    });
+    expect(declined.status).toBe(200);
+    expect(await declined.json()).toMatchObject({ state: "declined", outcome: "consent_refused" });
+    expect((await client.getRepositoryBootstrapStatus()).state).toBe("declined");
+    const runs = await request("/api/repository/bootstrap/runs?limit=5");
+    expect(runs.status).toBe(200);
+    expect(await runs.json()).toEqual({ runs: [] });
+  });
+
   it("sanitizes both mutation responses while preserving stored explanations", async () => {
     const { request, storageDir, projectId, client } = await setup();
     const privateSessionId = "private.project/session[42]";
@@ -277,7 +296,8 @@ describe("review UI proxy and real daemon", { timeout: 20_000 }, () => {
     expect(await readFile(join(projectRoot, "exported", "AGENTS.md"), "utf8")).toContain("Private deployment architecture");
   });
 
-  it("does not truncate existing memory or candidate listings", async () => {
+  // Seeding 410 JSON records dominates this test and is slow on Windows CI runners.
+  it("does not truncate existing memory or candidate listings", { timeout: 60_000 }, async () => {
     const { request } = await setup(true);
     expect(await (await request("/api/memories")).json()).toHaveLength(207);
     expect(await (await request("/api/candidates")).json()).toHaveLength(209);

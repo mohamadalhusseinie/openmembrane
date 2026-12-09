@@ -15,6 +15,14 @@ function expectError(result: ParseResult): string {
   return (result as { ok: false; error: string }).error;
 }
 
+describe("team connect", () => {
+  it("parses guided connection options", () => {
+    expect(expectOk(parseArgs(argv("team", "connect")))).toEqual({ command: "team-connect" });
+    expect(expectOk(parseArgs(argv("team", "connect", "--repo", "acme/memory", "--project", "p", "--timeout-ms", "5000"))))
+      .toEqual({ command: "team-connect", repository: "acme/memory", project: "p", timeoutMs: 5000 });
+  });
+});
+
 describe("ingest timeout options", () => {
   it("accepts a stable source session ID", () => {
     expect(expectOk(parseArgs(argv("ingest", "--stdin", "--session-id", "claude-session")))).toMatchObject({
@@ -52,6 +60,33 @@ describe("ingest timeout options", () => {
 });
 
 describe("parseArgs", () => {
+  it("requires snapshot, destination, and selected-scope consent for bootstrap and makes PR lookup opt-in", () => {
+    expect(expectOk(parseArgs(argv("bootstrap", "status")))).toMatchObject({ operation: "getRepositoryBootstrapStatus" });
+    expect(expectError(parseArgs(argv("bootstrap", "accept")))).toContain("consent");
+    expect(expectOk(parseArgs(argv("bootstrap", "accept", "--consent-token", "a".repeat(64), "--selection-token", "b".repeat(64), "--files", "README.md", "--lookup-pull-requests")))).toMatchObject({
+      operation: "decideRepositoryBootstrap", input: { decision: "accept", consentToken: "a".repeat(64), selectionToken: "b".repeat(64), selectedPaths: ["README.md"], lookupPullRequests: true },
+    });
+    expect(expectOk(parseArgs(argv("bootstrap", "decline")))).toMatchObject({ input: { decision: "decline" } });
+    expect(expectOk(parseArgs(argv("bootstrap", "runs", "--limit", "5", "--run-id", "run_1")))).toMatchObject({
+      operation: "listRepositoryBootstrapRuns", input: { limit: 5, runId: "run_1" },
+    });
+    expect(expectError(parseArgs(argv("bootstrap", "runs", "--limit", "51")))).toBeTruthy();
+  });
+
+  it("flags missing bootstrap consent and unconfirmed expanded budgets as consent failures", () => {
+    const token = "a".repeat(64);
+    expect(parseArgs(argv("bootstrap", "accept", "--files", "a.ts", "--selection-token", token, "--output", "json")))
+      .toMatchObject({ ok: false, consentRequired: true, output: "json", error: expect.stringContaining("bootstrap status --output json") });
+    expect(parseArgs(argv("bootstrap", "retry", "--consent-token", token)))
+      .toMatchObject({ ok: false, consentRequired: true, error: expect.stringContaining("bootstrap plan --files") });
+    expect(parseArgs(argv("bootstrap", "plan", "--files", "a.ts", "--budget", "expanded")))
+      .toMatchObject({ ok: false, consentRequired: true, error: expect.stringContaining("--confirm-expanded-budget") });
+    expect(expectOk(parseArgs(argv("bootstrap", "plan", "--files", "a.ts", "--budget", "expanded", "--confirm-expanded-budget")))).toMatchObject({ operation: "planRepositoryBootstrap" });
+    expect(parseArgs(argv("bootstrap", "status", "--bogus"))).not.toHaveProperty("consentRequired");
+    expect(parseArgs(argv("bootstrap", "status", "--bogus", "--output", "json"))).toMatchObject({ ok: false, output: "json" });
+    expect(parseArgs(argv("bootstrap", "cancel", "--output=json"))).toMatchObject({ ok: false, output: "json" });
+  });
+
   describe("MCP and daemon lifecycle", () => {
     it("returns mcp when no args", () => {
       const cmd = expectOk(parseArgs(argv()));
@@ -230,8 +265,39 @@ describe("parseArgs", () => {
         ["export", "--targets", "invalid"], ["export", "--output-dir"], ["audit", "--limit", "NaN"],
         ["diagnostics", "--severity", "invalid"], ["team", "configure", "--owner", "team"],
         ["team", "status", "--unknown"], ["team", "invalid"], ["audit", "--output", "yaml"],
+        ["team", "connect", "extra"], ["team", "connect", "--timeout-ms", "0"], ["team", "connect", "--unknown"],
+        ["gate", "approve"], ["gate", "approve", "mem", "--regex-flags", "i"], ["gate", "approve", "mem", "--level", "enforceable"],
+        ["gate", "revoke", "rule_1"], ["gate", "supersede", "rule_1"], ["gate", "invalid"],
+        ["gate", "validate", "extra"], ["gate", "validate", "--ref", "--upload-pack=x"], ["gate", "validate", "--ref=-x"],
+        ["gate", "validate", "--ref", "main", "--file", "gate.json"],
       ])("rejects malformed management command %j", (...args) => {
         expect(parseArgs(argv(...args)).ok).toBe(false);
+      });
+
+      it("maps knowledge gate commands to explicit daemon requests", () => {
+        expect(parseArgs(argv("gate", "approve", "mem_1"))).toMatchObject({
+          ok: true, value: { command: "manage", operation: "approveKnowledgeGateRule", input: { memoryId: "mem_1" } },
+        });
+        const advisory = parseArgs(argv("gate", "approve", "mem_1"));
+        expect(advisory.ok && advisory.value.command === "manage" ? advisory.value.input : undefined).not.toHaveProperty("level");
+        expect(parseArgs(argv(
+          "gate", "approve", "mem_1", "--paths", "src/**, apps/**", "--enforceable",
+          "--forbidden-regex", "console\\.log", "--regex-flags", "i", "--preview",
+        ))).toMatchObject({
+          ok: true, value: { input: {
+            memoryId: "mem_1", paths: ["src/**", "apps/**"], level: "enforceable", preview: true,
+            assertion: { kind: "forbidden_regex", pattern: "console\\.log", flags: "i" },
+          } },
+        });
+        expect(parseArgs(argv("gate", "revoke", "rule_1", "--reason", "Obsolete"))).toMatchObject({
+          ok: true, value: { operation: "revokeKnowledgeGateRule", input: { ruleId: "rule_1", reason: "Obsolete" } },
+        });
+        expect(parseArgs(argv("gate", "supersede", "rule_1", "--replacement-id", "rule_2"))).toMatchObject({
+          ok: true, value: { operation: "supersedeKnowledgeGateRule", input: { ruleId: "rule_1", replacementRuleId: "rule_2" } },
+        });
+        expect(parseArgs(argv("gate", "validate", "--ref", "origin/main", "--output", "json"))).toEqual({
+          ok: true, value: { command: "gate-validate", ref: "origin/main", file: undefined, output: "json" },
+        });
       });
 
       it.each([["context", "--type", "invalid"], ["context", "--scope", "invalid"], ["ingest", "--stdin", "--output", "yaml"]])(

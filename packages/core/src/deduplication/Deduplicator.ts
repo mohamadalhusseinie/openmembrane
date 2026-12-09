@@ -28,6 +28,13 @@ export function normalizeMemoryContent(content: string): string {
 
 export function sessionCandidateFingerprint(candidate: MemoryCandidate): string | undefined {
   const { source } = candidate;
+  if (source.kind === "import" && source.tool === "repository-bootstrap" && source.repository) {
+    const { snapshotCommit, filePath, startLine, endLine, evidenceHash } = source.repository;
+    // The evidence fingerprint keeps a rejection from suppressing later, changed supporting code.
+    return createHash("sha256")
+      .update(JSON.stringify(["repository", snapshotCommit, filePath, startLine, endLine, evidenceHash ?? null, normalizeMemoryContent(candidate.content)]))
+      .digest("hex");
+  }
   if (source.kind !== "session" || (!source.sessionId && !source.transcriptHash)) return undefined;
   const origin = source.sessionId ? ["session", source.sessionId] : ["transcript", source.transcriptHash];
   return createHash("sha256")

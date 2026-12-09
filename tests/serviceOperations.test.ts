@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createOpenMembraneService } from "@openmembrane/service";
@@ -37,7 +37,7 @@ class GitHubModeRunner implements CommandRunner {
         stdout: JSON.stringify({
           nameWithOwner: "team/project-memory",
           isPrivate: true,
-          defaultBranch: { name: "main" },
+          defaultBranchRef: { name: "main" },
           url: "https://github.example.test/team/project-memory",
         }),
         stderr: "",
@@ -431,6 +431,30 @@ describe("Project service operations", () => {
     await expect(handlers.getCollaborationStatus({})).resolves.toMatchObject({ proposals: { proposed: 0 } });
   });
 
+  it("skips conflicting repository candidates during GitHub Team bulk approval", async () => {
+    const { context, handlers } = await createHandlers({ githubRunner: new GitHubModeRunner() });
+    await configureGitHubMode(handlers);
+    await context.memoryStore.save(entry({ id: "mem_old", content: "Use React for the frontend UI framework." }));
+    await context.pendingCandidateStore.save(candidate({
+      id: "cand_bootstrap", content: "Use Angular for the frontend UI framework.",
+      source: {
+        kind: "import", tool: "repository-bootstrap",
+        repository: {
+          filePath: "src/rules.ts", startLine: 1, endLine: 1, snapshotCommit: "a".repeat(40),
+          observedAt: "2026-11-28T00:00:00.000Z", attribution: "line_history",
+          historyStatus: "available", commits: [], pullRequestStatus: "not_requested", pullRequests: [],
+        },
+      },
+    }));
+
+    const result = await handlers.approveAllCandidates({});
+    expect(result.approved).toEqual([]);
+    expect(result.skipped).toEqual([{ candidateId: "cand_bootstrap", reason: expect.stringContaining("conflicts") }]);
+    await expect(context.memoryStore.findById("project-a", "mem_old")).resolves.toMatchObject({ status: "active" });
+    await expect(context.pendingCandidateStore.findById("project-a", "cand_bootstrap")).resolves.toBeDefined();
+    await expect(handlers.getCollaborationStatus({})).resolves.toMatchObject({ proposals: { proposed: 0 } });
+  });
+
   it("keeps an active GitHub memory retrievable while an automatic conflicting replacement is proposed", async () => {
     const { context, handlers } = await createHandlers({ githubRunner: new GitHubModeRunner() });
     await configureGitHubMode(handlers);
@@ -597,6 +621,7 @@ describe("Project service operations", () => {
     expect(status).toEqual({
       mode: "github_team",
       repository: { host: "github.example.test", owner: "team", name: "project-memory", defaultBranch: "main" },
+      repositoryInitialized: false,
       proposals: { proposed: 0, active: 0, rejected: 0, syncFailed: 0, conflict: 0 },
       retries: [],
     });
@@ -1464,5 +1489,63 @@ describe("Session nudge reminders (integration)", () => {
     );
     const afterPayload = parseJsonContent(afterDuplicate) as { sessionReminder?: string };
     expect(afterPayload.sessionReminder).toContain("No memories saved");
+  });
+});
+
+describe("knowledge gate snapshot operations", () => {
+  it("writes an explicitly approved rule to the project and never on remember", async () => {
+    const { context, handlers, projectRoot } = await createHandlers();
+    const gatePath = join(projectRoot, "openmembrane", "knowledge-gate.json");
+    await handlers.remember({ content: "Never use var declarations in TypeScript files.", type: "coding_rule", confidence: "high" });
+    await expect(readFile(gatePath, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+
+    await context.memoryStore.save(entry({ id: "mem_gate", content: "Route CLI calls through the daemon client." }));
+    const preview = await handlers.approveKnowledgeGateRule({ memoryId: "mem_gate", preview: true });
+    expect(preview).toMatchObject({ path: "openmembrane/knowledge-gate.json", change: "created", written: false });
+    await expect(readFile(gatePath, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+
+    const approved = await handlers.approveKnowledgeGateRule({ memoryId: "mem_gate", paths: ["apps/**"] });
+    expect(approved).toMatchObject({ change: "created", written: true, rule: { level: "advisory", paths: ["apps/**"] } });
+    expect(await readFile(gatePath, "utf8")).toBe(approved.content);
+
+    const again = await handlers.approveKnowledgeGateRule({ memoryId: "mem_gate", paths: ["apps/**"] });
+    expect(again).toMatchObject({ change: "unchanged", written: false });
+
+    const revoked = await handlers.revokeKnowledgeGateRule({ ruleId: approved.rule.id, reason: "Superseded by ADR." });
+    expect(revoked).toMatchObject({ change: "revoked", written: true, rule: { status: "revoked", revision: 2 } });
+    expect(await readFile(gatePath, "utf8")).toBe(revoked.content);
+  });
+
+  it("rejects confidential memories and refuses to overwrite an invalid snapshot", async () => {
+    const { context, handlers, projectRoot } = await createHandlers();
+    await context.memoryStore.save(entry({ id: "mem_private", sensitivity: "confidential" }));
+    await expect(handlers.approveKnowledgeGateRule({ memoryId: "mem_private" })).rejects.toMatchObject({
+      code: "KNOWLEDGE_GATE_REJECTED",
+    });
+    await expect(handlers.approveKnowledgeGateRule({ memoryId: "mem_missing" })).rejects.toMatchObject({ code: "MEMORY_NOT_FOUND" });
+
+    await context.memoryStore.save(entry({ id: "mem_ok" }));
+    const gatePath = join(projectRoot, "openmembrane", "knowledge-gate.json");
+    await mkdir(dirname(gatePath), { recursive: true });
+    await writeFile(gatePath, "{\"schemaVersion\":99,\"rules\":[]}\n", "utf8");
+    await expect(handlers.approveKnowledgeGateRule({ memoryId: "mem_ok" })).rejects.toMatchObject({
+      code: "KNOWLEDGE_GATE_INVALID",
+      safeMessage: expect.stringContaining("upgrade OpenMembrane"),
+    });
+    expect(await readFile(gatePath, "utf8")).toBe("{\"schemaVersion\":99,\"rules\":[]}\n");
+  });
+
+  it("serializes concurrent mutations so no approved rule is lost", async () => {
+    const { context, handlers, projectRoot } = await createHandlers();
+    const ids = ["mem_a", "mem_b", "mem_c", "mem_d"];
+    for (const [index, id] of ids.entries()) {
+      await context.memoryStore.save(entry({ id, content: `Gate rule number ${index} must hold.` }));
+    }
+    const results = await Promise.all(ids.map((memoryId) => handlers.approveKnowledgeGateRule({ memoryId })));
+    expect(results.every((result) => result.written)).toBe(true);
+    const saved = JSON.parse(await readFile(join(projectRoot, "openmembrane", "knowledge-gate.json"), "utf8")) as {
+      rules: { sourceMemoryId: string }[];
+    };
+    expect(saved.rules.map((rule) => rule.sourceMemoryId).sort()).toEqual(ids);
   });
 });

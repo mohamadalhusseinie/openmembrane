@@ -125,6 +125,16 @@ describe("SecretDetector", () => {
       expect(findings).toHaveLength(1);
       expect(findings[0]!.type).toBe("env_secret");
     });
+
+    it("detects and redacts JSON-quoted secret keys", () => {
+      const text = '{"password": "longpassword12345678", "api_key": "fixture-key-12345678"}';
+      expect(detector.scan(text).map(finding => text.slice(finding.start, finding.end))).toEqual([
+        'password": "longpassword12345678',
+        'api_key": "fixture-key-12345678',
+      ]);
+      expect(detector.redact(text).redactedText).not.toContain("longpassword12345678");
+      expect(detector.redact(text).redactedText).not.toContain("fixture-key-12345678");
+    });
   });
 
   describe("scan — multiple secrets", () => {

@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -18,7 +18,7 @@ afterEach(async () => {
 
 class TeamRunner implements CommandRunner {
   readonly commands: Command[] = [];
-  failure: "missing" | "auth" | "publication" | undefined;
+  failure: "missing" | "auth" | "publication" | "rate" | undefined;
   onPublish: (() => Promise<void>) | undefined;
 
   async run(command: Command): Promise<CommandResult> {
@@ -29,8 +29,14 @@ class TeamRunner implements CommandRunner {
       if (command.args[0] === "--version") return ok("gh version test");
       if (command.args[0] === "auth") return this.failure === "auth" ? { exitCode: 1, stdout: "", stderr: "sensitive gh output" } : ok();
       if (command.args[0] === "repo") return ok(JSON.stringify({
-        nameWithOwner: "team/memory", isPrivate: true, defaultBranch: null, url: "https://github.example.test/team/memory",
+        nameWithOwner: "team/memory", isPrivate: true, isArchived: false, isEmpty: true, viewerPermission: "WRITE",
+        defaultBranchRef: null, url: "https://github.example.test/team/memory",
       }));
+      if (command.args[0] === "api" && command.args[2] === "github.com" && command.args[3] === "user") return ok("octocat\n");
+      if (command.args[0] === "api" && command.args[2] === "github.com" && command.args[5] === "user/repos") {
+        return this.failure === "rate" ? { exitCode: 1, stdout: "", stderr: "API rate limit exceeded" }
+          : ok(JSON.stringify([{ owner: { login: "team" }, name: "memory", private: true, archived: false, permissions: { push: true } }]));
+      }
       if (command.args[1] === "list") return ok("[]");
       if (command.args[1] === "create") {
         await this.onPublish?.();
@@ -41,6 +47,8 @@ class TeamRunner implements CommandRunner {
     }
     if (command.executable === "git") {
       if (command.args[0] === "clone") await mkdir(command.args[command.args.length - 1]!, { recursive: true });
+      // Team-repository commands run as `git -C <checkout> ...`; other git commands get a neutral success.
+      if (command.args[0] !== "-C") return ok();
       if (command.args[2] === "show") {
         if (command.args[3]?.endsWith(":.openmembrane/project.json")) {
           try {
@@ -85,8 +93,36 @@ describe("GitHub Team through the daemon", { timeout: process.platform === "win3
     expect(result.proposals).toMatchObject([{ state: "proposed" }]);
     const gh = runner.commands.filter((command) => command.executable === "gh");
     expect(gh.some((command) => command.args[1] === "create")).toBe(true);
-    expect(gh.every((command) => command.cwd === projectRoot)).toBe(true);
+    const canonicalRoot = await realpath(projectRoot);
+    expect(gh.every((command) => command.cwd === canonicalRoot)).toBe(true);
     expect(await client.getCollaborationStatus()).toMatchObject({ proposals: { proposed: 1 } });
+  });
+
+  it("guides onboarding, validates, and connects a GitHub.com repository", async () => {
+    const { client, runner } = await setup();
+    expect(await client.getGitHubTeamOnboarding()).toMatchObject({
+      host: "github.com", gh: { available: true }, authenticated: true, account: "octocat", unresolvedProposals: 0,
+    });
+    expect(await client.listGitHubRepositories({ query: "mem" })).toMatchObject({
+      kind: "listed", complete: true, repositories: [{ owner: "team", name: "memory", canPush: true }],
+    });
+    expect(await client.validateGitHubRepository({ repository: "not a repo" })).toMatchObject({
+      kind: "invalid", code: "GITHUB_REPOSITORY_REFERENCE_INVALID",
+    });
+    expect(await client.validateGitHubRepository({ repository: "https://github.com/team/memory" })).toMatchObject({
+      kind: "valid", state: "empty",
+    });
+    expect(await client.connectGitHubTeam({ repository: { owner: "team", name: "memory" } })).toMatchObject({
+      kind: "connected", config: { repository: { host: "github.com", owner: "team", name: "memory" } },
+    });
+    expect(await client.getCollaborationStatus()).toMatchObject({ mode: "github_team", repositoryInitialized: false });
+
+    runner.failure = "rate";
+    await expect(client.listGitHubRepositories()).rejects.toMatchObject({ code: "GITHUB_RATE_LIMITED", diagnosticId: expect.any(String) });
+    runner.failure = "auth";
+    await expect(client.connectGitHubTeam({ repository: { owner: "team", name: "memory" } })).rejects.toMatchObject({
+      code: "GITHUB_AUTH_REQUIRED", diagnosticId: expect.any(String),
+    });
   });
 
   it.each([

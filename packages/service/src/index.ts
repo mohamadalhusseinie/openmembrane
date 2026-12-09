@@ -4,12 +4,15 @@ export { resolveProjectRef } from "./factory";
 export { canonicalStoragePath } from "./storagePath";
 export type { ProjectRef, ProjectState, CreateServiceOptions } from "./factory";
 export type {
-  ApproveAllCandidatesInput, ApproveMemoryCandidateInput, ConfigureGitHubTeamModeInput,
+  ApproveAllCandidatesInput, ApproveMemoryCandidateInput, ConfigureGitHubTeamModeInput, ConnectGitHubTeamModeInput,
   ExportStaticMemoryFilesInput, GetCollaborationStatusInput, GetDiagnosticsInput,
-  GetProjectRulesInput, GetRelevantContextInput, ListAuditLogInput,
+  GetGitHubTeamOnboardingInput, GetProjectRulesInput, GetRelevantContextInput, ListAuditLogInput, ListGitHubRepositoriesInput,
   ListMemoryCandidatesInput, ProposeMemoryInput, RejectAllCandidatesInput,
   RejectMemoryCandidateInput, RememberInput, ReviewStaleMemoriesInput,
-  SearchMemoryInput, SupersedeMemoryInput, UpdateMemoryInput,
+  SearchMemoryInput, SupersedeMemoryInput, UpdateMemoryInput, ValidateGitHubRepositoryInput,
 } from "./operations";
+export type {
+  ApproveKnowledgeGateRuleInput, KnowledgeGateUpdateResult, RevokeKnowledgeGateRuleInput, SupersedeKnowledgeGateRuleInput,
+} from "./knowledgeGate";
 export { ExecFileCommandRunner, GitHubCli } from "./collaboration/GitHubCli";
 export type { CommandRunner } from "./collaboration/GitHubCli";

@@ -53,7 +53,7 @@ export class OpenMembraneClient {
       ...(this.env.OPENMEMBRANE_PROJECT_ID ? { projectId: this.env.OPENMEMBRANE_PROJECT_ID } : {}),
       ...(this.env.OPENMEMBRANE_STORAGE_BACKEND ? { storageBackend: this.env.OPENMEMBRANE_STORAGE_BACKEND } : {}),
       ...input,
-      ...(name === "ingest" && (this.env.OPENMEMBRANE_EXTRACTION_ENABLED === "false" || this.env.OPENMEMBRANE_EXTRACTION_PROVIDER === "mock")
+      ...(["ingest", "getRepositoryBootstrapStatus", "planRepositoryBootstrap", "decideRepositoryBootstrap", "cancelRepositoryBootstrap"].includes(name) && (this.env.OPENMEMBRANE_EXTRACTION_ENABLED === "false" || this.env.OPENMEMBRANE_EXTRACTION_PROVIDER === "mock")
         ? { extractionEnabled: false } : {}),
     } : input);
     try {
@@ -143,6 +143,11 @@ export class OpenMembraneClient {
   }
 
   remember(input: ClientRequest<"remember">): Promise<EndpointResponse<"remember">> { return this.call("remember", input); }
+  getRepositoryBootstrapStatus(input: ClientRequest<"getRepositoryBootstrapStatus"> = {}): Promise<EndpointResponse<"getRepositoryBootstrapStatus">> { return this.call("getRepositoryBootstrapStatus", input); }
+  decideRepositoryBootstrap(input: ClientRequest<"decideRepositoryBootstrap">): Promise<EndpointResponse<"decideRepositoryBootstrap">> { return this.call("decideRepositoryBootstrap", input); }
+  planRepositoryBootstrap(input: ClientRequest<"planRepositoryBootstrap">): Promise<EndpointResponse<"planRepositoryBootstrap">> { return this.call("planRepositoryBootstrap", input); }
+  cancelRepositoryBootstrap(input: ClientRequest<"cancelRepositoryBootstrap">): Promise<EndpointResponse<"cancelRepositoryBootstrap">> { return this.call("cancelRepositoryBootstrap", input); }
+  listRepositoryBootstrapRuns(input: ClientRequest<"listRepositoryBootstrapRuns"> = {}): Promise<EndpointResponse<"listRepositoryBootstrapRuns">> { return this.call("listRepositoryBootstrapRuns", input); }
   ingest(input: ClientRequest<"ingest">): Promise<EndpointResponse<"ingest">> { return this.call("ingest", input); }
   getProjectRules(input: ClientRequest<"getProjectRules"> = {}): Promise<EndpointResponse<"getProjectRules">> { return this.call("getProjectRules", input); }
   getRelevantContext(input: ClientRequest<"getRelevantContext">): Promise<EndpointResponse<"getRelevantContext">> { return this.call("getRelevantContext", input); }
@@ -152,6 +157,7 @@ export class OpenMembraneClient {
   getCliContext(input: ClientRequest<"getCliContext"> = {}): Promise<EndpointResponse<"getCliContext">> { return this.call("getCliContext", input); }
   listMemoryCandidates(input: ClientRequest<"listMemoryCandidates"> = {}): Promise<EndpointResponse<"listMemoryCandidates">> { return this.call("listMemoryCandidates", input); }
   approveMemoryCandidate(input: ClientRequest<"approveMemoryCandidate">): Promise<EndpointResponse<"approveMemoryCandidate">> { return this.call("approveMemoryCandidate", input); }
+  updateMemoryCandidate(input: ClientRequest<"updateMemoryCandidate">): Promise<EndpointResponse<"updateMemoryCandidate">> { return this.call("updateMemoryCandidate", input); }
   rejectMemoryCandidate(input: ClientRequest<"rejectMemoryCandidate">): Promise<EndpointResponse<"rejectMemoryCandidate">> { return this.call("rejectMemoryCandidate", input); }
   approveAllCandidates(input: ClientRequest<"approveAllCandidates"> = {}): Promise<EndpointResponse<"approveAllCandidates">> { return this.call("approveAllCandidates", input); }
   rejectAllCandidates(input: ClientRequest<"rejectAllCandidates"> = {}): Promise<EndpointResponse<"rejectAllCandidates">> { return this.call("rejectAllCandidates", input); }
@@ -159,6 +165,9 @@ export class OpenMembraneClient {
   supersedeMemory(input: ClientRequest<"supersedeMemory">): Promise<EndpointResponse<"supersedeMemory">> { return this.call("supersedeMemory", input); }
   reviewStaleMemories(input: ClientRequest<"reviewStaleMemories"> = {}): Promise<EndpointResponse<"reviewStaleMemories">> { return this.call("reviewStaleMemories", input); }
   exportStaticMemoryFiles(input: ClientRequest<"exportStaticMemoryFiles"> = {}): Promise<EndpointResponse<"exportStaticMemoryFiles">> { return this.call("exportStaticMemoryFiles", input); }
+  approveKnowledgeGateRule(input: ClientRequest<"approveKnowledgeGateRule">): Promise<EndpointResponse<"approveKnowledgeGateRule">> { return this.call("approveKnowledgeGateRule", input); }
+  revokeKnowledgeGateRule(input: ClientRequest<"revokeKnowledgeGateRule">): Promise<EndpointResponse<"revokeKnowledgeGateRule">> { return this.call("revokeKnowledgeGateRule", input); }
+  supersedeKnowledgeGateRule(input: ClientRequest<"supersedeKnowledgeGateRule">): Promise<EndpointResponse<"supersedeKnowledgeGateRule">> { return this.call("supersedeKnowledgeGateRule", input); }
   getDiagnostics(input: ClientRequest<"getDiagnostics"> = {}): Promise<EndpointResponse<"getDiagnostics">> { return this.call("getDiagnostics", input); }
   listAuditLog(input: ClientRequest<"listAuditLog"> = {}): Promise<EndpointResponse<"listAuditLog">> { return this.call("listAuditLog", input); }
   getKnowledgeGraph(input: ClientRequest<"getKnowledgeGraph"> = {}): Promise<EndpointResponse<"getKnowledgeGraph">> { return this.call("getKnowledgeGraph", input); }
@@ -168,4 +177,8 @@ export class OpenMembraneClient {
   health(): Promise<EndpointResponse<"health">> { return this.call("health", {}); }
   configureGitHubTeamMode(input: ClientRequest<"configureGitHubTeamMode">): Promise<EndpointResponse<"configureGitHubTeamMode">> { return this.call("configureGitHubTeamMode", input); }
   getCollaborationStatus(input: ClientRequest<"getCollaborationStatus"> = {}): Promise<EndpointResponse<"getCollaborationStatus">> { return this.call("getCollaborationStatus", input); }
+  getGitHubTeamOnboarding(input: ClientRequest<"getGitHubTeamOnboarding"> = {}): Promise<EndpointResponse<"getGitHubTeamOnboarding">> { return this.call("getGitHubTeamOnboarding", input); }
+  listGitHubRepositories(input: ClientRequest<"listGitHubRepositories"> = {}): Promise<EndpointResponse<"listGitHubRepositories">> { return this.call("listGitHubRepositories", input); }
+  validateGitHubRepository(input: ClientRequest<"validateGitHubRepository">): Promise<EndpointResponse<"validateGitHubRepository">> { return this.call("validateGitHubRepository", input); }
+  connectGitHubTeam(input: ClientRequest<"connectGitHubTeam">): Promise<EndpointResponse<"connectGitHubTeam">> { return this.call("connectGitHubTeam", input); }
 }
