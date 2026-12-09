@@ -72,6 +72,73 @@ describe("MemoryApprovalService", () => {
       await expect(memoryStore.findById("project-a", "mem_old")).resolves.toMatchObject({ status: "active" });
     });
 
+    it.each([true, false])("ignores recorded conflicts resolved by editing active memory (repository: %s)", async repository => {
+      const { service, memoryStore, pendingCandidateStore } = await createService();
+      await memoryStore.save(entry({ id: "mem_old", content: "Use React for the frontend UI framework." }));
+      const pending = candidate({
+        id: "cand_resolved", content: "Use Angular for the frontend UI framework.", conflictWith: ["mem_old"],
+        ...(repository ? { source: repositorySource } : {}),
+      });
+      await pendingCandidateStore.save(pending);
+      await memoryStore.save(entry({ id: "mem_old", content: "Use Angular for the frontend UI framework with signals." }));
+
+      await expect(service.effectiveConflictIds("project-a", pending)).resolves.toEqual([]);
+      await expect(service.approve("project-a", "cand_resolved")).resolves.toMatchObject({ status: "active" });
+      await expect(memoryStore.findById("project-a", "mem_old")).resolves.toMatchObject({ status: "active" });
+    });
+
+    it("applies policy validation to edited repository proposal content", async () => {
+      const { service, pendingCandidateStore } = await createService();
+      const saved = candidate({
+        id: "cand_bootstrap", content: "Orders allow at most ten items.",
+        source: { ...repositorySource, repository: { ...repositorySource.repository, runId: "run_1" } },
+      });
+      await pendingCandidateStore.save(saved);
+
+      await expect(service.updateRepositoryCandidate("project-a", {
+        candidateId: "cand_bootstrap", runId: "run_1", expectedUpdatedAt: saved.updatedAt, content: "x".repeat(1001),
+      })).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+      await expect(pendingCandidateStore.findById("project-a", "cand_bootstrap")).resolves.toMatchObject({ content: "Orders allow at most ten items." });
+    });
+
+    it.each([
+      ["type", { type: "domain_knowledge" as const }],
+      ["scope", { scope: "frontend" as const }],
+    ])("relocates a JSON proposal when its %s is edited, leaving one queue entry that approves the edit", async (_field, edit) => {
+      const { service, pendingCandidateStore } = await createService();
+      const saved = candidate({
+        id: "cand_bootstrap", content: "Orders allow at most ten items.", type: "architecture_decision", scope: "backend",
+        source: { ...repositorySource, repository: { ...repositorySource.repository, runId: "run_1" } },
+      });
+      await pendingCandidateStore.save(saved);
+
+      await service.updateRepositoryCandidate("project-a", {
+        candidateId: "cand_bootstrap", runId: "run_1", expectedUpdatedAt: saved.updatedAt, ...edit,
+      });
+
+      const listed = await pendingCandidateStore.list("project-a");
+      expect(listed).toHaveLength(1);
+      expect(listed[0]).toMatchObject(edit);
+      await expect(service.approve("project-a", "cand_bootstrap")).resolves.toMatchObject(edit);
+      await expect(pendingCandidateStore.list("project-a")).resolves.toEqual([]);
+    });
+
+    it.each([
+      ["a security scope edit", { scope: "security" as const }],
+      ["customer data content", { content: "Customer email addresses are retained for ninety days." }],
+    ])("reclassifies an edited repository proposal as confidential after %s", async (_label, edit) => {
+      const { service, pendingCandidateStore } = await createService();
+      const saved = candidate({
+        id: "cand_bootstrap", content: "Orders allow at most ten items.", sensitivity: "internal", scope: "backend",
+        source: { ...repositorySource, repository: { ...repositorySource.repository, runId: "run_1" } },
+      });
+      await pendingCandidateStore.save(saved);
+
+      await expect(service.updateRepositoryCandidate("project-a", {
+        candidateId: "cand_bootstrap", runId: "run_1", expectedUpdatedAt: saved.updatedAt, ...edit,
+      })).resolves.toMatchObject({ sensitivity: "confidential" });
+    });
+
     it("throws CANDIDATE_NOT_FOUND when candidate does not exist", async () => {
       const { service } = await createService();
       await expect(service.approve("project-a", "cand_nonexistent")).rejects.toThrow(OpenMembraneError);

@@ -53,6 +53,15 @@ describe("candidate routes", () => {
     expect(mockProject.rejectMemoryCandidate).toHaveBeenCalledWith({ candidateId: "cand_1", reason: "Not relevant" });
   });
 
+  it("updateCandidate forwards a proposal edit with the route id and rejects empty edits", async () => {
+    const body = { runId: "run_1", expectedUpdatedAt: "2026-01-01T00:00:00Z", content: "Updated" };
+    const result = await routes.updateCandidate(mockContext({ id: "cand_1" }, new URLSearchParams(), body));
+    expect(result.status).toBe(200);
+    expect(mockProject.updateMemoryCandidate).toHaveBeenCalledWith({ ...body, candidateId: "cand_1" });
+    await expect(routes.updateCandidate(mockContext({ id: "cand_1" }, new URLSearchParams(),
+      { runId: "run_1", expectedUpdatedAt: "2026-01-01T00:00:00Z" }))).rejects.toThrow("at least one proposal field");
+  });
+
   it("approveAll returns count of approved", async () => {
     const result = await routes.approveAll(mockContext());
     expect(result.status).toBe(200);

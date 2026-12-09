@@ -260,18 +260,19 @@ export const approveAllResponseSchema = z.object({
   skipped: z.array(z.object({ candidateId: text, reason: z.string() })),
 });
 export const rejectAllRequestSchema = projectRequestSchema.extend({ reason: text.optional(), runId: text.optional() });
-const updateMemoryCandidateFieldsSchema = projectRequestSchema.extend({
+const updateMemoryCandidateFields = projectRequestSchema.extend({
   candidateId: text, runId: text, expectedUpdatedAt: text,
   content: text.optional(), type: z.enum(memoryTypes).optional(), scope: z.enum(memoryScopes).optional(),
   reason: z.string().max(4000).optional(), tags: z.array(text).max(100).optional(),
 });
-const hasCandidateChange = (input: { content?: string | undefined; type?: string | undefined; scope?: string | undefined; reason?: string | undefined; tags?: string[] | undefined }): boolean =>
+const hasCandidateEdit = (input: { content?: string | undefined; type?: string | undefined; scope?: string | undefined; reason?: string | undefined; tags?: string[] | undefined }): boolean =>
   input.content !== undefined || input.type !== undefined || input.scope !== undefined || input.reason !== undefined || input.tags !== undefined;
-export const updateMemoryCandidateRequestSchema = updateMemoryCandidateFieldsSchema
-  .refine(hasCandidateChange, "Provide at least one proposal field to update.");
-export const updateMemoryCandidateInputSchema = updateMemoryCandidateFieldsSchema
-  .omit({ projectRoot: true, projectId: true, storageDir: true, storageBackend: true })
-  .refine(hasCandidateChange, "Provide at least one proposal field to update.");
+export const updateMemoryCandidateRequestSchema = updateMemoryCandidateFields
+  .refine(hasCandidateEdit, "Provide at least one proposal field to update.");
+// Zod rejects .omit() on refined objects, so the route-input schema is derived before refining.
+export const updateMemoryCandidateInputSchema = updateMemoryCandidateFields
+  .omit({ projectRoot: true, projectId: true, storageDir: true, storageBackend: true, candidateId: true })
+  .refine(hasCandidateEdit, "Provide at least one proposal field to update.");
 export const rejectAllResponseSchema = z.object({ projectId: text, rejectedCount: count });
 export const updateMemoryRequestSchema = projectRequestSchema.extend({
   memoryId: text, content: text.optional(), type: z.enum(memoryTypes).optional(),
@@ -332,7 +333,7 @@ export const diagnosticsResponseSchema = z.array(diagnosticEventSchema);
 export const auditEventSchema = z.object({
   id: text, projectId: text,
   type: z.enum([
-    "session_ingested", "candidate_extracted", "memory_saved", "candidate_queued", "candidate_rejected",
+    "session_ingested", "candidate_extracted", "memory_saved", "candidate_queued", "candidate_rejected", "candidate_updated",
     "memory_superseded", "memory_proposed", "memory_updated", "relationship_created", "relationship_removed",
   ] satisfies [AuditEvent["type"], ...AuditEvent["type"][]]),
   entityId: text.optional(), createdAt: text, details: z.record(z.string(), z.unknown()).optional(),
@@ -349,7 +350,7 @@ export const knowledgeGraphNodeSchema = z.object({
   confidence: z.enum(confidenceValues).optional(), recommendedAction: z.enum(recommendedActions).optional(),
   severity: z.enum(diagnosticSeverities).optional(),
   eventType: z.enum([
-    "session_ingested", "candidate_extracted", "memory_saved", "candidate_queued", "candidate_rejected",
+    "session_ingested", "candidate_extracted", "memory_saved", "candidate_queued", "candidate_rejected", "candidate_updated",
     "memory_superseded", "memory_proposed", "memory_updated", "relationship_created", "relationship_removed",
   ] satisfies [AuditEvent["type"], ...AuditEvent["type"][]]).optional(),
   sourceTool: z.string().max(100).optional(), sourceExcerpt: z.string().max(280).optional(),
@@ -415,6 +416,71 @@ export const configureGitHubTeamResponseSchema = z.discriminatedUnion("kind", [
 export const collaborationStatusRequestSchema = projectRequestSchema;
 export const collaborationStatusResponseSchema = z.object({
   mode: z.enum(collaborationModes), repository: repositorySchema.optional(),
+  repositoryInitialized: z.boolean().optional(),
   proposals: z.object({ proposed: count, active: count, rejected: count, syncFailed: count, conflict: count }),
   retries: z.array(z.object({ memoryId: text, attempts: count, nextAttemptAt: text })),
 });
+const toolStatusSchema = z.object({ available: z.boolean(), version: text.optional() });
+export const githubTeamOnboardingRequestSchema = projectRequestSchema;
+export const githubTeamOnboardingResponseSchema = z.object({
+  host: text,
+  projectId: text,
+  gh: toolStatusSchema,
+  git: toolStatusSchema,
+  authenticated: z.boolean(),
+  account: text.optional(),
+  connection: z.object({ repository: repositorySchema, repositoryInitialized: z.boolean() }).optional(),
+  unresolvedProposals: count,
+  loginCommand: text,
+});
+export const listGitHubRepositoriesRequestSchema = projectRequestSchema.extend({
+  query: z.string().max(200).optional(),
+  page: z.number().int().positive().max(1_000).optional(),
+});
+export const listGitHubRepositoriesResponseSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("listed"),
+    repositories: z.array(z.object({ owner: text, name: text, archived: z.boolean(), canPush: z.boolean() })),
+    page: z.number().int().positive(),
+    nextPage: z.number().int().positive().optional(),
+    complete: z.boolean(),
+  }),
+  z.object({
+    kind: z.literal("rejected"),
+    code: z.enum(["GITHUB_CLI_UNAVAILABLE", "GITHUB_AUTH_REQUIRED", "GITHUB_RATE_LIMITED", "GITHUB_REPOSITORY_LIST_FAILED"]),
+    message: text,
+  }),
+]);
+const repositoryValidationCodes = [
+  "GITHUB_REPOSITORY_REFERENCE_INVALID", "GITHUB_REPOSITORY_UNAVAILABLE", "GITHUB_REPOSITORY_NOT_PRIVATE",
+  "GITHUB_REPOSITORY_ARCHIVED", "GITHUB_REPOSITORY_READ_ONLY", "GITHUB_REPOSITORY_NOT_EMPTY",
+  "GITHUB_REPOSITORY_INCOMPATIBLE", "GITHUB_PROJECT_ID_MISMATCH", "GITHUB_RATE_LIMITED",
+] as const;
+export const validateGitHubRepositoryRequestSchema = projectRequestSchema.extend({ repository: text.max(500) });
+export const validateGitHubRepositoryResponseSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("valid"), repository: repositorySchema, state: z.enum(["empty", "initialized"]) }),
+  z.object({
+    kind: z.literal("invalid"),
+    code: z.enum(repositoryValidationCodes),
+    message: text,
+    localProjectId: text.optional(),
+    repositoryProjectId: text.optional(),
+  }),
+]);
+export const connectGitHubTeamRequestSchema = projectRequestSchema.extend({
+  repository: z.object({ host: z.literal("github.com").optional(), owner: text, name: text }),
+  confirmReplace: z.boolean().optional(),
+});
+export const connectGitHubTeamResponseSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.enum(["connected", "unchanged"]), config: collaborationConfigSchema }),
+  z.object({
+    kind: z.literal("rejected"),
+    code: z.enum([
+      "GITHUB_CONFIGURATION_INVALID", "GITHUB_CLI_UNAVAILABLE", "GITHUB_AUTH_REQUIRED",
+      "GITHUB_REPOSITORY_NOT_INITIALIZED", "GITHUB_CHECKOUT_FAILED",
+      "GITHUB_REPLACE_CONFIRMATION_REQUIRED", "GITHUB_UNRESOLVED_PROPOSALS",
+      ...repositoryValidationCodes,
+    ]),
+    message: text,
+  }),
+]);

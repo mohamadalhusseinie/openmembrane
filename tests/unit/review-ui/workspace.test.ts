@@ -154,6 +154,59 @@ describe("review workspace", () => {
     expect(element("overview-pending").innerHTML).toContain("1 proposal needs a decision");
   });
 
+  it("polls a running scan started elsewhere until it finishes, then refreshes the queue", async () => {
+    const { context, api, element } = await setupWorkspace();
+    const timers: Array<() => Promise<void>> = [];
+    context.setTimeout = (callback: () => Promise<void>) => { timers.push(callback); return timers.length; };
+    let state = "running";
+    api.mockImplementation(async (path: string) => {
+      if (path.startsWith("/api/repository/bootstrap?")) return {
+        state, runId: "run-1", consentToken: "a".repeat(64), canScan: true, extractionDestination: "Local model",
+        message: "Scanning", processedFileCount: state === "running" ? 1 : 2, plannedFileCount: 2,
+      };
+      return path === "/api/candidates" ? [candidate()] : { runs: [] };
+    });
+    await runInContext("loadRepositoryBootstrap()", context);
+    expect(element("repository-bootstrap").innerHTML).toContain("Cancel this scan");
+    expect(timers).toHaveLength(1);
+    state = "completed";
+    await timers.shift()!();
+    expect(element("repository-bootstrap").innerHTML).not.toContain("Cancel this scan");
+    expect(api.mock.calls.some(([path]) => path === "/api/candidates")).toBe(true);
+    expect(timers).toHaveLength(0);
+  });
+
+  it("shows the planned snapshot instead of the previous run's snapshot", async () => {
+    const { context, api, element } = await setupWorkspace();
+    const file = { path: "rules.ts", size: 20, contentHash: "a".repeat(64), tracked: true, modified: false, category: "source" };
+    context.document.querySelectorAll = (selector: string) => selector === 'input[name="bootstrap-file"]:checked'
+      ? [{ dataset: { path: "rules.ts" } }] : [];
+    api.mockImplementation(async (path: string) => {
+      if (path.startsWith("/api/repository/bootstrap?")) return {
+        state: "completed", canScan: true, consentToken: "a".repeat(64), snapshotCommit: "b".repeat(40),
+        availableFiles: [file], extractionDestination: "Local model", message: "Done",
+      };
+      if (path === "/api/repository/bootstrap/plan") return {
+        selectionToken: "d".repeat(64), snapshotCommit: "c".repeat(40), files: [file], inputBytes: 20, estimatedTokens: 5, omittedFiles: 0,
+      };
+      return { runs: [] };
+    });
+    await runInContext("loadRepositoryBootstrap()", context);
+    await runInContext("planRepositoryBootstrap()", context);
+    const html = element("repository-bootstrap").innerHTML;
+    expect(html).toContain("c".repeat(40));
+    expect(html).not.toContain("b".repeat(40));
+  });
+
+  it("keeps the queue badge on the full queue while filtering one scan's proposals", async () => {
+    const { context, api, element } = await setupWorkspace();
+    api.mockImplementation(async (path: string) => path === "/api/candidates" ? [candidate({ id: "cand_a" }), candidate({ id: "cand_b" })] : []);
+    runInContext("candidateRunId = 'run-1'", context);
+    await runInContext("loadCandidates()", context);
+    expect(element("pending-tab-btn").innerHTML).toContain('aria-label="2 proposals"');
+    expect(element("pending-summary").innerHTML).toContain("0 proposals awaiting review from this repository scan");
+  });
+
   it.each(["consent_required", "declined", "failed"])("shows the current destination, snapshot and consent controls in %s without starting a scan", async state => {
     const { context, api, element } = await setupWorkspace();
     const destination = state === "declined" ? "https://changed-provider.example/v1" : "http://localhost:11434/v1";
@@ -519,6 +572,57 @@ describe("review workspace", () => {
       }
     },
   );
+
+  it("guides team connection with escaped repository data, disclosures, and replacement confirmation", async () => {
+    const { context, api, element } = await setupWorkspace();
+    api.mockImplementation(async (path, options) => {
+      if (path === "/api/team/onboarding") return {
+        gh: { available: true }, git: { available: true }, authenticated: true, account: "octocat",
+        loginCommand: "gh auth login --hostname github.com --web",
+        connection: { repository: { host: "github.com", owner: "acme", name: "old" }, repositoryInitialized: true },
+      };
+      if (String(path).startsWith("/api/team/repositories")) return {
+        kind: "listed", page: 1, nextPage: 2, complete: false,
+        repositories: [{ owner: "acme", name: "<new>", archived: false, canPush: true }],
+      };
+      if (path === "/api/team/status") return { mode: "github_team", repository: statusRepository, repositoryInitialized: true };
+      if (path === "/api/team/validate") return {
+        kind: "valid", state: "empty", repository: { host: "github.com", owner: "acme", name: "<new>", defaultBranch: "main" },
+      };
+      if (path === "/api/team/connect") return {
+        kind: "connected", config: { repository: { host: "github.com", owner: "acme", name: "<new>" } },
+        sent: (options as { body: string }).body,
+      };
+      return [];
+    });
+    let statusRepository = { host: "github.com", owner: "acme", name: "old" };
+    await runInContext("loadTeam()", context);
+    expect(element("team-repositories").innerHTML).toContain("acme/&lt;new&gt;");
+    expect(element("team-repositories").innerHTML).toContain("Next page");
+    expect(element("team-status").innerHTML).toContain("Shared memory available: unverified");
+    await runInContext("validateTeamRepository('acme/<new>')", context);
+    const review = element("team-validation").innerHTML;
+    expect(review).toContain("never reads, stores, or transmits your GitHub token");
+    expect(review).toContain("currently connected to github.com/acme/old");
+    expect(review).not.toContain("<new>");
+    context.window.confirm.mockReturnValueOnce(false);
+    const button = { disabled: false };
+    context.button = button;
+    await runInContext("connectTeamRepository(button, true)", context);
+    expect(api).not.toHaveBeenCalledWith("/api/team/connect", expect.anything());
+    await runInContext("connectTeamRepository(button, true)", context);
+    const connect = api.mock.calls.find(([path]) => path === "/api/team/connect");
+    expect(JSON.parse((connect?.[1] as { body: string }).body)).toEqual({
+      repository: { host: "github.com", owner: "acme", name: "<new>" }, confirmReplace: true,
+    });
+    expect(context.showToast).toHaveBeenCalledWith(expect.stringContaining("could not confirm"), "error");
+    expect(context.showToast).not.toHaveBeenCalledWith(expect.anything(), "success");
+
+    statusRepository = { host: "github.com", owner: "acme", name: "<new>" };
+    await runInContext("validateTeamRepository('acme/<new>')", context);
+    await runInContext("connectTeamRepository(button, false)", context);
+    expect(context.showToast).toHaveBeenCalledWith("Connected to acme/<new>.", "success");
+  });
 
   it("updates navigation and focus without discarding existing views", async () => {
     const { context, element, nav } = await setupWorkspace();

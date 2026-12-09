@@ -57,7 +57,7 @@ export class RepositoryBootstrapService {
     runner: CommandRunner,
   ) {
     this.store = new RepositoryBootstrapStore(project.storageDir, project.defaultProjectId, project.projectRoot, project.storageBackend);
-    this.scanner = new RepositoryScanner(project.projectRoot, runner);
+    this.scanner = new RepositoryScanner(project.projectRoot, runner, project.storageDir);
     const rootKey = process.platform === "win32" ? project.projectRoot.toLowerCase() : project.projectRoot;
     this.scopeKey = createHash("sha256").update(JSON.stringify([project.defaultProjectId, rootKey])).digest("hex");
   }
@@ -86,12 +86,16 @@ export class RepositoryBootstrapService {
   private async evaluate(
     source: "snapshot" | "working_tree",
     includePreview = true,
+    serialize: SerializePersistence = (operation) => operation(),
   ): Promise<{ status: RepositoryBootstrapStatus; currentSnapshot: string | undefined }> {
+    // Git discovery stays outside the store queue; reconciliation and store reads go through it.
     const snapshot = await this.scanner.snapshot();
-    const preview = snapshot && includePreview
+    const record = await serialize(() => includePreview ? this.reconcileInterrupted() : this.store.read());
+    // Progress polls need no file preview, and building one would hold the store queue on large repositories.
+    const withPreview = includePreview && record?.state !== "running";
+    const preview = snapshot && withPreview
       ? await this.scanner.previewFiles(snapshot, 128 * 1024, source) : { files: [], omitted: 0 };
     const prerequisite = snapshot ? undefined : await this.scanner.prerequisite();
-    const record = includePreview ? await this.reconcileInterrupted() : await this.store.read();
     const state = record?.state ?? "consent_required";
     const enabled = this.config.enabled && this.config.provider !== "mock";
     const destination = this.destination();
@@ -118,7 +122,7 @@ export class RepositoryBootstrapService {
       : terminal && record?.outcome ? record.outcome
       : state === "declined" ? "consent_refused"
       : !enabled ? "missing_provider"
-      : !snapshot || (includePreview && preview.files.length === 0) ? "no_eligible_files"
+      : !snapshot || (withPreview && preview.files.length === 0) ? "no_eligible_files"
       : undefined;
     return { currentSnapshot: snapshot, status: {
       state, ...(record?.runId ? { runId: record.runId } : {}), source, consentToken: token,
@@ -145,7 +149,7 @@ export class RepositoryBootstrapService {
       outputLimitReached: record?.outputLimitReached ?? false,
       timeLimitExceeded: record?.timeLimitExceeded ?? false,
       ...(outcome ? { outcome } : {}),
-      ...(includePreview ? { history: await this.history() } : {}),
+      ...(includePreview ? { history: await serialize(() => this.history()) } : {}),
     } };
   }
 
@@ -167,7 +171,7 @@ export class RepositoryBootstrapService {
       input.selectedPaths.length > caps.files || new Set(input.selectedPaths).size !== input.selectedPaths.length) {
       throw invalid(`Select between 1 and ${caps.files} distinct eligible files.`);
     }
-    const preview = await this.scanner.previewFiles(snapshotCommit, caps.fileBytes, source);
+    const preview = await this.scanner.previewFiles(snapshotCommit, caps.fileBytes, source, new Set(input.selectedPaths));
     const byPath = new Map(preview.files.map(file => [file.path, file]));
     const files = input.selectedPaths.map(path => byPath.get(path));
     if (files.some(file => file === undefined)) {
@@ -191,7 +195,7 @@ export class RepositoryBootstrapService {
     input: RepositoryBootstrapDecision,
     serialize: SerializePersistence = (operation) => operation(),
   ): Promise<RepositoryBootstrapStatus> {
-    const { status, currentSnapshot } = await this.evaluate(input.source ?? "working_tree");
+    const { status, currentSnapshot } = await this.evaluate(input.source ?? "working_tree", true, serialize);
     let plan: RepositoryBootstrapPlan | undefined;
     if (input.decision !== "decline") {
       if (!input.selectionToken || !input.selectedPaths) {
@@ -236,7 +240,7 @@ export class RepositoryBootstrapService {
           if (run.timedOut) record.diagnosticId = await this.diagnostic("warning", "REPOSITORY_SCAN_TIME_LIMIT", "Repository extraction reached its time limit. Partial proposals remain pending for review.");
           await this.saveRecord(record);
         });
-        return this.status(input.source);
+        return (await this.evaluate(input.source ?? "working_tree", true, serialize)).status;
       }
       await serialize(async () => {
         this.finish(record, "failed", record.outcome);
@@ -256,7 +260,7 @@ export class RepositoryBootstrapService {
       this.active = false;
       this.activeRun = undefined;
     }
-    return this.status(input.source);
+    return (await this.evaluate(input.source ?? "working_tree", true, serialize)).status;
   }
 
   async cancel(runId: string, serialize: SerializePersistence = operation => operation()): Promise<RepositoryBootstrapStatus> {
@@ -271,7 +275,8 @@ export class RepositoryBootstrapService {
         await this.saveRecord(record);
       }
     });
-    return this.status();
+    // Reconciliation and history reads must queue behind the aborted scan's final checkpoint write.
+    return (await this.evaluate("working_tree", true, serialize)).status;
   }
 
   private async admit(
@@ -280,9 +285,11 @@ export class RepositoryBootstrapService {
     plan?: RepositoryBootstrapPlan,
   ): Promise<{ status: RepositoryBootstrapStatus } | { record: RepositoryBootstrapRecord }> {
     if (this.active) throw invalid("A repository scan is already running.");
+    // `status` was evaluated before queuing; another request may have finished a scan since, so decide on persisted state.
+    const previous = await this.store.read();
+    const state = previous?.state ?? "consent_required";
     if (input.decision === "decline") {
-      if (status.state === "completed") return { status };
-      const previous = await this.store.read();
+      if (state === "completed") return { status: await this.status() };
       await this.store.save({
         ...(previous ?? this.emptyRecord()), state: "declined", updatedAt: nowIso(),
       });
@@ -293,11 +300,10 @@ export class RepositoryBootstrapService {
       throw invalid("The repository snapshot or extraction destination changed. Read the scan status and confirm consent again.", "BOOTSTRAP_CONSENT_REQUIRED");
     }
     if (!status.canScan || !plan) throw invalid(status.message, "BOOTSTRAP_PREREQUISITE", status.outcome);
-    if (status.state === "completed" && input.decision !== "retry") return { status };
-    if (status.state !== "consent_required" && input.decision !== "retry") {
+    if (state === "completed" && input.decision !== "retry") return { status: await this.status() };
+    if (state !== "consent_required" && input.decision !== "retry") {
       throw invalid("Use an explicit retry to start a new repository scan after the initial decision.");
     }
-    const previous = await this.store.read();
     const sameFailedScope = previous?.selectionToken === input.selectionToken && previous?.state !== "completed";
     const retryCount = input.decision === "retry" && sameFailedScope
       ? (previous?.retryCount ?? 0) + 1 : 0;
@@ -317,8 +323,14 @@ export class RepositoryBootstrapService {
         ...(status.omittedFiles > 0 ? { preview_limit: status.omittedFiles } : {}),
       },
     };
-    await this.saveRecord(record);
+    // Claim ownership first so concurrent status reads never reconcile this live run as interrupted.
     this.active = true;
+    try {
+      await this.saveRecord(record);
+    } catch (error) {
+      this.active = false;
+      throw error;
+    }
     return { record };
   }
 
@@ -340,7 +352,7 @@ export class RepositoryBootstrapService {
         return;
       }
       const workingFile = workingTree
-        ? await this.scanner.readWorkingFile(path, record.budget === "expanded" ? 128 * 1024 : repositoryScanLimits.fileBytes)
+        ? await this.scanner.readWorkingFile(path, record.budget === "expanded" ? 128 * 1024 : repositoryScanLimits.fileBytes, undefined, undefined, snapshot)
         : undefined;
       const raw = workingTree ? workingFile?.content : await this.scanner.read(snapshot, path);
       if (workingFile && workingFile.contentHash !== record.contentHashes?.[path]) {
@@ -358,7 +370,7 @@ export class RepositoryBootstrapService {
         });
         continue;
       }
-      // git status can miss tracked edits (e.g. assume-unchanged), so attribute only content matching the snapshot blob.
+      // Attribute history only to content that matches the pinned snapshot blob.
       const committed = workingFile?.tracked && !workingFile.modified
         ? await this.scanner.read(snapshot, path).catch(() => undefined)
         : undefined;
@@ -399,6 +411,7 @@ export class RepositoryBootstrapService {
       if (boundedCandidates.length < extracted.length) record.outputLimitReached = true;
       const verified: MemoryCandidate[] = [];
       for (const candidate of boundedCandidates) {
+        if (signal.aborted) return;
         const excerpt = candidate.source.excerpt;
         const offset = excerpt ? text.indexOf(excerpt) : -1;
         if (!candidate.source.evidenceClassification || !excerpt || excerpt.trim().length < 10 || excerpt.length > 280 || offset < 0 ||
@@ -414,11 +427,13 @@ export class RepositoryBootstrapService {
         const history = !workingFile || matchesSnapshot
           ? await this.scanner.history(snapshot, path, startLine, endLine)
           : { historyStatus: "unavailable" as const, commits: [] };
+        if (signal.aborted) return;
         const prs: NonNullable<MemoryCandidate["source"]["repository"]>["pullRequests"] = [];
         let pullRequestStatus: "resolved" | "not_requested" | "unavailable" = record.lookupPullRequests ? "resolved" : "not_requested";
         if (record.lookupPullRequests) {
           if (history.commits.length === 0) pullRequestStatus = "unavailable";
           for (const commit of history.commits) {
+            if (signal.aborted) return;
             let lookup = prCache.get(commit.sha);
             if (!lookup) {
               lookup = await this.scanner.pullRequests(commit.sha);
@@ -434,6 +449,9 @@ export class RepositoryBootstrapService {
         verified.push({
           ...candidate, id: createId("cand"), projectId: this.project.defaultProjectId,
           recommendedAction: "ask_user",
+          // Only `content` passes policy raw-code/length checks, so provider free text never reaches storage.
+          reason: `Proposed from ${path}:${startLine}-${endLine} during repository bootstrap.`,
+          tags: [...new Set(candidate.tags.filter(tag => /^[a-z0-9][a-z0-9._-]{0,39}$/i.test(tag)))].slice(0, 8),
           source: {
             kind: "import", tool: "repository-bootstrap",
             repository: {
@@ -441,7 +459,7 @@ export class RepositoryBootstrapService {
               evidenceClassification: candidate.source.evidenceClassification,
               filePath: path, startLine, endLine, snapshotCommit: snapshot, observedAt: nowIso(),
               ...(workingFile ? {
-                contentHash: workingFile.contentHash, workingTree: true,
+                workingTree: true,
                 ...(matchesSnapshot ? {} : { uncommitted: true }),
               } : {}),
               ...(evidenceHash ? { evidenceHash } : {}),
@@ -450,7 +468,10 @@ export class RepositoryBootstrapService {
           },
         });
       }
-      await serialize(async () => {
+      if (signal.aborted) return;
+      const persisted = await serialize(async () => {
+        // Cancellation or the deadline can fire while waiting for the queue; never persist after abort.
+        if (signal.aborted) return false;
         const result = await this.project.pipeline.processStructured(this.project.defaultProjectId, verified, { requireReview: true });
         record.pendingCount += result.pending.length;
         record.rejectedCount += result.rejected.length;
@@ -460,7 +481,9 @@ export class RepositoryBootstrapService {
         record.processedFiles.push(path);
         record.updatedAt = nowIso();
         await this.saveRecord(record);
+        return true;
       });
+      if (!persisted) return;
     }
     await serialize(() => this.project.relationshipService.syncInferred(this.project.defaultProjectId));
   }
@@ -593,7 +616,9 @@ export class RepositoryBootstrapService {
       this.project.memoryStore.list(projectId),
       this.project.pendingCandidateStore.list(projectId),
     ]);
-    const baseline = (source: { tool?: string } | undefined): boolean => source?.tool === "repository-bootstrap";
+    // GitHub Team imports rewrite the tool to "github" but keep repository provenance.
+    const baseline = (source: { tool?: string; repository?: unknown } | undefined): boolean =>
+      source?.tool === "repository-bootstrap" || source?.repository !== undefined;
     return {
       runCount: runs.length,
       ...(runs[0] ? { latestRun: runs[0] } : {}),

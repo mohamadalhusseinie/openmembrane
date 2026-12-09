@@ -76,6 +76,7 @@ audit before retrying a mutation.
 | `export [--targets <a,b>] [--output-dir <path>] [--include-confidential] [--preview]` | `exportStaticMemoryFiles` |
 | `diagnostics [--severity <level>] [--code <code>] [--limit <n>]` | `getDiagnostics` |
 | `audit [--limit <n>]` | `listAuditLog` |
+| `team connect [--repo <owner/name\|url>] [--project <id>]` | `getGitHubTeamOnboarding`, `listGitHubRepositories`, `validateGitHubRepository`, `connectGitHubTeam` (interactive terminal only) |
 | `team configure --owner <owner> --repo <name> [--host <host>]` | `configureGitHubTeamMode` |
 | `team status` | `getCollaborationStatus` |
 | `bootstrap status [--source working_tree|snapshot]` | `getRepositoryBootstrapStatus` |
@@ -99,8 +100,9 @@ source, file omissions, active `runId`, and `state` (`consent_required`,
 without commits; no files are listed or scanned and planning fails with
 `BOOTSTRAP_PREREQUISITE` and the same guidance), `scannedFiles`, `skippedFiles`, `pendingCount` and
 `rejectedCount`. Repository evidence may carry `uncommitted: true` when it came
-from a modified or untracked working-tree file; such evidence has a
-`contentHash`, `historyStatus: "unavailable"` and no commits.
+from a modified or untracked working-tree file; such evidence has
+`historyStatus: "unavailable"` and no commits. Preview file `contentHash`
+values are keyed per daemon process and are only meaningful within it.
 Counts describe the scan, not the current review queue. Running/completed status reports
 the scanned snapshot even when current `HEAD` has changed.
 `POST /v1/repository/bootstrap/plan` accepts a distinct selected path list,
@@ -144,7 +146,13 @@ crash, a terminal current record repairs its stale history entry. An ownerless
 run still left `running` is reported as `failed` with outcome `interrupted`;
 its pending proposals are kept.
 Status includes processed/selected file counts, extracted output count, attempt
-limits, retry usage, and whether the output or time limit was reached. Standard
+limits, retry usage, and whether the output or time limit was reached. While a
+run is `running`, status omits the file-scope preview (`availableFiles` is empty
+and `omittedFiles` is 0) so progress polling does not walk the repository.
+Otherwise `availableFiles` lists at most 500 files and `omittedFiles` counts
+further eligible paths without reading them. A plan validates each selected
+path directly, so files beyond the preview can be selected by path; its
+`omittedFiles` counts the other eligible paths not in the selection. Standard
 and expanded scans cap provider responses at 2,048 output tokens and allow
 400/800 candidate outputs within 5/10 minutes per attempt, respectively;
 expanded limits require explicit confirmation. Failed runs allow at most
@@ -185,7 +193,9 @@ longer match (including a shorter file); `missing` means the file or a parent
 directory no longer exists; `unavailable` means no fingerprint was recorded
 (older proposals) or the file cannot be read safely within the project — a
 link or junction in the path, traversal, absolute, ineligible, binary,
-oversized (>1 MiB), or concurrently changing file.
+oversized (>1 MiB), or concurrently changing file. Freshness checks read each
+referenced file once per response, at most four files at a time, and keep no
+file text after its ranges are fingerprinted.
 The review UI proxies status and
 decisions at `/api/repository/bootstrap`, run history at
 `/api/repository/bootstrap/runs`, using its bound project. It displays this
@@ -210,6 +220,22 @@ the daemon's store (`MEMORY_NOT_FOUND` when missing); rejected approvals and
 transitions return `KNOWLEDGE_GATE_REJECTED`, an existing invalid file returns
 `KNOWLEDGE_GATE_INVALID` without being overwritten, and an unknown rule ID
 returns 404 `KNOWLEDGE_GATE_RULE_NOT_FOUND`.
+
+Guided GitHub Team onboarding uses four additive endpoints:
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /v1/collaboration/github-team/onboarding` | `gh`/`git` availability and versions, github.com authentication and account, current connection, unresolved proposals, and the login command |
+| `GET /v1/collaboration/github-team/repositories` | One page (`page`, optional `query` filter applied to that page) of the viewer's private repositories, flagged `archived` and `canPush` |
+| `POST /v1/collaboration/github-team/validate` | Validates an `owner/name` or GitHub.com URL and returns `valid` (`empty`/`initialized`) or `invalid` with a stable code |
+| `POST /v1/collaboration/github-team/connect` | Revalidates and connects a GitHub.com repository; `confirmReplace` is required to switch repositories (compared by host, owner, and name). A replacement detaches memories imported from the previous repository; reconnecting the same repository returns `unchanged` with refreshed initialization state |
+
+Listing and connecting failures (for example authentication, rate limits, or
+missing replacement confirmation) return HTTP 422 with a safe code and
+diagnostic ID. `getCollaborationStatus` also reports `repositoryInitialized`.
+The daemon never starts `gh auth login`; the CLI and Review UI launch it in
+a user-visible terminal. Repository metadata uses `gh`'s `defaultBranchRef`
+field.
 
 The additive `POST /v1/context/cli` preserves the CLI's existing context
 ranking, filters and untruncated results, with a full pending-candidate

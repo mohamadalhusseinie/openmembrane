@@ -1,16 +1,19 @@
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, symlink, unlink, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ExtractionConfig, MemoryCandidate, MemoryExtractor } from "@openmembrane/core";
 import { OpenMembraneError } from "@openmembrane/core";
 import { createOpenMembraneService, ExecFileCommandRunner } from "@openmembrane/service";
+import { RepositoryBootstrapStore } from "@openmembrane/storage";
 import type { CommandRunner } from "@openmembrane/service";
 import type { Command } from "../packages/service/src/collaboration/GitHubCli";
 import { RepositoryBootstrapService } from "../packages/service/src/RepositoryBootstrapService";
-import { RepositoryScanner, repositoryScanLimits } from "../packages/service/src/RepositoryScanner";
+import { RepositoryScanner, eligible, repositoryScanLimits } from "../packages/service/src/RepositoryScanner";
 import { candidate } from "./unit/helpers";
 import { LlmMemoryExtractor } from "@openmembrane/extractor-llm";
 import { AnthropicMemoryExtractor } from "@openmembrane/extractor-anthropic";
@@ -177,7 +180,7 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
         decision: "accept", consentToken: status.consentToken, selectionToken: plan.selectionToken, selectedPaths, source,
       }, async operation => {
         const result = await operation();
-        if (!admitted) {
+        if (!admitted && typeof result === "object" && result !== null && "record" in result) {
           admitted = true;
           if (outcome === "changed_files") await writeFile(join(root, "rules.ts"), "export const maxOrderQuantity = 777;\n");
           else await unlink(join(root, "rules.ts"));
@@ -198,11 +201,33 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
     },
   );
 
+  it("does not start a second scan when a stale concurrent accept is admitted after the first scan finishes", async () => {
+    const { bootstrap, extract } = await fixture();
+    const status = await bootstrap.status();
+    const selectedPaths = ["rules.ts"];
+    const plan = await bootstrap.plan({ selectedPaths });
+    const input = { decision: "accept" as const, consentToken: status.consentToken, selectionToken: plan.selectionToken, selectedPaths };
+    let releaseLate!: () => void;
+    const firstDone = new Promise<void>(resolve => { releaseLate = resolve; });
+    let lateCalls = 0;
+    // The late request evaluates status before the first scan, but reaches admission only after it completes.
+    const late = bootstrap.decide(input, async operation => {
+      if (lateCalls++ > 0) await firstDone;
+      return operation();
+    });
+    await new Promise(resolve => setTimeout(resolve, 50));
+    await expect(bootstrap.decide(input)).resolves.toMatchObject({ state: "completed" });
+    releaseLate();
+    await expect(late).resolves.toMatchObject({ state: "completed" });
+    expect(extract).toHaveBeenCalledTimes(1);
+    expect((await bootstrap.listRuns()).runs).toHaveLength(1);
+  });
+
   it("reports an unreadable snapshot rather than completing with partial coverage and no analysis", async () => {
     const { bootstrap, extract, run } = await fixture();
     const runCommand = run.getMockImplementation()!;
     let admitted = false;
-    run.mockImplementation(async command => admitted && command.args[0] === "show"
+    run.mockImplementation(async command => admitted && command.args.includes("cat-file")
       ? { exitCode: 128, stdout: "", stderr: "Blob unavailable" }
       : runCommand(command));
     const source = "snapshot";
@@ -213,7 +238,7 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
       decision: "accept", consentToken: status.consentToken, selectionToken: plan.selectionToken, selectedPaths, source,
     }, async operation => {
       const result = await operation();
-      admitted = true;
+      if (typeof result === "object" && result !== null && "record" in result) admitted = true;
       return result;
     })).resolves.toMatchObject({ state: "failed", outcome: "unreadable_files" });
     expect(extract).not.toHaveBeenCalled();
@@ -239,6 +264,86 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
     expect(paths).not.toContain("docs/draft.md");
     expect(paths).not.toContain("removed.ts");
     await expect(bootstrap.plan({ selectedPaths: ["docs/draft.md"] })).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+  });
+
+  it("excludes a custom storage directory inside the project and rechecks ignore rules before reading untracked files", async () => {
+    const { root, sha } = await fixture();
+    await mkdir(join(root, "memory-data"));
+    await writeFile(join(root, "memory-data", "memories.json"), "[]\n");
+    await writeFile(join(root, "notes.md"), "# Notes\n");
+    const scanner = new RepositoryScanner(root, new ExecFileCommandRunner(), join(root, "memory-data"));
+    const paths = (await scanner.previewFiles(sha)).files.map(file => file.path);
+    expect(paths).toEqual(expect.arrayContaining(["rules.ts", "notes.md"]));
+    expect(paths).not.toContain("memory-data/memories.json");
+    await expect(scanner.readWorkingFile("memory-data/memories.json")).resolves.toBeUndefined();
+
+    await expect(scanner.readWorkingFile("notes.md")).resolves.toMatchObject({ content: "# Notes\n" });
+    await writeFile(join(root, ".gitignore"), "notes.md\n");
+    await expect(scanner.readWorkingFile("notes.md")).resolves.toBeUndefined();
+  });
+
+  it("scans nothing when the storage directory is the project root", async () => {
+    const { root, sha } = await fixture();
+    const scanner = new RepositoryScanner(root, new ExecFileCommandRunner(), root);
+    await expect(scanner.previewFiles(sha)).resolves.toEqual({ files: [], omitted: 0 });
+    await expect(scanner.previewFiles(sha, undefined, "snapshot")).resolves.toEqual({ files: [], omitted: 0 });
+    await expect(scanner.files(sha)).resolves.toMatchObject({ paths: [] });
+    await expect(scanner.readWorkingFile("rules.ts")).resolves.toBeUndefined();
+  });
+
+  it("treats selected filenames as literal Git pathspecs for tracking, ignore and status checks", async () => {
+    const { root } = await fixture();
+    const git = async (...args: string[]) => exec("git", args, { cwd: root });
+    await mkdir(join(root, "docs"));
+    await mkdir(join(root, "lib"));
+    await writeFile(join(root, "docs", "a.md"), "# A\n");
+    await writeFile(join(root, "lib", "[cd].md"), "# Literal\n");
+    await writeFile(join(root, "lib", "c.md"), "# C\n");
+    await git("add", ".");
+    await git("-c", "commit.gpgSign=false", "commit", "-m", "Add docs");
+    await writeFile(join(root, "docs", "[ab].md"), "# Ignored\n");
+    await writeFile(join(root, ".gitignore"), "docs/\\[ab\\].md\n");
+    await writeFile(join(root, "lib", "c.md"), "# C changed\n");
+    const scanner = new RepositoryScanner(root, new ExecFileCommandRunner());
+    await expect(scanner.readWorkingFile("docs/[ab].md")).resolves.toBeUndefined();
+    await expect(scanner.readWorkingFile("lib/[cd].md")).resolves.toMatchObject({ tracked: true, modified: false });
+  });
+
+  it("never lazily fetches missing partial-clone objects from a promisor remote", async () => {
+    const { root, sha } = await fixture();
+    await exec("git", ["config", "uploadpack.allowFilter", "true"], { cwd: root });
+    const clone = await mkdtemp(join(tmpdir(), "om-partial-"));
+    cleanup.push(() => rm(clone, { recursive: true, force: true }));
+    await exec("git", ["clone", "-q", "--no-checkout", "--filter=blob:none", pathToFileURL(root).href, clone]);
+    // Per-protocol allowances override protocol.allow; they must not re-enable lazy fetching.
+    await exec("git", ["config", "protocol.file.allow", "always"], { cwd: clone });
+    const missing = async () => (await exec("git", ["rev-list", "--objects", "--missing=print", sha], { cwd: clone })).stdout;
+    expect(await missing()).toMatch(/^\?[a-f0-9]+$/m);
+    const scanner = new RepositoryScanner(clone, new ExecFileCommandRunner());
+    await expect(scanner.read(sha, "rules.ts")).resolves.toBeUndefined();
+    // Depending on the Git version, a missing blob is either omitted or fails the preview safely.
+    await expect(scanner.previewFiles(sha, undefined, "snapshot").catch((error: Error) => error.message))
+      .resolves.toSatisfy(result => typeof result === "string"
+        ? result.includes("Could not read the repository files through Git")
+        : (result as { files: unknown[] }).files.length === 0);
+    await expect(scanner.history(sha, "rules.ts", 1, 1)).resolves.toEqual({ historyStatus: "unavailable", commits: [] });
+    expect(await missing()).toMatch(/^\?[a-f0-9]+$/m);
+  });
+
+  it("never runs a configured fsmonitor hook while previewing the working tree", async () => {
+    // Some hosts inject `core.fsmonitor=false` through GIT_CONFIG_*; clear it so the hook is live.
+    vi.stubEnv("GIT_CONFIG_COUNT", "0");
+    vi.stubEnv("GIT_CONFIG_PARAMETERS", "");
+    const { root, git, sha } = await fixture();
+    const marker = join(root, "fsmonitor-ran");
+    const hook = join(root, "fsmonitor.sh");
+    await writeFile(hook, `#!/bin/sh\necho ran >> '${marker.replace(/\\/g, "/")}'\nprintf '2\\0/'\n`, { mode: 0o755 });
+    await git("config", "core.fsmonitor", hook.replace(/\\/g, "/"));
+    await git("status", "--short");
+    await expect(stat(marker)).resolves.toBeDefined();
+    await rm(marker);
+    await new RepositoryScanner(root, new ExecFileCommandRunner()).previewFiles(sha);
+    await expect(stat(marker)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it("analyses committed content only when the snapshot source is chosen explicitly", async () => {
@@ -285,14 +390,22 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
     const evidence = (await state.pendingCandidateStore.list("project-a")).map(item => item.source.repository);
     for (const path of selectedPaths) {
       expect(evidence.find(item => item?.filePath === path)).toMatchObject({
-        workingTree: true, uncommitted: true, contentHash: expect.stringMatching(/^[a-f0-9]{64}$/),
+        workingTree: true, uncommitted: true,
         historyStatus: "unavailable", commits: [], pullRequests: [],
       });
     }
-    expect(run.mock.calls.some(([command]) => command.args[0] === "blame" || command.executable === "gh")).toBe(false);
+    expect(run.mock.calls.some(([command]) => command.args.includes("blame") || command.executable === "gh")).toBe(false);
+    // No persisted digest may let someone confirm guessed file contents offline.
+    const plainDigests = await Promise.all(selectedPaths.map(async path => createHash("sha256").update(await readFile(join(root, path))).digest("hex")));
+    const bootstrapDir = join(state.storageDir, "bootstrap");
+    const persisted = JSON.stringify(evidence) + (await Promise.all((await readdir(bootstrapDir, { recursive: true, withFileTypes: true }))
+      .filter(entry => entry.isFile()).map(entry => readFile(join(entry.parentPath, entry.name), "utf8")))).join("");
+    expect(persisted).toContain("selectionToken");
+    for (const digest of plainDigests) expect(persisted).not.toContain(digest);
+    expect(evidence.every(item => item?.contentHash === undefined)).toBe(true);
   });
 
-  it("does not attribute assume-unchanged edits that differ from the snapshot blob", async () => {
+  it("detects assume-unchanged edits from the snapshot blob and does not attribute them", async () => {
     const { state, root, git, run, extract } = await fixture();
     await git("update-index", "--assume-unchanged", "rules.ts");
     await writeFile(join(root, "rules.ts"), "export const maxOrderQuantity = 77;\n");
@@ -302,7 +415,7 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
     })]);
     const bootstrap = new RepositoryBootstrapService(state, config, () => ({ extract }), { run });
     const status = await bootstrap.status();
-    expect(status.availableFiles.find(file => file.path === "rules.ts")).toMatchObject({ tracked: true, modified: false });
+    expect(status.availableFiles.find(file => file.path === "rules.ts")).toMatchObject({ tracked: true, modified: true });
     const plan = await bootstrap.plan({ selectedPaths: ["rules.ts"] });
     await bootstrap.decide({
       decision: "accept", consentToken: status.consentToken, selectionToken: plan.selectionToken,
@@ -310,7 +423,24 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
     });
     const [pending] = await state.pendingCandidateStore.list("project-a");
     expect(pending?.source.repository).toMatchObject({ uncommitted: true, historyStatus: "unavailable", commits: [], pullRequests: [] });
-    expect(run.mock.calls.some(([command]) => command.args[0] === "blame" || command.executable === "gh")).toBe(false);
+    expect(run.mock.calls.some(([command]) => command.args.includes("blame") || command.executable === "gh")).toBe(false);
+  });
+
+  it("replaces provider-controlled reason and unsafe tags before persisting proposals", async () => {
+    const { state, run, extract } = await fixture();
+    const sourceBlock = Array.from({ length: 40 }, (_, i) => `export function leaked${i}() { return ${i}; }`).join("\n");
+    extract.mockImplementation(async () => [candidate({
+      content: "An order's quantity limit is 10.", reason: sourceBlock,
+      tags: ["orders", "limits", "orders", sourceBlock, "has space", "x".repeat(41)],
+      source: { kind: "session", evidenceClassification: "observed_implementation", excerpt: "export const maxOrderQuantity = 10;" },
+    })]);
+    const bootstrap = new RepositoryBootstrapService(state, config, () => ({ extract }), { run });
+    const status = await bootstrap.status();
+    const plan = await bootstrap.plan({ selectedPaths: ["rules.ts"] });
+    await bootstrap.decide({ decision: "accept", consentToken: status.consentToken, selectionToken: plan.selectionToken, selectedPaths: ["rules.ts"] });
+    const [pending] = await state.pendingCandidateStore.list("project-a");
+    expect(pending).toMatchObject({ reason: "Proposed from rules.ts:1-1 during repository bootstrap.", tags: ["orders", "limits"] });
+    expect(JSON.stringify(pending)).not.toContain("leaked");
   });
 
   it.each([
@@ -335,7 +465,7 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
     await expect(bootstrap.plan({ selectedPaths: ["README.md"] })).rejects.toMatchObject({
       code: "BOOTSTRAP_PREREQUISITE", safeMessage: status.message,
     });
-    expect(run.mock.calls.some(([command]) => ["ls-files", "ls-tree", "show"].includes(command.args[0] ?? ""))).toBe(false);
+    expect(run.mock.calls.some(([command]) => ["ls-files", "ls-tree", "show", "cat-file"].some(name => command.args.includes(name)))).toBe(false);
     expect(extract).not.toHaveBeenCalled();
   });
 
@@ -356,8 +486,10 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
       selectedPaths: ["rules.ts"],
     });
     await startedPromise;
+    const preview = vi.spyOn(RepositoryScanner.prototype, "previewFiles");
     const activeStatus = await bootstrap.status();
-    expect(activeStatus).toMatchObject({ state: "running", runId: expect.any(String) });
+    expect(activeStatus).toMatchObject({ state: "running", runId: expect.any(String), availableFiles: [] });
+    expect(preview).not.toHaveBeenCalled();
     await bootstrap.cancel(activeStatus.runId!);
     finishExtraction([candidate({
       content: "The maximum order quantity is 10.",
@@ -368,6 +500,141 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
     expect((await bootstrap.listRuns()).runs[0]).toMatchObject({ runId: activeStatus.runId, state: "cancelled", outcome: "cancelled", endedAt: expect.any(String) });
   });
 
+  it("reads final cancel and decide status through the persistence serializer", async () => {
+    const { state, run } = await fixture();
+    let serializing = false;
+    let checking = false;
+    const unserialized: string[] = [];
+    const serialize = async <T>(operation: () => Promise<T>): Promise<T> => {
+      serializing = true;
+      try { return await operation(); } finally { serializing = false; }
+    };
+    const read = RepositoryBootstrapStore.prototype.read;
+    vi.spyOn(RepositoryBootstrapStore.prototype, "read").mockImplementation(function (this: RepositoryBootstrapStore) {
+      if (checking && !serializing) unserialized.push("read");
+      return read.call(this);
+    });
+    const list = state.repositoryBootstrapRunStore.list.bind(state.repositoryBootstrapRunStore);
+    vi.spyOn(state.repositoryBootstrapRunStore, "list").mockImplementation(async (...args) => {
+      if (checking && !serializing) unserialized.push("history");
+      return list(...args);
+    });
+    let started!: () => void;
+    let finishExtraction!: (value: MemoryCandidate[]) => void;
+    const startedPromise = new Promise<void>(resolve => { started = resolve; });
+    const extract = vi.fn<MemoryExtractor["extract"]>(() => {
+      started();
+      return new Promise(resolve => { finishExtraction = resolve; });
+    });
+    const bootstrap = new RepositoryBootstrapService(state, config, () => ({ extract }), { run });
+    const status = await bootstrap.status();
+    const plan = await bootstrap.plan({ selectedPaths: ["rules.ts"] });
+    const decision = bootstrap.decide({
+      decision: "accept", consentToken: status.consentToken, selectionToken: plan.selectionToken, selectedPaths: ["rules.ts"],
+    }, serialize);
+    await startedPromise;
+    const runId = (await bootstrap.status()).runId!;
+    checking = true;
+    await expect(bootstrap.cancel(runId, serialize)).resolves.toMatchObject({ state: "cancelled" });
+    finishExtraction([]);
+    await expect(decision).resolves.toMatchObject({ state: "cancelled" });
+    expect(unserialized).toEqual([]);
+  });
+
+  it("does not persist proposals when cancelled during Git attribution", async () => {
+    const { state } = await fixture();
+    const realRunner = new ExecFileCommandRunner();
+    let blameStarted!: () => void;
+    let releaseBlame!: () => void;
+    const blameStartedPromise = new Promise<void>(resolve => { blameStarted = resolve; });
+    const blameReleased = new Promise<void>(resolve => { releaseBlame = resolve; });
+    const runner: CommandRunner = { run: vi.fn(async (command: Command) => {
+      if (command.executable === "gh") return { exitCode: 0, stdout: "[]", stderr: "" };
+      if (command.args.includes("blame")) {
+        blameStarted();
+        await blameReleased;
+      }
+      return realRunner.run(command);
+    }) };
+    const extract = vi.fn<MemoryExtractor["extract"]>(async () => [candidate({
+      content: "The maximum order quantity is 10.",
+      source: { kind: "session", excerpt: "export const maxOrderQuantity = 10;", evidenceClassification: "observed_implementation" },
+    })]);
+    const bootstrap = new RepositoryBootstrapService(state, config, () => ({ extract }), runner);
+    const status = await bootstrap.status();
+    const plan = await bootstrap.plan({ selectedPaths: ["rules.ts"] });
+    const decision = bootstrap.decide({
+      decision: "accept", consentToken: status.consentToken, selectionToken: plan.selectionToken, selectedPaths: ["rules.ts"],
+      lookupPullRequests: true,
+    });
+    await blameStartedPromise;
+    await bootstrap.cancel((await bootstrap.status()).runId!);
+    releaseBlame();
+    await expect(decision).resolves.toMatchObject({ state: "cancelled", outcome: "cancelled", pendingCount: 0 });
+    expect(await state.pendingCandidateStore.list("project-a")).toEqual([]);
+    expect(vi.mocked(runner.run).mock.calls.some(([command]) => command.executable === "gh")).toBe(false);
+  });
+
+  it("owns an admitted run before persisting it so concurrent status reads do not interrupt it", async () => {
+    const { state, run, extract } = await fixture();
+    extract.mockResolvedValue([]);
+    const bootstrap = new RepositoryBootstrapService(state, config, () => ({ extract }), { run });
+    const status = await bootstrap.status();
+    const plan = await bootstrap.plan({ selectedPaths: ["rules.ts"] });
+    const save = RepositoryBootstrapStore.prototype.save;
+    let observed: Promise<unknown> | undefined;
+    vi.spyOn(RepositoryBootstrapStore.prototype, "save").mockImplementation(async function (this: RepositoryBootstrapStore, record) {
+      await save.call(this, record);
+      if (record.state === "running" && !observed) observed = bootstrap.status();
+    });
+    await expect(bootstrap.decide({
+      decision: "accept", consentToken: status.consentToken, selectionToken: plan.selectionToken, selectedPaths: ["rules.ts"],
+    })).resolves.toMatchObject({ state: "completed" });
+    await expect(observed).resolves.toMatchObject({ state: expect.not.stringMatching(/^failed$/) });
+    expect((await bootstrap.listRuns()).runs[0]).toMatchObject({ state: "completed" });
+  });
+
+  it("plans explicit paths beyond the preview cap and counts omissions without reading them", async () => {
+    const { state, root, extract, run } = await fixture();
+    for (let i = 0; i < 505; i++) await writeFile(join(root, `f${String(i).padStart(3, "0")}.ts`), `export const v${i} = ${i};\n`);
+    const bootstrap = new RepositoryBootstrapService(state, config, () => ({ extract }), { run });
+    const read = vi.spyOn(RepositoryScanner.prototype, "readWorkingFile");
+    const status = await bootstrap.status();
+    expect(status.availableFiles).toHaveLength(500);
+    expect(status.omittedFiles).toBe(7);
+    expect(read).toHaveBeenCalledTimes(500);
+    const plan = await bootstrap.plan({ selectedPaths: ["untracked.ts"] });
+    expect(plan.files.map(file => file.path)).toEqual(["untracked.ts"]);
+    expect(plan.omittedFiles).toBe(506);
+  });
+
+  it("never runs repository-configured textconv drivers, clean filters or fsmonitor hooks", async () => {
+    const { root, git, bootstrap, run } = await fixture();
+    const marker = join(root, ".git", "textconv-ran").replace(/\\/g, "/");
+    const filterMarker = join(root, ".git", "filter-ran").replace(/\\/g, "/");
+    await git("config", "diff.probe.textconv", `touch "${marker}"; cat`);
+    await git("config", "filter.probe.clean", `touch "${filterMarker}"; cat`);
+    await writeFile(join(root, ".git", "info", "attributes"), "*.ts diff=probe filter=probe\n");
+    // Prove both probes are live in this Git before asserting the scan avoids them.
+    await git("blame", "--", "rules.ts");
+    await expect(stat(marker)).resolves.toBeDefined();
+    await rm(marker);
+    await writeFile(join(root, "rules.ts"), "export const changed = true;\n");
+    await git("status", "--porcelain");
+    await expect(stat(filterMarker)).resolves.toBeDefined();
+    await rm(filterMarker);
+
+    const status = await bootstrap.status();
+    expect(status.availableFiles).toContainEqual(expect.objectContaining({ path: "rules.ts", tracked: true, modified: true }));
+    const result = await bootstrap.decide({ decision: "accept", consentToken: status.consentToken });
+    expect(result).toMatchObject({ state: "completed" });
+    await expect(stat(marker)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(stat(filterMarker)).rejects.toMatchObject({ code: "ENOENT" });
+    // fsmonitor hooks and clean filters run through status/diff index refreshes, which the scan never performs.
+    const commands = run.mock.calls.map(([command]) => command.args);
+    expect(commands.filter(args => args.includes("status") || args.includes("diff") || args.includes("show"))).toEqual([]);
+  });
+
   it("bounds candidate output and preserves the partial result when the limit is reached", async () => {
     const { state, root, git, sha, run } = await fixture();
     const excerpts = Array.from({ length: 401 }, (_, index) => `export const rule${index} = ${index};`);
@@ -375,10 +642,10 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
     await git("add", "facts.md");
     await git("-c", "commit.gpgSign=false", "commit", "-m", "Add repository facts");
     run.mockImplementation(async command => {
-      if (command.executable === "git" && command.args[0] === "blame") {
+      if (command.executable === "git" && command.args.includes("blame")) {
         return { exitCode: 0, stdout: `${sha} 1 1\ncommitter-time 1577934245\n`, stderr: "" };
       }
-      if (command.executable === "git" && command.args[0] === "rev-parse" && command.args[1] === "--is-shallow-repository") {
+      if (command.executable === "git" && command.args.includes("--is-shallow-repository")) {
         return { exitCode: 0, stdout: "false\n", stderr: "" };
       }
       return new ExecFileCommandRunner().run(command);
@@ -471,7 +738,7 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
     run.mockClear();
     const invitation = await bootstrap.invitation();
     expect(invitation).toMatchObject({ state: "consent_required", availableFiles: [], snapshotCommit: expect.any(String) });
-    expect(run.mock.calls.some(([command]) => ["ls-tree", "ls-files", "show"].includes(command.args[0] ?? ""))).toBe(false);
+    expect(run.mock.calls.some(([command]) => ["ls-tree", "ls-files", "show", "cat-file"].some(name => command.args.includes(name)))).toBe(false);
     await bootstrap.decide({ decision: "decline" });
     run.mockClear();
     await expect(bootstrap.invitation()).resolves.toBeUndefined();
@@ -828,6 +1095,11 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
     ]));
   });
 
+  it.each([".docker/config.json", "deploy/.docker/config.json", ".DOCKER/CONFIG.JSON", ".yarnrc.yml", "apps/web/.yarnrc.yaml", ".YARNRC.YML"])(
+    "never makes registry credential config %s eligible for extraction",
+    path => { expect(eligible(path)).toBe(false); },
+  );
+
   it("enforces file count, per-file and total-byte caps and excludes tracked symlinks/generated files", async () => {
     const rows = [
       `120000 blob ${"a".repeat(40)} 10\tlink.ts`,
@@ -885,6 +1157,9 @@ describe("repository bootstrap run history and outcomes", { timeout: 30_000 }, (
     const reopened = new RepositoryBootstrapService(reopenedState, config, () => ({ extract: async () => [] }), new ExecFileCommandRunner());
     expect((await reopened.listRuns({ runId: result.runId! })).runs).toEqual([run]);
     expect((await reopened.status()).history).toMatchObject({ runCount: 1, activeBaselineMemories: 1, pendingBaselineCandidates: 0 });
+    const [approved] = await reopenedState.memoryStore.list("project-a");
+    await reopenedState.memoryStore.save({ ...approved!, source: { ...approved!.source, tool: "github" } });
+    expect((await reopened.status()).history).toMatchObject({ activeBaselineMemories: 1 });
   });
 
   it.each([
@@ -988,6 +1263,22 @@ describe("repository bootstrap run history and outcomes", { timeout: 30_000 }, (
     const runId = (await original.status()).runId!;
 
     const restarted = new RepositoryBootstrapService(state, config, () => ({ extract }), { run });
+    let queued = false;
+    const outsideQueue: string[] = [];
+    const store = state.repositoryBootstrapRunStore;
+    const originalSave = store.save.bind(store);
+    const save = vi.spyOn(store, "save").mockImplementation(async (...args) => {
+      if (!queued) outsideQueue.push("runStore.save");
+      return originalSave(...args);
+    });
+    const serialize = async <T>(operation: () => Promise<T>): Promise<T> => {
+      queued = true;
+      try { return await operation(); } finally { queued = false; }
+    };
+    await expect(restarted.decide({ decision: "retry" }, serialize)).rejects.toMatchObject({ code: "BOOTSTRAP_CONSENT_REQUIRED" });
+    expect(save).toHaveBeenCalled();
+    save.mockRestore();
+    expect(outsideQueue).toEqual([]);
     expect(await restarted.status()).toMatchObject({ state: "failed", outcome: "interrupted", pendingCount: 1, runId });
     expect((await restarted.listRuns()).runs[0]).toMatchObject({
       runId, state: "failed", outcome: "interrupted", partialCoverage: true,

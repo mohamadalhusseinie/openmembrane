@@ -9,6 +9,8 @@ export interface Command {
   cwd?: string;
   timeoutMs?: number;
   maxBufferBytes?: number;
+  /** Variables merged over the runner's base environment for this command only. */
+  env?: Readonly<Record<string, string>>;
 }
 
 export interface CommandResult {
@@ -25,7 +27,7 @@ export interface CommandRunner {
 export interface GitHubRepositoryView {
   nameWithOwner: string;
   isPrivate: boolean;
-  defaultBranch: { name: string } | null;
+  defaultBranchRef: { name: string } | null;
   url: string;
 }
 
@@ -59,7 +61,30 @@ export class GitHubCli {
   }
 
   repositoryView(repository: string): Promise<CommandResult> {
-    return this.runGh(["repo", "view", repository, "--json", "nameWithOwner,isPrivate,defaultBranch,url"]);
+    return this.runGh(["repo", "view", repository, "--json", "nameWithOwner,isPrivate,defaultBranchRef,url"]);
+  }
+
+  repositoryAccessView(repository: string): Promise<CommandResult> {
+    return this.runGh(["repo", "view", repository, "--json", "nameWithOwner,isPrivate,isArchived,isEmpty,viewerPermission,defaultBranchRef,url"]);
+  }
+
+  repositoryFile(repository: string, path: string): Promise<CommandResult> {
+    return this.runGh(["api", "--hostname", "github.com", `repos/${repository}/contents/${path}`, "-H", "Accept: application/vnd.github.raw"]);
+  }
+
+  viewer(): Promise<CommandResult> {
+    return this.runGh(["api", "--hostname", "github.com", "user", "--jq", ".login"]);
+  }
+
+  listViewerRepositories(page: number, perPage: number): Promise<CommandResult> {
+    return this.runGh([
+      "api", "--hostname", "github.com", "--method", "GET", "user/repos", "-f", `per_page=${perPage}`, "-f", `page=${page}`,
+      "-f", "affiliation=owner,collaborator,organization_member", "-f", "sort=updated",
+    ]);
+  }
+
+  gitVersion(): Promise<CommandResult> {
+    return this.runGit(["--version"]);
   }
 
   inspectPullRequest(repository: string, number: string): Promise<CommandResult> {
@@ -157,7 +182,9 @@ export class ExecFileCommandRunner implements CommandRunner {
     try {
       const { stdout, stderr } = await execFileAsync(command.executable, [...command.args], {
         ...(command.cwd === undefined ? {} : { cwd: command.cwd }),
-        ...(this.environment === undefined ? {} : { env: this.environment() }),
+        ...(this.environment === undefined && command.env === undefined ? {} : {
+          env: { ...(this.environment?.() ?? process.env), ...command.env },
+        }),
         encoding: "utf8",
         shell: false,
         windowsHide: true,

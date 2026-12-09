@@ -1,10 +1,12 @@
 import { createId, nowIso } from "@openmembrane/shared";
+import { MemoryClassifier } from "../classification/MemoryClassifier";
 import { Deduplicator, sessionCandidateFingerprint } from "../deduplication/Deduplicator";
 import { ConflictDetector } from "../deduplication/ConflictDetector";
 import { OpenMembraneError } from "../errors/OpenMembraneError";
 import { SecretDetector } from "../filtering/SecretDetector";
+import { PolicyEngine } from "../policy/PolicyEngine";
 import { memoryEntryFromCandidate, type MemoryEntry } from "../types/MemoryEntry";
-import type { MemoryCandidate } from "../types/MemoryCandidate";
+import { sensitivityRank, type MemoryCandidate } from "../types/MemoryCandidate";
 import type { AuditLogStore, MemoryStore, PendingCandidateStore } from "../types/Storage";
 
 export interface MemoryApprovalServiceOptions {
@@ -13,6 +15,7 @@ export interface MemoryApprovalServiceOptions {
   auditLogStore: AuditLogStore;
   secretDetector?: SecretDetector;
   deduplicator?: Deduplicator;
+  policyEngine?: PolicyEngine;
 }
 
 export interface BatchApproveResult {
@@ -37,6 +40,8 @@ export class MemoryApprovalService {
   private readonly auditLogStore: AuditLogStore;
   private readonly secretDetector: SecretDetector;
   private readonly deduplicator: Deduplicator;
+  private readonly policyEngine: PolicyEngine;
+  private readonly classifier: MemoryClassifier;
 
   constructor(options: MemoryApprovalServiceOptions) {
     this.memoryStore = options.memoryStore;
@@ -44,6 +49,8 @@ export class MemoryApprovalService {
     this.auditLogStore = options.auditLogStore;
     this.secretDetector = options.secretDetector ?? new SecretDetector();
     this.deduplicator = options.deduplicator ?? new Deduplicator();
+    this.policyEngine = options.policyEngine ?? new PolicyEngine();
+    this.classifier = new MemoryClassifier(this.secretDetector);
   }
 
   async approve(
@@ -71,17 +78,13 @@ export class MemoryApprovalService {
     }
 
     const existing = await this.memoryStore.list(projectId);
-    if (candidate.source.repository) {
-      const activeIds = new Set(existing.map((memory) => memory.id));
-      const recordedConflict = candidate.conflictWith?.some((id) => activeIds.has(id)) === true;
-      const currentConflict = new ConflictDetector().findConflicts(candidate, existing).length > 0;
-      if (recordedConflict || currentConflict) {
-        throw new OpenMembraneError({
-          code: "REPOSITORY_CONFLICT",
-          message: "This repository proposal conflicts with active memory. Review and resolve the existing memory before approving it.",
-          details: { candidateId },
-        });
-      }
+    const currentConflicts = this.currentConflictIds(candidate, existing);
+    if (candidate.source.repository && currentConflicts.length > 0) {
+      throw new OpenMembraneError({
+        code: "REPOSITORY_CONFLICT",
+        message: "This repository proposal conflicts with active memory. Review and resolve the existing memory before approving it.",
+        details: { candidateId },
+      });
     }
     const duplicate = this.deduplicator.findDuplicate(candidate, existing);
     const fingerprint = sessionCandidateFingerprint(candidate);
@@ -99,9 +102,10 @@ export class MemoryApprovalService {
         ...(fingerprint ? { sessionFingerprint: fingerprint } : {})
       }
     }, options.preserveExistingConflicts === true);
-    if (!options.preserveExistingConflicts && candidate.conflictWith && candidate.conflictWith.length > 0) {
-      for (const conflictId of candidate.conflictWith) {
-        if (conflictId === memory.id) continue;
+    if (!options.preserveExistingConflicts) {
+      const recorded = new Set(candidate.conflictWith ?? []);
+      for (const conflictId of currentConflicts) {
+        if (conflictId === memory.id || !recorded.has(conflictId)) continue;
         const conflict = await this.memoryStore.findById(projectId, conflictId);
         if (!conflict || conflict.status !== "active") continue;
         await this.memoryStore.supersede(projectId, conflictId, memory.id);
@@ -118,6 +122,18 @@ export class MemoryApprovalService {
 
     await this.pendingCandidateStore.remove(projectId, candidateId);
     return memory;
+  }
+
+  /** Recorded conflict links that still conflict with active memory; resolved links are dropped. */
+  async effectiveConflictIds(projectId: string, candidate: MemoryCandidate): Promise<string[]> {
+    if (!candidate.conflictWith?.length) return [];
+    const recorded = new Set(candidate.conflictWith);
+    return this.currentConflictIds(candidate, await this.memoryStore.list(projectId)).filter(id => recorded.has(id));
+  }
+
+  private currentConflictIds(candidate: MemoryCandidate, existing: MemoryEntry[]): string[] {
+    return new ConflictDetector().findConflicts(candidate, existing.filter(memory => memory.status === "active"))
+      .map(conflict => conflict.memory.id);
   }
 
   async approveAll(projectId: string, options: MemoryApprovalOptions = {}): Promise<BatchApproveResult> {
@@ -202,6 +218,20 @@ export class MemoryApprovalService {
         code: "SECRET_CANDIDATE", message: "Edited repository proposals cannot contain detected secrets.",
         safeMessage: "This proposal contains detected secret material and cannot be saved.",
       });
+    }
+    // Extraction-time classification must also apply to edits, including type/scope-only changes.
+    const classified = this.classifier.classify(updated).sensitivity;
+    if (sensitivityRank(classified) > sensitivityRank(updated.sensitivity)) updated = { ...updated, sensitivity: classified };
+    if (input.content !== undefined) {
+      const check = this.policyEngine.evaluate(updated);
+      if (!check.allowed) throw new OpenMembraneError({
+        code: "VALIDATION_ERROR",
+        message: `Edited proposal violates policy: ${check.violations.join("; ")}`,
+        safeMessage: "The edited proposal does not pass policy validation.",
+        details: { candidateId: candidate.id, violations: check.violations },
+      });
+      // Secret escalation is rejected above, so any other raised sensitivity is kept.
+      if (sensitivityRank(check.sensitivity) > sensitivityRank(updated.sensitivity)) updated = { ...updated, sensitivity: check.sensitivity };
     }
     await this.pendingCandidateStore.save(updated);
     await this.auditLogStore.append({

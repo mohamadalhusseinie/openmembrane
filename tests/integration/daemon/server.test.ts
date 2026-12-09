@@ -241,10 +241,13 @@ describe("daemon HTTP protocol", { timeout: process.platform === "win32" ? 15_00
     expect((await call("revokeKnowledgeGateRule", { ruleId: replacement.rule.id, reason: "Obsolete." })).rule.status).toBe("revoked");
     await expect(api.call("revokeKnowledgeGateRule", { ruleId: "rule_missing", reason: "Gone." }))
       .rejects.toMatchObject({ code: "KNOWLEDGE_GATE_RULE_NOT_FOUND" });
-    // GitHub configure is covered separately with the CommandRunner seam.
-    expect([...covered].sort()).toEqual(Object.keys(endpoints).filter((name) =>
-      !["configureGitHubTeamMode", "cancelRepositoryBootstrap", "planRepositoryBootstrap", "updateMemoryCandidate"].includes(name),
-    ).sort());
+    // GitHub endpoints are covered separately with the CommandRunner seam; bootstrap planning,
+    // cancellation, and candidate edits are covered by their dedicated integration tests.
+    const separatelyCovered = new Set([
+      "configureGitHubTeamMode", "getGitHubTeamOnboarding", "listGitHubRepositories", "validateGitHubRepository", "connectGitHubTeam",
+      "cancelRepositoryBootstrap", "planRepositoryBootstrap", "updateMemoryCandidate",
+    ]);
+    expect([...covered].sort()).toEqual(Object.keys(endpoints).filter((name) => !separatelyCovered.has(name)).sort());
   });
 
   it("requires the token on every endpoint except data-free health", async () => {

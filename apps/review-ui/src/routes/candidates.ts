@@ -13,8 +13,8 @@ export function createCandidateRoutes(client: Pick<OpenMembraneClient, "listMemo
       return { status: 200, body: await client.listMemoryCandidates({ limit: null, ...(runId === null ? {} : { runId }) }) };
     },
     async updateCandidate(ctx: RouteContext): Promise<RouteResponse> {
-      const input = updateMemoryCandidateInputSchema.parse({ ...bodyObject(ctx.body), candidateId: ctx.params.id! });
-      const candidate = await client.updateMemoryCandidate(input);
+      const input = updateMemoryCandidateInputSchema.parse(bodyObject(ctx.body));
+      const candidate = await client.updateMemoryCandidate({ ...input, candidateId: ctx.params.id! });
       return { status: 200, body: candidate };
     },
     async approveCandidate(ctx: RouteContext): Promise<RouteResponse> {

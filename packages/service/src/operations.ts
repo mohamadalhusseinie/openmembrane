@@ -4,6 +4,7 @@ import type { ExportTarget } from "@openmembrane/exporters";
 import { createId, nowIso } from "@openmembrane/shared";
 import type { CollaborationProposal, MemoryEntry } from "@openmembrane/core";
 import type { PublishAcceptedMemoryResult } from "./collaboration/GitHubTeamService";
+import { githubTeamHost, parseRepositoryReference } from "./collaboration/GitHubTeamOnboarding";
 import type { ProjectState } from "./factory";
 import { createKnowledgeGateOperations } from "./knowledgeGate";
 import { EvidenceFreshnessChecker } from "./repositoryEvidence";
@@ -61,6 +62,22 @@ export interface ConfigureGitHubTeamModeInput extends ProjectScopedInput {
 }
 
 export type GetCollaborationStatusInput = ProjectScopedInput;
+
+export type GetGitHubTeamOnboardingInput = ProjectScopedInput;
+
+export interface ListGitHubRepositoriesInput extends ProjectScopedInput {
+  query?: string | undefined;
+  page?: number | undefined;
+}
+
+export interface ValidateGitHubRepositoryInput extends ProjectScopedInput {
+  repository: string;
+}
+
+export interface ConnectGitHubTeamModeInput extends ProjectScopedInput {
+  repository: { host?: string | undefined; owner: string; name: string };
+  confirmReplace?: boolean | undefined;
+}
 
 export interface ListMemoryCandidatesInput extends ProjectScopedInput {
   limit?: number | null | undefined;
@@ -284,8 +301,39 @@ export function createProjectOperations(context: ProjectState) {
         .map((proposal) => ({ memoryId: proposal.memory.id, attempts: proposal.retry.attempts, nextAttemptAt: proposal.retry.nextAttemptAt as string }));
       return config === undefined
         ? { mode: "local_private" as const, proposals: counts, retries }
-        : { mode: config.mode, repository: config.repository, proposals: counts, retries };
+        : {
+          mode: config.mode, repository: config.repository,
+          ...(config.repositoryInitialized === undefined ? {} : { repositoryInitialized: config.repositoryInitialized }),
+          proposals: counts, retries,
+        };
     },
+
+    getGitHubTeamOnboarding: async (input: GetGitHubTeamOnboardingInput) =>
+      context.githubTeamService.inspectOnboarding(resolveProjectId(context, input.projectId)),
+
+    listGitHubRepositories: async (input: ListGitHubRepositoriesInput) => context.githubTeamService.listRepositories({
+      ...(input.query === undefined ? {} : { query: input.query }),
+      ...(input.page === undefined ? {} : { page: input.page }),
+    }),
+
+    validateGitHubRepository: async (input: ValidateGitHubRepositoryInput) => {
+      const projectId = resolveProjectId(context, input.projectId);
+      const repository = parseRepositoryReference(input.repository);
+      if (repository === undefined) {
+        return {
+          kind: "invalid" as const,
+          code: "GITHUB_REPOSITORY_REFERENCE_INVALID" as const,
+          message: "Enter an existing GitHub.com repository as owner/name or https://github.com/owner/name.",
+        };
+      }
+      return context.githubTeamService.validateRepository(projectId, repository);
+    },
+
+    connectGitHubTeam: async (input: ConnectGitHubTeamModeInput) => context.githubTeamService.connect({
+      projectId: resolveProjectId(context, input.projectId),
+      repository: { host: input.repository.host ?? githubTeamHost, owner: input.repository.owner, name: input.repository.name },
+      ...(input.confirmReplace === undefined ? {} : { confirmReplace: input.confirmReplace }),
+    }),
 
     listMemoryCandidates: async (input: ListMemoryCandidatesInput) => {
       const projectId = resolveProjectId(context, input.projectId);
@@ -563,12 +611,14 @@ async function approveCandidateInGitHubMode(
   candidateId: string,
 ): Promise<MemoryEntry | (MemoryEntry & PublishAcceptedMemoryResult)> {
   const candidate = await context.pendingCandidateStore.findById(projectId, candidateId);
+  // Links resolved since detection must not reach the shared proposal's removal list.
+  const removals = candidate ? await context.approvalService.effectiveConflictIds(projectId, candidate) : [];
   const memory = await context.approvalService.approve(projectId, candidateId, {
     preserveExistingConflicts: await isGitHubTeamMode(context, projectId),
   });
   if (!await isGitHubTeamMode(context, projectId)) return memory;
   if (candidate === undefined || memory.id !== candidate.id.replace(/^cand_/, "mem_")) return memory;
-  const publication = await context.githubTeamService.publishAcceptedMemory(memory, candidate.conflictWith ?? []);
+  const publication = await context.githubTeamService.publishAcceptedMemory(memory, removals);
   await context.memoryStore.supersede(projectId, memory.id);
   await recordGitHubProposalStaging(context, projectId, memory.id);
   return { ...memory, ...publication };

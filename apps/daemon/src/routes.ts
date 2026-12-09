@@ -113,7 +113,17 @@ const handlers: Handlers = {
   }),
   configureGitHubTeamMode: (project, input) => project.configureGitHubTeamMode(input),
   getCollaborationStatus: (project, input) => project.getCollaborationStatus(input),
+  getGitHubTeamOnboarding: (project, input) => project.getGitHubTeamOnboarding(input),
+  listGitHubRepositories: (project, input) => project.listGitHubRepositories(input),
+  validateGitHubRepository: (project, input) => project.validateGitHubRepository(input),
+  connectGitHubTeam: (project, input) => project.connectGitHubTeam(input),
 };
+
+const rejectableOperations = new Set<ProjectEndpoint>(["configureGitHubTeamMode", "listGitHubRepositories", "connectGitHubTeam"]);
+
+function isRejected(value: unknown): value is { kind: "rejected"; code: string; message: string } {
+  return typeof value === "object" && value !== null && (value as { kind?: unknown }).kind === "rejected";
+}
 
 const collaborationOperations = new Set<ProjectEndpoint>([
   "remember", "ingest", "getProjectRules", "getRelevantContext", "searchMemory", "listMemories", "getMemory", "getCliContext",
@@ -237,11 +247,11 @@ export function createDaemonRouter(service: OpenMembraneService, logger: DaemonL
                 result = { ...context, repositoryBootstrap: bootstrap };
               }
             }
-            if (name === "configureGitHubTeamMode") {
-              const configured = endpoints.configureGitHubTeamMode.response.parse(result);
-              if (configured.kind === "rejected") return safeError(logger, 422, configured.code, configured.message, { project, operation: name });
+            const parsedResult = definition.response.parse(result);
+            if (rejectableOperations.has(name) && isRejected(parsedResult)) {
+              return safeError(logger, 422, parsedResult.code, parsedResult.message, { project, operation: name });
             }
-            const response: RouteResponse = { status: 200, body: definition.response.parse(result) };
+            const response: RouteResponse = { status: 200, body: parsedResult };
             if (retrievalOperations.has(name)) {
               response.afterResponse = async () => {
                 try {

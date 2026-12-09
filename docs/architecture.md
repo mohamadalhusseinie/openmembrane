@@ -181,7 +181,11 @@ files from the current working tree (the default) or, when explicitly chosen,
 committed `HEAD` through `RepositoryScanner`. Working-tree discovery uses
 `git ls-files` for tracked files and `--others --exclude-standard` for
 untracked files, so nested `.gitignore`, `.git/info/exclude` and global
-excludes apply; deleted or unreadable files are omitted. Non-Git folders and
+excludes apply; deleted or unreadable files are omitted. A custom OpenMembrane
+storage directory inside the project root is excluded like `.openmembrane/`
+(storage at the project root itself excludes every file, so nothing is scanned),
+and untracked files are re-checked against current ignore rules immediately
+before they are read for provider egress. Non-Git folders and
 repositories without commits are reported as a `prerequisite` with guidance
 and are never scanned. Evidence from modified or untracked files is marked
 `uncommitted` with a content hash and no blame or PR attribution. The selected OpenMembrane project may be a repository root
@@ -218,9 +222,17 @@ When candidates or memories are returned, `EvidenceFreshnessChecker` re-reads
 the evidence file from the current project working tree (confined to the
 canonical project root, refusing links, junctions, traversal and ineligible
 files) and adds a response-only `evidenceFreshness` of `unchanged`, `changed`,
-`missing` or `unavailable`. Freshness is never persisted.
-User-rejected repository evidence has a durable disposition fingerprint, so
-replaying the same snapshot/evidence/content does not resurrect it.
+`missing` or `unavailable`. Freshness is never persisted. Both this checker and
+the scanner's working-tree reads allocate at most the size cap plus one byte,
+so a file growing after its size check cannot force an unbounded read.
+Approval recomputes conflicts against current active memory: a repository
+proposal is blocked only while a conflict still exists, and recorded links
+resolved by later edits are neither superseded locally nor sent as GitHub Team
+removals.
+User-rejected repository evidence has a durable disposition fingerprint over
+the snapshot, location, evidence hash and content, so replaying the same
+evidence does not resurrect it while changed file contents at the same
+location are proposed again.
 Approval rechecks repository proposals against active memories and blocks
 unresolved conflicts; bulk approval reports and skips them rather than
 superseding existing knowledge without a separate resolution.
@@ -253,9 +265,9 @@ SQLite, pruned to the newest 50 runs. Provider failures are classified into
 distinct outcomes (rate limit, timeout, unsupported capability, invalid output,
 provider error) from sanitized error metadata. The request awaits the bounded
 scan, but provider calls and the scan's Git reads run outside the daemon store queue.
-Admission, candidate persistence, diagnostics and checkpoints are serialized
-with other store operations so retrieval, status and review remain available
-during extraction. Sanitized provider diagnostics are buffered and flushed
+Admission, restart reconciliation, candidate persistence, diagnostics and
+checkpoints are serialized with other store operations so retrieval, status and
+review remain available during extraction without concurrent JSON writes. Sanitized provider diagnostics are buffered and flushed
 through that queue before successful or failed extraction returns.
 After a crash, bootstrap restores the terminal outcome from the current record
 if history still shows it as running. Runs without a terminal record become
@@ -429,6 +441,7 @@ Audit event types:
 - `memory_saved`
 - `candidate_queued`
 - `candidate_rejected`
+- `candidate_updated` (a pending repository proposal was edited before review)
 - `memory_superseded`
 - `memory_updated`
 

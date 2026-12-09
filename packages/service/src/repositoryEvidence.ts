@@ -1,15 +1,14 @@
 import { createHash } from "node:crypto";
-import { constants, type Stats } from "node:fs";
-import { lstat, open, realpath } from "node:fs/promises";
+import type { Stats } from "node:fs";
+import { lstat, realpath } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { SecretDetector } from "@openmembrane/core";
 import type { EvidenceFreshness, MemorySource } from "@openmembrane/core";
+import { readBoundedFile } from "./boundedFileRead";
 import { eligible } from "./RepositoryScanner";
 
 type RepositoryEvidence = NonNullable<MemorySource["repository"]>;
 const maxFreshnessFileBytes = 1024 * 1024;
-// Windows lacks these flags; links and special files are rejected there by lstat instead.
-const nonBlockingNoFollow = (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0);
 
 /** Normalizes line endings and replaces detected secrets without shifting line numbers. */
 export function redactRepositoryText(raw: string, detector = new SecretDetector()): string {
@@ -36,34 +35,63 @@ export function evidenceFingerprint(redacted: string, startLine: number, endLine
 }
 
 type ProjectRead = { state: "missing" | "unavailable" } | { state: "read"; redacted: string };
+type RangeCheck = { startLine: number; endLine: number; evidenceHash: string; resolve: (freshness: EvidenceFreshness) => void };
+const maxConcurrentFreshnessReads = 4;
 
 /**
  * Compares recorded evidence fingerprints against the current project working tree.
  * Reads are confined to regular files under the project root; links, junctions,
  * traversal, ineligible, binary, oversized, or unstable files report `unavailable`.
+ * Checks for the same file are grouped into one read, at most four files are read at
+ * once, and file text is discarded as soon as the queued ranges are fingerprinted.
  */
 export class EvidenceFreshnessChecker {
-  private readonly reads = new Map<string, Promise<ProjectRead>>();
+  private readonly queued = new Map<string, RangeCheck[]>();
+  private readonly waiting: string[] = [];
+  private active = 0;
   private readonly detector = new SecretDetector();
 
   constructor(private readonly projectRoot: string) {}
 
-  async check(evidence: RepositoryEvidence): Promise<EvidenceFreshness> {
-    if (!evidence.evidenceHash) return "unavailable";
-    let read = this.reads.get(evidence.filePath);
-    if (!read) {
-      read = this.read(evidence.filePath).catch((): ProjectRead => ({ state: "unavailable" }));
-      this.reads.set(evidence.filePath, read);
-    }
-    const file = await read;
-    if (file.state !== "read") return file.state;
-    return evidenceFingerprint(file.redacted, evidence.startLine, evidence.endLine) === evidence.evidenceHash
-      ? "unchanged" : "changed";
+  check(evidence: RepositoryEvidence): Promise<EvidenceFreshness> {
+    const evidenceHash = evidence.evidenceHash;
+    if (!evidenceHash) return Promise.resolve("unavailable");
+    return new Promise(resolve => {
+      const range = { startLine: evidence.startLine, endLine: evidence.endLine, evidenceHash, resolve };
+      const group = this.queued.get(evidence.filePath);
+      if (group) return void group.push(range);
+      this.queued.set(evidence.filePath, [range]);
+      this.waiting.push(evidence.filePath);
+      // Defer dispatch so checks issued in the same tick (e.g. Promise.all) join this file's group.
+      queueMicrotask(() => this.drain());
+    });
   }
 
   async annotate<T extends { source: MemorySource }>(item: T): Promise<T & { evidenceFreshness?: EvidenceFreshness }> {
     const evidence = item.source.repository;
     return evidence ? { ...item, evidenceFreshness: await this.check(evidence) } : item;
+  }
+
+  private drain(): void {
+    while (this.active < maxConcurrentFreshnessReads && this.waiting.length > 0) {
+      const path = this.waiting.shift()!;
+      this.active++;
+      void this.process(path).finally(() => {
+        this.active--;
+        this.drain();
+      });
+    }
+  }
+
+  private async process(path: string): Promise<void> {
+    // Ranges queued while waiting for a slot share this read; later ones start a new group.
+    const ranges = this.queued.get(path) ?? [];
+    this.queued.delete(path);
+    const file = await this.read(path).catch((): ProjectRead => ({ state: "unavailable" }));
+    for (const range of ranges) {
+      range.resolve(file.state !== "read" ? file.state
+        : evidenceFingerprint(file.redacted, range.startLine, range.endLine) === range.evidenceHash ? "unchanged" : "changed");
+    }
   }
 
   private async read(path: string): Promise<ProjectRead> {
@@ -93,28 +121,8 @@ export class EvidenceFreshnessChecker {
     // Reject FIFOs, devices and sockets before opening so a read can never block.
     if (!entry?.isFile() || entry.size > maxFreshnessFileBytes) return { state: "unavailable" };
     if (!within(await realpath(fullPath))) return { state: "unavailable" };
-    const handle = await open(fullPath, constants.O_RDONLY | nonBlockingNoFollow);
-    try {
-      const before = await handle.stat();
-      if (!before.isFile() || before.size > maxFreshnessFileBytes ||
-        (entry.ino !== 0 && before.ino !== entry.ino) || before.dev !== entry.dev) return { state: "unavailable" };
-      // Read at most cap + 1 bytes so a file growing after stat cannot force an unbounded read.
-      const limit = Buffer.alloc(maxFreshnessFileBytes + 1);
-      let length = 0;
-      while (length < limit.length) {
-        const { bytesRead } = await handle.read(limit, length, limit.length - length, length);
-        if (bytesRead === 0) break;
-        length += bytesRead;
-      }
-      const buffer = limit.subarray(0, length);
-      const after = await handle.stat();
-      if (length > maxFreshnessFileBytes || buffer.length !== after.size || before.size !== after.size ||
-        before.mtimeMs !== after.mtimeMs || buffer.includes(0) || !within(await realpath(fullPath))) {
-        return { state: "unavailable" };
-      }
-      return { state: "read", redacted: redactRepositoryText(buffer.toString("utf8"), this.detector) };
-    } finally {
-      await handle.close();
-    }
+    const buffer = await readBoundedFile(fullPath, maxFreshnessFileBytes, entry);
+    if (!buffer || buffer.includes(0) || !within(await realpath(fullPath))) return { state: "unavailable" };
+    return { state: "read", redacted: redactRepositoryText(buffer.toString("utf8"), this.detector) };
   }
 }

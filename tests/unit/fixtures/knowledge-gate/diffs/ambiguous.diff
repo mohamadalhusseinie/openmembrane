@@ -1,0 +1,12 @@
+diff --git a/src/app/view.component.ts b/src/app/view.component.ts
+index 1111111..2222222 100644
+--- a/src/app/view.component.ts
++++ b/src/app/view.component.ts
+@@ -1,2 +1,3 @@
+ @Component({ selector: "app-view" })
++@NgModule({ declarations: [ViewComponent] })
+ export class ViewComponent {}
+diff --git a/src/assets/logo.png b/src/assets/logo.png
+new file mode 100644
+index 0000000..4444444
+Binary files /dev/null and b/src/assets/logo.png differ
