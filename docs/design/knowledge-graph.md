@@ -187,19 +187,24 @@ matching loaded items; **Clear filters** returns to the unfiltered overview.
 Renderer and list changes retain the selected exploration and inspector.
 
 **Expand workspace** uses an in-app dialog, not browser/OS fullscreen.
-Background controls become inert, Tab stays inside, and **Restore workspace**
+Background controls become inert, Tab and Shift+Tab wrap inside (including
+from the programmatically focused workspace heading), and **Restore workspace**
 or Escape restores the previous focus. Escape in the filter panel closes that
 panel first. The exit remains reachable while scrolling. The drawing occupies
 the main stage; selection reveals a separately scrollable desktop inspector.
 On narrow screens details follow the drawing and have their own bounded scroll
 region. Full item content and review actions come first; technical metadata
 and relationship-editing tools remain available through disclosures. Connected
-items have readable labels and can be selected directly.
+items are named by an excerpt of their content or summary (falling back to
+their label or reference), so same-type neighbors stay distinguishable, and
+can be selected directly. Toggling the inspector's neighborhood control keeps
+keyboard focus on its replacement.
 
 **Fit graph** recovers the currently visible drawing. **Navigate** contains
 zoom, **Center selection**, and **Focus neighborhood** controls. Focusing a
 neighborhood fits its bounds; **Show category graph** restores the selected
-category. Two-dimensional zoom is centered on the current viewport, and 3D
+category. Two-dimensional zoom is centered on the current viewport; wheel zoom
+applies each increment immediately, while button zoom is animated. 3D
 fitting accounts for aspect ratio and graph bounds. Foreground 3D geometry is
 capped at 22 CSS pixels in diameter (32 for highlighted nodes), so zooming
 cannot turn a nearby node into an occluding shape. Short, user-triggered

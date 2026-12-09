@@ -134,6 +134,12 @@ export function graphEdgeClass(edge) {
   return `graph-edge graph-edge-origin-${edge.origin} graph-edge-type-${edge.type}`;
 }
 
+export function graphNeighborLabel(neighbor, ref) {
+  const text = (neighbor?.content || neighbor?.summary || "").replace(/\s+/g, " ").trim();
+  if (text) return text.length > 80 ? `${text.slice(0, 79).trimEnd()}…` : text;
+  return neighbor?.label ?? `${graphKindLabels[ref.kind] ?? ref.kind}: ${ref.id}`;
+}
+
 export function graphRelationshipDescription(edge, node) {
   const isSource = edge.source.kind === node.kind && edge.source.id === node.id;
   const neighbor = isSource ? edge.target : edge.source;
@@ -467,6 +473,21 @@ function setWorkspaceExpanded(expanded) {
   }
 }
 
+const DOCUMENT_POSITION_PRECEDING = 2;
+const DOCUMENT_POSITION_FOLLOWING = 4;
+
+export function graphFocusWrapTarget(focusable, active, shiftKey) {
+  const first = focusable[0];
+  const last = focusable.at(-1);
+  if (!first || !last) return undefined;
+  const outside = !focusable.includes(active);
+  // Programmatically focused, untabbable elements (such as the workspace heading) can sit before the first or after the last control.
+  if (shiftKey) {
+    return active === first || (outside && active?.compareDocumentPosition && active.compareDocumentPosition(first) & DOCUMENT_POSITION_FOLLOWING) ? last : undefined;
+  }
+  return active === last || (outside && active?.compareDocumentPosition && active.compareDocumentPosition(last) & DOCUMENT_POSITION_PRECEDING) ? first : undefined;
+}
+
 function setupGraphWorkspace() {
   getElement("graph-workspace-title").tabIndex = -1;
   getElement("graph-expand").addEventListener("click", () => setWorkspaceExpanded(!state.expanded));
@@ -485,14 +506,10 @@ function setupGraphWorkspace() {
     } else if (event.key === "Tab") {
       const focusable = Array.from(getElement("graph-workspace").querySelectorAll('button:not(:disabled), input, select, textarea, summary, [tabindex="0"]'))
         .filter(element => !element.matches(":disabled") && element.getClientRects().length && !element.closest("[hidden]"));
-      const first = focusable[0];
-      const last = focusable.at(-1);
-      if (event.shiftKey && document.activeElement === first) {
+      const target = graphFocusWrapTarget(focusable, document.activeElement, event.shiftKey);
+      if (target) {
         event.preventDefault();
-        last?.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first?.focus();
+        target.focus();
       }
     }
   });
@@ -853,6 +870,7 @@ function renderInspector(node, edges = []) {
   relationshipsHeading.textContent = `Connections (${edges.length})`;
   const neighborhood = reviewButton(state.focused ? "Show category graph" : "Explore this neighborhood", toggleFocus);
   neighborhood.className = "btn";
+  neighborhood.setAttribute("data-graph-neighborhood", "");
   inspector.append(relationshipsHeading, neighborhood);
   const editing = document.createElement("details");
   const editingSummary = document.createElement("summary");
@@ -880,7 +898,7 @@ function renderInspector(node, edges = []) {
     const neighborRef = outgoing ? edge.target : edge.source;
     const neighbor = knownNodes.get(graphRefKey(neighborRef));
     relationship.textContent = `${graphRelationshipLabels[edge.type] ?? edge.type}${outgoing ? "" : " (incoming)"}`;
-    const neighborButton = reviewButton(neighbor?.label ?? `${graphKindLabels[neighborRef.kind] ?? neighborRef.kind}: ${neighborRef.id}`, () => selectNode(neighbor ?? neighborRef, "inspector"));
+    const neighborButton = reviewButton(graphNeighborLabel(neighbor, neighborRef), () => selectNode(neighbor ?? neighborRef, "inspector"));
     neighborButton.className = "graph-neighbor";
     const evidence = document.createElement("details");
     const evidenceSummary = document.createElement("summary");
@@ -1184,6 +1202,8 @@ function renderList() {
 
 function toggleFocus() {
   if (!state.selected || !state.entityDetails) return;
+  const inspector = getElement("graph-inspector");
+  const restoreInspectorFocus = Boolean(document.activeElement && inspector.contains(document.activeElement));
   state.focused = !state.focused;
   getElement("graph-focus").textContent = state.focused ? "Show category graph" : "Focus neighborhood";
   renderGraph();
@@ -1191,6 +1211,7 @@ function toggleFocus() {
   renderInspector(state.entityDetails.entity, state.entityDetails.edges);
   frameGraph();
   updateGraphStatus();
+  if (restoreInspectorFocus) (inspector.querySelector("[data-graph-neighborhood]") ?? inspector).focus();
 }
 
 function setupPanAndZoom() {
@@ -1219,7 +1240,7 @@ function setupPanAndZoom() {
   svg.addEventListener("pointercancel", stopDragging);
   svg.addEventListener("wheel", event => {
     event.preventDefault();
-    zoom2D(event.deltaY < 0 ? 1.15 : 1 / 1.15);
+    zoom2D(event.deltaY < 0 ? 1.15 : 1 / 1.15, false);
   }, { passive: false });
   getElement("graph-zoom-in").addEventListener("click", () => {
     if (state.renderMode === "3d" && state.graph3d) {
@@ -1240,11 +1261,22 @@ function setupPanAndZoom() {
   });
 }
 
-function zoom2D(factor) {
+export function graphZoomTarget(viewport, factor) {
+  const zoom = Math.max(0.5, Math.min(3, viewport.zoom * factor));
+  const ratio = zoom / viewport.zoom;
+  return { zoom, panX: 500 - (500 - viewport.panX) * ratio, panY: 350 - (350 - viewport.panY) * ratio };
+}
+
+function zoom2D(factor, animate = true) {
   const from = { zoom: state.zoom, panX: state.panX, panY: state.panY };
-  const zoom = Math.max(0.5, Math.min(3, state.zoom * factor));
-  const ratio = zoom / state.zoom;
-  const target = { zoom, panX: 500 - (500 - state.panX) * ratio, panY: 350 - (350 - state.panY) * ratio };
+  const target = graphZoomTarget(from, factor);
+  if (!animate) {
+    // Wheel events can arrive faster than animation frames; apply each increment immediately so none are lost.
+    viewportTransition.cancel();
+    Object.assign(state, target);
+    updateViewport();
+    return;
+  }
   viewportTransition.start(progress => {
     for (const key of ["zoom", "panX", "panY"]) state[key] = from[key] + (target[key] - from[key]) * progress;
     updateViewport();

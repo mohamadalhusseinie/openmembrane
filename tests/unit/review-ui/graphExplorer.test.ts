@@ -6,7 +6,9 @@ import {
   graphEdgeClass,
   graphEdgeCoordinates,
   graphFilterSummary,
+  graphFocusWrapTarget,
   graphKnowledgeOverview,
+  graphNeighborLabel,
   graphPanDelta,
   graphRendererFallback,
   graphRelationshipDescription,
@@ -14,6 +16,7 @@ import {
   graphRefKey,
   graphStateAfterRendererSwitch,
   graphStatus,
+  graphZoomTarget,
   renderRelationshipEditor,
   layoutGraphNodes,
   updateGraphListSelection,
@@ -132,6 +135,87 @@ describe("knowledge graph explorer helpers", () => {
     expect(background.inert).toBe(false);
     expect(alreadyInert.inert).toBe(true);
     expect(priorFocus.focus).toHaveBeenCalledOnce();
+  });
+
+  it("wraps reverse and forward Tab from programmatically focused elements outside the tab order", () => {
+    const order: object[] = [];
+    const element = () => {
+      const item = {
+        compareDocumentPosition(other: object) {
+          return order.indexOf(other) > order.indexOf(item) ? 4 : 2;
+        },
+      };
+      order.push(item);
+      return item;
+    };
+    const heading = element();
+    const first = element();
+    const middle = element();
+    const last = element();
+    const trailing = element();
+    const focusable = [first, middle, last];
+    expect(graphFocusWrapTarget(focusable, heading, true)).toBe(last);
+    expect(graphFocusWrapTarget(focusable, first, true)).toBe(last);
+    expect(graphFocusWrapTarget(focusable, middle, true)).toBeUndefined();
+    expect(graphFocusWrapTarget(focusable, heading, false)).toBeUndefined();
+    expect(graphFocusWrapTarget(focusable, last, false)).toBe(first);
+    expect(graphFocusWrapTarget(focusable, trailing, false)).toBe(first);
+    expect(graphFocusWrapTarget([], heading, true)).toBeUndefined();
+  });
+
+  it("names connected items by their content so same-type neighbors stay distinguishable", () => {
+    expect(graphNeighborLabel({ label: "Memory: coding rule", content: "Use  type imports\nfor types" }, { kind: "memory", id: "m1" })).toBe("Use type imports for types");
+    expect(graphNeighborLabel({ label: "Memory: coding rule", summary: "Prefer readonly fields" }, { kind: "memory", id: "m2" })).toBe("Prefer readonly fields");
+    const long = graphNeighborLabel({ label: "Memory", content: "x".repeat(200) }, { kind: "memory", id: "m3" });
+    expect(long).toHaveLength(80);
+    expect(long.endsWith("…")).toBe(true);
+    expect(graphNeighborLabel({ label: "Audit: memory saved" }, { kind: "audit_event", id: "a1" })).toBe("Audit: memory saved");
+    expect(graphNeighborLabel(undefined, { kind: "audit_event", id: "a2" })).toMatch(/: a2$/);
+  });
+
+  it("accumulates rapid zoom increments from the latest target and clamps the range", () => {
+    let viewport = { zoom: 1, panX: 0, panY: 0 };
+    for (let index = 0; index < 3; index += 1) viewport = graphZoomTarget(viewport, 1.15);
+    expect(viewport.zoom).toBeCloseTo(1.15 ** 3);
+    expect(graphZoomTarget({ zoom: 2.9, panX: 0, panY: 0 }, 2).zoom).toBe(3);
+    expect(graphZoomTarget({ zoom: 0.6, panX: 0, panY: 0 }, 0.5).zoom).toBe(0.5);
+  });
+
+  it("applies wheel zoom immediately and keeps focus on the inspector neighborhood control after redraw", async () => {
+    const source = await readFile(new URL("../../../apps/review-ui/public/graph.js", import.meta.url), "utf8");
+    const transition = { start: vi.fn(), cancel: vi.fn() };
+    const context = createContext({ URLSearchParams, createGraphTransition: () => transition, graph2DFrame });
+    runInContext(source.replace(/^import .*;\r?\n/gm, "").replace(/^export /gm, ""), context);
+    const viewportUpdates = vi.fn();
+    context.updateViewport = viewportUpdates;
+    context.window = { matchMedia: () => ({ matches: false }) };
+    runInContext("zoom2D(1.15, false); zoom2D(1.15, false)", context);
+    expect(transition.cancel).toHaveBeenCalledTimes(2);
+    expect(transition.start).not.toHaveBeenCalled();
+    expect(viewportUpdates).toHaveBeenCalledTimes(2);
+    expect(runInContext("state.zoom", context)).toBeCloseTo(1.15 ** 2);
+    runInContext("zoom2D(1.2)", context);
+    expect(transition.start).toHaveBeenCalledOnce();
+
+    const oldButton = { focus: vi.fn() };
+    const newButton = { focus: vi.fn() };
+    let current = oldButton;
+    const inspector = {
+      focus: vi.fn(),
+      contains: (candidate: unknown) => candidate === current,
+      querySelector: (selector: string) => (selector === "[data-graph-neighborhood]" ? current : null),
+    };
+    const focusControl = { textContent: "" };
+    context.document = { activeElement: oldButton, getElementById: (id: string) => (id === "graph-inspector" ? inspector : focusControl) };
+    for (const name of ["renderGraph", "renderList", "frameGraph", "updateGraphStatus"]) context[name] = vi.fn();
+    context.renderInspector = vi.fn(() => {
+      current = newButton;
+      context.document.activeElement = undefined;
+    });
+    runInContext("state.selected = { kind: 'memory', id: 'm1' }; state.entityDetails = { entity: state.selected, edges: [] }; toggleFocus()", context);
+    expect(newButton.focus).toHaveBeenCalledOnce();
+    expect(inspector.focus).not.toHaveBeenCalled();
+    expect(runInContext("state.focused", context)).toBe(true);
   });
 
   it("keeps checkbox drafts separate, applies repeated filters, and clears both drafts and submitted filters", async () => {

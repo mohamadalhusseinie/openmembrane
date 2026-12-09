@@ -55,6 +55,15 @@ export function graphKnowledgeOverview<T extends GraphNodeReference>(nodes: T[])
   saved: T[]; proposals: T[]; evidenceCount: number; memoryTypes: Array<{ type: string; count: number }>;
 };
 export function graphCorrectionRequiresRationale(type: string): boolean;
+export function graphNeighborLabel(
+  neighbor: { label?: string; content?: string; summary?: string } | undefined,
+  ref: { kind: string; id: string },
+): string;
+export function graphFocusWrapTarget<T>(focusable: T[], active: unknown, shiftKey: boolean): T | undefined;
+export function graphZoomTarget(
+  viewport: { zoom: number; panX: number; panY: number },
+  factor: number,
+): { zoom: number; panX: number; panY: number };
 export function renderRelationshipEditor(
   container: HTMLElement,
   node: GraphNodeReference,
