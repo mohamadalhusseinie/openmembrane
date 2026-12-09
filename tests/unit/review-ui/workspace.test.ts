@@ -64,6 +64,7 @@ describe("review workspace bootstrap accessibility", () => {
 
   it("labels the section by its heading and announces state transitions through a single status region", async () => {
     const { context, api, element, html } = await setupWorkspace();
+    context.setTimeout = vi.fn();
     expect(html).toContain('<section class="bootstrap-section" aria-labelledby="bootstrap-title">');
     expect(html).toMatch(/<div id="repository-bootstrap">/);
     expect(html).toMatch(/id="repository-bootstrap-status" class="sr-only" role="status"/);
@@ -81,6 +82,7 @@ describe("review workspace bootstrap accessibility", () => {
 
   it("restores keyboard focus to the same control after a poll re-render and falls back to the heading", async () => {
     const { context, api, element } = await setupWorkspace();
+    context.setTimeout = vi.fn();
     serve(api, () => runningStatus);
     const target = element("repository-bootstrap") as ReturnType<typeof element> & { contains?: () => boolean };
     target.contains = () => true;
@@ -116,10 +118,11 @@ describe("review workspace bootstrap accessibility", () => {
     expect(html).not.toContain("</strong> ? ");
   });
 
-  it("routes error toasts to an alert region and other notices to a polite status region", async () => {
+  it("routes toast text to text-only alert and status announcers outside the dismissible toast stacks", async () => {
     const { context, element, realShowToast, html } = await setupWorkspace();
-    expect(html).toContain('<div id="toast-alerts" class="toast-stack" role="alert"></div>');
-    expect(html).toContain('<div id="toast-messages" class="toast-stack" role="status" aria-live="polite"></div>');
+    expect(html).toContain('<div id="toast-alerts" class="toast-stack"></div><div id="toast-messages" class="toast-stack"></div>');
+    expect(html).toContain('<p id="toast-alert-announcer" class="sr-only" role="alert" aria-atomic="true"></p>');
+    expect(html).toContain('<p id="toast-status-announcer" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>');
     context.document.createElement = () => ({ appendChild: vi.fn(), remove: vi.fn() });
     context.setTimeout = vi.fn();
     const alerts = Object.assign(element("toast-alerts"), { appendChild: vi.fn() });
@@ -128,6 +131,62 @@ describe("review workspace bootstrap accessibility", () => {
     realShowToast("Saved", "success");
     expect(alerts.appendChild).toHaveBeenCalledTimes(1);
     expect(messages.appendChild).toHaveBeenCalledTimes(1);
+    expect(element("toast-alert-announcer").textContent).toBe("Could not save");
+    expect(element("toast-status-announcer").textContent).toBe("Saved");
+  });
+
+  it("keeps disclosures open with stable focus targets across bootstrap re-renders", async () => {
+    const { context, api, element } = await setupWorkspace();
+    context.setTimeout = vi.fn();
+    serve(api, () => ({ ...runningStatus, history: { runCount: 1, activeBaselineMemories: 0, pendingBaselineCandidates: 0 } }), [{
+      runId: "run-1", state: "completed", outcome: "completed", source: "working_tree", budget: "standard",
+      startedAt: "2026-01-01T00:00:00.000Z", partialCoverage: false,
+      coverage: { planned: 1, analysed: 1, skipped: 0, failed: 0, excluded: 0, reasons: {} },
+      candidates: { extracted: 1, pending: 1, rejected: 0, conflicts: 0, duplicates: 0, filtered: 0, reasons: {} },
+    }]);
+    const target = element("repository-bootstrap") as ReturnType<typeof element> & { contains?: () => boolean };
+    target.contains = () => true;
+    await runInContext("loadRepositoryBootstrap()", context);
+    expect(target.innerHTML).toContain('<details id="bootstrap-history" ><summary id="bootstrap-history-summary">Scan history</summary>');
+    target.querySelectorAll = ((selector: string) => selector === "details[id]" ? [{ id: "bootstrap-history", open: true }] : []) as unknown as () => never[];
+    const summary = Object.assign(element("bootstrap-history-summary"), { id: "bootstrap-history-summary", dataset: {} });
+    context.document.activeElement = summary;
+    await runInContext("loadRepositoryBootstrap()", context);
+    expect(target.innerHTML).toContain('<details id="bootstrap-history" open><summary id="bootstrap-history-summary">');
+    expect(summary.focus).toHaveBeenCalledTimes(1);
+    expect(element("bootstrap-title").focus).not.toHaveBeenCalled();
+  });
+
+  it("announces progress milestones once without repeating unchanged counts", async () => {
+    const { context, api, element } = await setupWorkspace();
+    context.setTimeout = vi.fn();
+    let status = { ...runningStatus, plannedFileCount: 8, processedFileCount: 0 };
+    serve(api, () => status);
+    await runInContext("loadRepositoryBootstrap()", context);
+    expect(element("repository-bootstrap-status").textContent).toBe("");
+    status = { ...status, processedFileCount: 2 };
+    await runInContext("loadRepositoryBootstrap()", context);
+    expect(element("repository-bootstrap-status").textContent).toBe("Repository scan 25% complete: 2 of 8 files processed.");
+    element("repository-bootstrap-status").textContent = "";
+    status = { ...status, processedFileCount: 3 };
+    await runInContext("loadRepositoryBootstrap()", context);
+    expect(element("repository-bootstrap-status").textContent).toBe("");
+    status = { ...status, processedFileCount: 4 };
+    await runInContext("loadRepositoryBootstrap()", context);
+    expect(element("repository-bootstrap-status").textContent).toBe("Repository scan 50% complete: 4 of 8 files processed.");
+  });
+
+  it("moves focus to the bootstrap heading before rendering a refresh error", async () => {
+    const { context, api, element } = await setupWorkspace();
+    api.mockRejectedValue(new Error("Daemon unavailable"));
+    const target = element("repository-bootstrap") as ReturnType<typeof element> & { contains?: () => boolean };
+    target.contains = () => true;
+    context.document.activeElement = Object.assign(element("bootstrap-cancel"), { id: "bootstrap-cancel", dataset: {} });
+    const heading = element("bootstrap-title");
+    heading.focus.mockImplementation(() => { expect(target.innerHTML).not.toContain("Daemon unavailable"); });
+    await runInContext("loadRepositoryBootstrap()", context);
+    expect(heading.focus).toHaveBeenCalledTimes(1);
+    expect(target.innerHTML).toContain("Daemon unavailable");
   });
 });
 

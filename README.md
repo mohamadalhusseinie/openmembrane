@@ -441,8 +441,10 @@ response is capped at 2,048 output tokens, and three explicit retries are
 allowed. The Git tree listing has a separate 16 MiB
 metadata limit; exceeding it fails the scan explicitly rather than reporting a
 partial listing as complete. Recognized secret filenames, lockfiles, common
-generated/vendor directories, symlinks, binaries, ignored files and out-of-root
-paths are excluded; detected secrets are redacted before extraction. Selected
+generated/vendor directories, symlinks, binaries, ignored untracked files and
+out-of-root paths are excluded; tracked files that match ignore patterns remain
+eligible, so leave them out of the selection if they must not be sent. Detected
+secrets are redacted before extraction. Selected
 working-tree contents are hash-checked again immediately before provider egress.
 Skipped counts make these limits visible.
 This is a bounded initial assessment, not an exhaustive repository audit.

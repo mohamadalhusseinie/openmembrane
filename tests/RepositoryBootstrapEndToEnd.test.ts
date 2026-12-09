@@ -31,7 +31,7 @@ class TeamRunner implements CommandRunner {
     const ok = (stdout = ""): CommandResult => ({ exitCode: 0, stdout, stderr: "" });
     if (command.executable === "gh") {
       if (command.args[0] === "repo") return ok(JSON.stringify({
-        nameWithOwner: "team/memory", isPrivate: true, defaultBranch: null, url: "https://github.example.test/team/memory",
+        nameWithOwner: "team/memory", isPrivate: true, defaultBranchRef: null, url: "https://github.example.test/team/memory",
       }));
       if (command.args[1] === "list") return ok("[]");
       if (command.args[1] === "create") return ok("https://github.example.test/team/memory/pull/42\n");
@@ -236,7 +236,14 @@ describe("repository bootstrap end to end", { timeout: 60_000 }, () => {
     expect(await project.listMemoryCandidates({ runId: completed.runId! })).toHaveLength(fixture.selection.length - 1);
 
     const written = await checkoutFiles();
-    expect(written.some(file => file.endsWith(".json"))).toBe(true);
+    const [shared] = await state.collaborationStore.listProposals("fixture-project");
+    const memoryFile = join(checkout, ".openmembrane", "memories", `${shared!.memory.id}.json`);
+    expect(written).toContain(memoryFile);
+    const published = JSON.parse(await readFile(memoryFile, "utf8")) as Record<string, unknown>;
+    expect(published).toMatchObject({
+      id: shared!.memory.id, content: proposal!.content, type: proposal!.type, scope: proposal!.scope, tags: proposal!.tags,
+    });
+    expect(published).not.toHaveProperty("source");
     const roots = provenanceValues(proposal!, [repository.repositoryRoot, repository.projectRoot, storageDir]);
     for (const file of written) {
       const content = await readFile(file, "utf8");
@@ -247,7 +254,6 @@ describe("repository bootstrap end to end", { timeout: 60_000 }, () => {
     expectNoLocalProvenance(body, roots);
     expect(body).not.toContain(completed.runId!);
 
-    const [shared] = await state.collaborationStore.listProposals("fixture-project");
     expectNoLocalProvenance(JSON.stringify(shared?.memory), roots);
     expect(shared?.memory.content).toBe(proposal!.content);
 

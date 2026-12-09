@@ -433,7 +433,9 @@ FORM: Familiar developer-tool conventions, explicitly selected by the user; no d
 </section>
 
 </main>
-<div id="toast-container"><div id="toast-alerts" class="toast-stack" role="alert"></div><div id="toast-messages" class="toast-stack" role="status" aria-live="polite"></div></div>
+<div id="toast-container"><div id="toast-alerts" class="toast-stack"></div><div id="toast-messages" class="toast-stack"></div></div>
+<p id="toast-alert-announcer" class="sr-only" role="alert" aria-atomic="true"></p>
+<p id="toast-status-announcer" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
 
 <script>
 const tabsLoaded = { overview: false, memories: false, pending: false, audit: false, diagnostics: false, graph: false, stale: false, export: false, team: false };
@@ -550,6 +552,7 @@ let bootstrapBudget = 'standard';
 let bootstrapSource = 'working_tree';
 let bootstrapStateKey;
 let bootstrapAnnouncement = '';
+let bootstrapOpenDisclosures = new Set();
 
 // Re-rendering the panel must not re-announce it; announce only state transitions in a dedicated region.
 function announceRepositoryBootstrap(message) {
@@ -566,6 +569,18 @@ function bootstrapTransitionMessage(status) {
   if (status.state === 'cancelled') return 'Repository scan cancelled.';
   if (status.state === 'declined') return 'Repository scan declined.';
   return '';
+}
+
+// Announce progress only when a new quarter milestone is reached so polling does not repeat counts.
+let bootstrapProgressMilestone = '';
+function bootstrapProgressMessage(status) {
+  const planned = status.plannedFileCount || 0;
+  if (!planned) return '';
+  const quarter = Math.floor(((status.processedFileCount || 0) / planned) * 4);
+  const milestone = `${status.runId || ''}:${quarter}`;
+  if (quarter < 1 || quarter > 3 || milestone === bootstrapProgressMilestone) return '';
+  bootstrapProgressMilestone = milestone;
+  return `Repository scan ${quarter * 25}% complete: ${status.processedFileCount} of ${planned} files processed.`;
 }
 
 function bootstrapFocusTarget(target) {
@@ -607,8 +622,12 @@ async function loadRepositoryBootstrap() {
     const selectedSize = files.filter(file => selected.includes(file.path)).reduce((sum, file) => sum + file.size, 0);
     const lookupPullRequests = document.getElementById('bootstrap-pr-lookup')?.checked === true;
     const focus = bootstrapFocusTarget(target);
+    bootstrapOpenDisclosures = new Set(Array.from(target.querySelectorAll('details[id]')).filter(details => details.open).map(details => details.id));
+    const firstRender = bootstrapStateKey === undefined;
     const stateKey = `${status.state}:${status.outcome || ''}:${status.runId || ''}`;
-    if (bootstrapStateKey !== undefined && stateKey !== bootstrapStateKey) announceRepositoryBootstrap(bootstrapTransitionMessage(status));
+    const progress = status.state === 'running' ? bootstrapProgressMessage(status) : '';
+    if (!firstRender && stateKey !== bootstrapStateKey) announceRepositoryBootstrap(bootstrapTransitionMessage(status));
+    else if (!firstRender) announceRepositoryBootstrap(progress);
     bootstrapStateKey = stateKey;
     target.innerHTML = `<p>${escapeHtml(status.message)}${status.outcome ? ` <span class="badge">${escapeHtml(bootstrapOutcomeLabel(status.outcome))}</span>` : ''}</p>
       ${bootstrapHistoryHtml(status.history, history.runs || [])}
@@ -618,7 +637,7 @@ async function loadRepositoryBootstrap() {
       ${status.state === 'running' ? `<div><p>Processed ${status.processedFileCount || 0} of ${status.plannedFileCount || 0} selected files; ${status.extractedCandidateCount || 0} of ${status.maxCandidates || 400} candidate outputs. Time limit: ${Math.ceil((status.maxDurationSeconds || 300) / 60)} minutes.</p><progress max="${Math.max(1, status.plannedFileCount || 1)}" value="${status.processedFileCount || 0}" aria-label="Repository files processed"></progress></div>` : ''}
       ${status.state === 'failed' || status.state === 'cancelled' ? `<p class="hint">Explicit retries used: ${status.retryCount || 0} of ${status.maxRetries}. Each attempt is bounded by the displayed scan budget.</p>` : ''}
       ${status.state === 'running' && status.runId ? `<button class="btn btn-danger" type="button" id="bootstrap-cancel" onclick="cancelRepositoryBootstrap()">Cancel this scan</button>` : ''}
-      ${status.state !== 'running' ? `${finished ? '<p class="hint">This scan covered only the selected files; it does not certify complete project coverage. You can manually run another bounded scan.</p>' : ''}      <p class="hint">Choose the exact project files and source to include. By default, scans read the current working-tree contents of tracked files, including uncommitted changes; untracked, non-ignored files are listed but only scanned when you select them. Choose the committed snapshot to analyse HEAD instead. Ignored files, known secret filenames, dependencies, generated files, OpenMembrane data, binaries and symlinks are always excluded. Proposals remain pending until approved.</p>
+      ${status.state !== 'running' ? `${finished ? '<p class="hint">This scan covered only the selected files; it does not certify complete project coverage. You can manually run another bounded scan.</p>' : ''}      <p class="hint">Choose the exact project files and source to include. By default, scans read the current working-tree contents of tracked files, including uncommitted changes; untracked, non-ignored files are listed but only scanned when you select them. Choose the committed snapshot to analyse HEAD instead. Ignored untracked files, known secret filenames, dependencies, generated files, OpenMembrane data, binaries and symlinks are always excluded; tracked files that match ignore patterns are still listed, so leave them unselected if they should not be sent. Proposals remain pending until approved.</p>
             <label class="bootstrap-option">Content source <select id="bootstrap-source" onchange="setRepositoryBootstrapSource(this.value)"><option value="working_tree" ${bootstrapSource === 'working_tree' ? 'selected' : ''}>Working tree (current file contents, default)</option><option value="snapshot" ${bootstrapSource === 'snapshot' ? 'selected' : ''}>Committed snapshot (HEAD)</option></select></label>
       <label class="bootstrap-option">Scan budget <select id="bootstrap-budget" onchange="setRepositoryBootstrapBudget(this.value)"><option value="standard" ${bootstrapBudget === 'standard' ? 'selected' : ''}>Standard — 100 files, 64 KiB each, 1 MiB total, 400 outputs, 5 minutes</option><option value="expanded" ${bootstrapBudget === 'expanded' ? 'selected' : ''}>Expanded — 200 files, 128 KiB each, 4 MiB total, 800 outputs, 10 minutes</option></select></label>
       <fieldset class="bootstrap-files"><legend>Repository files to scan</legend>
@@ -629,7 +648,7 @@ async function loadRepositoryBootstrap() {
       </fieldset>
       <p class="hint" id="bootstrap-selection-summary">${selected.length} selected; ${selectedSize.toLocaleString()} source bytes before secret redaction.</p>
       <button class="btn" type="button" id="bootstrap-plan" onclick="planRepositoryBootstrap()" ${status.canScan && selected.length ? '' : 'disabled'}>Preview selected scope</button>
-      ${bootstrapPlan ? `<div class="card"><strong>Scope preview</strong><p>Snapshot <code>${escapeHtml(bootstrapPlan.snapshotCommit)}</code>. ${bootstrapPlan.files.length} files, ${bootstrapPlan.inputBytes.toLocaleString()} source bytes, approximately ${bootstrapPlan.estimatedTokens.toLocaleString()} input tokens. This estimate excludes provider/system prompt overhead.</p><details><summary>Files included</summary><ul>${bootstrapPlan.files.map(file => `<li><code>${escapeHtml(file.path)}</code></li>`).join('')}</ul></details><p>${bootstrapPlan.omittedFiles} other eligible files are not part of this selection.</p></div>` : ''}
+      ${bootstrapPlan ? `<div class="card"><strong>Scope preview</strong><p>Snapshot <code>${escapeHtml(bootstrapPlan.snapshotCommit)}</code>. ${bootstrapPlan.files.length} files, ${bootstrapPlan.inputBytes.toLocaleString()} source bytes, approximately ${bootstrapPlan.estimatedTokens.toLocaleString()} input tokens. This estimate excludes provider/system prompt overhead.</p><details id="bootstrap-plan-files" ${bootstrapOpenDisclosures.has('bootstrap-plan-files') ? 'open' : ''}><summary id="bootstrap-plan-files-summary">Files included</summary><ul>${bootstrapPlan.files.map(file => `<li><code>${escapeHtml(file.path)}</code></li>`).join('')}</ul></details><p>${bootstrapPlan.omittedFiles} other eligible files are not part of this selection.</p></div>` : ''}
       <label class="bootstrap-option"><input id="bootstrap-pr-lookup" type="checkbox" ${lookupPullRequests ? 'checked' : ''}> Look up associated merged PRs via GitHub (sends repository identity and commit hashes; requires gh access)</label>
       <div class="card-actions"><button class="btn btn-primary" type="button" id="bootstrap-decide" onclick="decideRepositoryBootstrap('${decision}')" ${status.canScan && bootstrapPlan ? '' : 'disabled'}>${finished ? 'Start another scan' : decision === 'retry' ? 'Allow scan retry' : 'Allow scan and extract proposals'}</button>
       ${status.state === 'declined' ? '' : '<button class="btn" type="button" id="bootstrap-decline" onclick="decideRepositoryBootstrap(\'decline\')">Do not scan</button>'}</div>` : ''}
@@ -637,6 +656,8 @@ async function loadRepositoryBootstrap() {
     restoreBootstrapFocus(target, focus);
   } catch (error) {
     if (request !== bootstrapRequest) return;
+    // Focused controls are about to be replaced; keep keyboard focus inside the panel.
+    moveBootstrapFocusToHeading(target);
     target.innerHTML = errorHtml(error, 'loadRepositoryBootstrap()');
   }
 }
@@ -657,7 +678,7 @@ function bootstrapHistoryHtml(summary, runs) {
     Files: ${run.coverage.analysed} of ${run.coverage.planned} analysed, ${run.coverage.skipped} skipped, ${run.coverage.failed} failed, ${run.coverage.excluded} excluded.
     Candidates: ${run.candidates.extracted} extracted, ${run.candidates.pending} pending, ${run.candidates.conflicts} conflicts, ${run.candidates.duplicates} duplicates, ${run.candidates.filtered} filtered${run.partialCoverage ? '; partial coverage' : ''}.</li>`).join('');
   return `<p class="hint">Existing project knowledge: ${summary.activeBaselineMemories} approved repository memories; ${summary.pendingBaselineCandidates} repository proposals awaiting review; ${summary.runCount} recorded scans.</p>
-    ${rows ? `<details><summary>Scan history</summary><ul>${rows}</ul></details>` : ''}`;
+    ${rows ? `<details id="bootstrap-history" ${bootstrapOpenDisclosures.has('bootstrap-history') ? 'open' : ''}><summary id="bootstrap-history-summary">Scan history</summary><ul>${rows}</ul></details>` : ''}`;
 }
 
 let bootstrapPollTimer;
@@ -1444,8 +1465,11 @@ async function loadTeamStatus() {
 }
 
 function showToast(message, type) {
-  // Errors use an assertive alert region; other notices stay polite.
+  // Visible toasts (with Dismiss buttons) stay outside live regions; text-only regions announce just the new message.
   const container = document.getElementById(type === 'error' ? 'toast-alerts' : 'toast-messages');
+  const announcer = document.getElementById(type === 'error' ? 'toast-alert-announcer' : 'toast-status-announcer');
+  announcer.textContent = '';
+  announcer.textContent = message;
   const toast = document.createElement('div');
   toast.className = `toast toast-${type}`;
   const text = document.createElement('span');

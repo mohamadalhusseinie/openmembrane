@@ -117,4 +117,105 @@ describe("repository bootstrap Review UI and CLI parity", { timeout: 120_000 }, 
     expect(cliCancel).toMatchObject({ code: 2, stdout: "" });
     expect(JSON.parse((cliCancel as CliFailure).stderr)).toMatchObject({ error: { code: "VALIDATION_ERROR", exitCode: 2 } });
   });
+
+  it("observes and cancels an active scan from the other surface in both directions", async () => {
+    const { ui, cli, cliJson, extract } = await setup();
+    const selection = [...smallProjectFixture.selection];
+    const holdExtractor = () => extract.mockImplementation(input => new Promise((_, reject) => {
+      const abort = () => reject(new Error("Extraction aborted."));
+      if (input.signal?.aborted) abort();
+      input.signal?.addEventListener("abort", abort, { once: true });
+    }));
+    const waitForSharedRun = async () => {
+      for (let attempt = 0; attempt < 200; attempt++) {
+        const fromUi = repositoryBootstrapStatusSchema.parse((await ui("/api/repository/bootstrap")).body);
+        if (fromUi.state === "running" && fromUi.runId) {
+          const fromCli = repositoryBootstrapStatusSchema.parse(await cliJson(["bootstrap", "status"]));
+          expect(fromCli).toMatchObject({ state: "running", runId: fromUi.runId });
+          return fromUi.runId;
+        }
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+      throw new Error("Scan never reported a running state.");
+    };
+    const consent = async () => repositoryBootstrapStatusSchema.parse((await ui("/api/repository/bootstrap")).body).consentToken;
+    const plan = async () => repositoryBootstrapPlanSchema.parse((await ui("/api/repository/bootstrap/plan", "POST", { selectedPaths: selection })).body);
+
+    // Start in the browser, cancel from the terminal.
+    holdExtractor();
+    const uiPlan = await plan();
+    const uiAccept = ui("/api/repository/bootstrap", "POST", {
+      decision: "accept", consentToken: await consent(), selectionToken: uiPlan.selectionToken, selectedPaths: selection,
+    });
+    const firstRun = await waitForSharedRun();
+    // The cancel command itself succeeds; only the command whose scan was cancelled exits 6.
+    const cliCancel = repositoryBootstrapStatusSchema.parse(await cliJson(["bootstrap", "cancel", "--run-id", firstRun]));
+    expect(cliCancel).toMatchObject({ state: "cancelled", runId: firstRun });
+    expect(await uiAccept).toMatchObject({ status: 200, body: { state: "cancelled", outcome: "cancelled", runId: firstRun } });
+
+    // Start in the terminal, cancel from the browser.
+    const cliPlan = repositoryBootstrapPlanSchema.parse(await cliJson(["bootstrap", "plan", "--files", selection.join(",")]));
+    const cliRetry = cli([
+      "bootstrap", "retry", "--consent-token", (await consent())!, "--selection-token", cliPlan.selectionToken, "--files", selection.join(","), "--output", "json",
+    ], undefined, remote).catch((error: CliFailure) => error);
+    const secondRun = await waitForSharedRun();
+    expect(secondRun).not.toBe(firstRun);
+    const uiCancel = await ui("/api/repository/bootstrap/cancel", "POST", { runId: secondRun });
+    expect(uiCancel).toMatchObject({ status: 200, body: { state: "cancelled", outcome: "cancelled", runId: secondRun } });
+    const retried = await cliRetry;
+    expect(retried).toMatchObject({ code: 6 });
+    expect(JSON.parse(retried.stdout)).toMatchObject({ state: "cancelled", runId: secondRun });
+
+    const uiRuns = repositoryBootstrapRunsResponseSchema.parse((await ui("/api/repository/bootstrap/runs")).body);
+    expect(repositoryBootstrapRunsResponseSchema.parse(await cliJson(["bootstrap", "runs"]))).toEqual(uiRuns);
+    expect(uiRuns.runs.map(run => [run.runId, run.state])).toEqual([[secondRun, "cancelled"], [firstRun, "cancelled"]]);
+  });
+
+  it("requires the same explicit confirmations for selection scope and expanded budgets on both surfaces", async () => {
+    const { ui, cli, cliJson } = await setup();
+    const selection = [...smallProjectFixture.selection];
+    const files = selection.join(",");
+    const consentRequired = async (args: string[]) => {
+      const failure = await cli([...args, "--output", "json"], undefined, remote).then(() => undefined, (error: CliFailure) => error);
+      expect(failure).toMatchObject({ code: 3, stdout: "" });
+      expect(JSON.parse(failure!.stderr)).toMatchObject({ error: { code: "BOOTSTRAP_CONSENT_REQUIRED", exitCode: 3 } });
+    };
+    const { consentToken } = repositoryBootstrapStatusSchema.parse((await ui("/api/repository/bootstrap")).body);
+
+    // Accepting without a previewed selection is a consent failure on both surfaces.
+    expect(await ui("/api/repository/bootstrap", "POST", { decision: "accept", consentToken, selectedPaths: selection }))
+      .toMatchObject({ status: 422, body: { code: "BOOTSTRAP_CONSENT_REQUIRED" } });
+    await consentRequired(["bootstrap", "accept", "--consent-token", consentToken!, "--files", files]);
+
+    // An expanded plan is refused until confirmed, then planned identically.
+    expect(await ui("/api/repository/bootstrap/plan", "POST", { selectedPaths: selection, budget: "expanded" }))
+      .toMatchObject({ status: 422, body: { code: "BOOTSTRAP_CONSENT_REQUIRED" } });
+    await consentRequired(["bootstrap", "plan", "--files", files, "--budget", "expanded"]);
+    const uiPlan = repositoryBootstrapPlanSchema.parse((await ui("/api/repository/bootstrap/plan", "POST", {
+      selectedPaths: selection, budget: "expanded", confirmExpandedBudget: true,
+    })).body);
+    const cliPlan = repositoryBootstrapPlanSchema.parse(await cliJson(["bootstrap", "plan", "--files", files, "--budget", "expanded", "--confirm-expanded-budget"]));
+    expect(uiPlan.budget).toBe("expanded");
+    expect(cliPlan).toMatchObject({ budget: "expanded", selectionToken: uiPlan.selectionToken });
+
+    // Accepting the expanded plan also requires the confirmation on each surface.
+    const decision = { decision: "accept", consentToken, selectionToken: uiPlan.selectionToken, selectedPaths: selection, budget: "expanded" };
+    expect(await ui("/api/repository/bootstrap", "POST", decision)).toMatchObject({ status: 422, body: { code: "BOOTSTRAP_CONSENT_REQUIRED" } });
+    const acceptArgs = ["bootstrap", "accept", "--consent-token", consentToken!, "--selection-token", cliPlan.selectionToken, "--files", files, "--budget", "expanded"];
+    await consentRequired(acceptArgs);
+    const accepted = repositoryBootstrapStatusSchema.parse(await cliJson([...acceptArgs, "--confirm-expanded-budget"]));
+    expect(accepted).toMatchObject({ state: "completed", scannedFiles: selection.length });
+    const uiRuns = repositoryBootstrapRunsResponseSchema.parse((await ui("/api/repository/bootstrap/runs")).body);
+    expect(repositoryBootstrapRunsResponseSchema.parse(await cliJson(["bootstrap", "runs"]))).toEqual(uiRuns);
+    expect(uiRuns.runs).toEqual([expect.objectContaining({ runId: accepted.runId, budget: "expanded", state: "completed" })]);
+    // The browser accepts a confirmed expanded retry with the same plan semantics.
+    const retryPlan = repositoryBootstrapPlanSchema.parse((await ui("/api/repository/bootstrap/plan", "POST", {
+      selectedPaths: selection, budget: "expanded", confirmExpandedBudget: true,
+    })).body);
+    const retried = await ui("/api/repository/bootstrap", "POST", {
+      ...decision, decision: "retry", selectionToken: retryPlan.selectionToken, confirmExpandedBudget: true,
+    });
+    expect(retried).toMatchObject({ status: 200, body: { state: "completed" } });
+    expect(repositoryBootstrapRunsResponseSchema.parse(await cliJson(["bootstrap", "runs"])).runs[0]).toMatchObject({ budget: "expanded" });
+  });
 });

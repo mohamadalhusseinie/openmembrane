@@ -51,9 +51,13 @@ that invitation, never accept it for you.
   candidate outputs and 5 minutes per attempt. Expanded is 200 files, 128 KiB,
   4 MiB, 800 outputs and 10 minutes, and requires explicit confirmation
   (`--budget expanded --confirm-expanded-budget`).
-- **Always excluded:** ignored files, known secret filenames, dependencies,
-  generated output, lockfiles, OpenMembrane data, binaries, symlinks and
-  submodules.
+- **Always excluded:** ignored untracked files, known secret filenames,
+  dependencies, generated output, lockfiles, OpenMembrane data, binaries,
+  symlinks and submodules. Git only ignores files it does not already track:
+  a tracked file that also matches an ignore pattern (for example a committed
+  `config/local.json` under a `config/local*` rule) is still listed and eligible from both
+  the working tree and the snapshot. Leave such files out of your selection if
+  they should not be sent, or remove them from Git tracking.
 - **Monorepos:** run from (or open) the component directory; selection and
   paths stay relative to that project and never widen to the whole repository.
 
@@ -70,6 +74,14 @@ and returns a selection token bound to that content.
 openmembrane bootstrap accept --consent-token <from-status> --selection-token <from-plan> --files README.md,src/rules.ts
 ```
 
+Pass `accept` the same `--files`, `--source` and `--budget` you used for
+`plan`, and repeat `--confirm-expanded-budget` for an expanded budget; for
+example `bootstrap accept ... --source snapshot --budget expanded
+--confirm-expanded-budget` after a snapshot plan with the expanded budget. A
+mismatch invalidates the selection token and nothing is scanned. Missing
+consent, selection or expanded-budget confirmation fails with
+`BOOTSTRAP_CONSENT_REQUIRED` on both surfaces (CLI exit code `3`).
+
 In the UI, choose **Preview selected scope** and then **Allow scan and extract
 proposals**. GitHub merged-PR lookup is a separate opt-in
 (`--lookup-pull-requests`). Selected files are secret-redacted before they are
@@ -78,8 +90,11 @@ stops as `changed_files` and must be previewed again. Choosing **Do not scan**
 (`bootstrap decline`) is persisted and does not affect ordinary session memory.
 
 While a scan runs, status and the UI report processed files and candidate
-outputs against the budget. Cancel with `openmembrane bootstrap cancel --run-id
-<id>` or **Cancel this scan**; proposals already extracted stay pending.
+outputs against the budget. A scan started from either surface is visible to
+the other with the same run ID. Cancel with `openmembrane bootstrap cancel
+--run-id <id>` or **Cancel this scan**; proposals already extracted stay
+pending. The cancel command exits `0`; the `accept` or `retry` command whose
+scan was cancelled exits `6`.
 
 ## 5. Read the outcome and run history
 
@@ -153,12 +168,16 @@ In [GitHub Team mode](deployment-modes.md#github-team), bootstrap stays local:
 
 The bootstrap section is a labelled region with keyboard-operable controls.
 File choices are grouped in a labelled fieldset. Scan progress uses a native
-progress bar. State changes such as *running*, *finished*, *failed* and
-*cancelled* are announced once through a polite status region rather than on
-every refresh. Keyboard focus stays on the same control across refreshes, or
-moves to the section heading when that control disappears. Error notifications
-use an assertive alert region. Repository paths and findings are always
-rendered as escaped text.
+progress bar, and progress is announced only at 25%, 50% and 75% milestones.
+State changes such as *running*, *finished*, *failed* and *cancelled* are
+announced once through a polite status region rather than on every refresh.
+Keyboard focus stays on the same control across refreshes, including the
+*Scan history* and *Files included* disclosures, which also keep their open
+state; it moves to the section heading when that control disappears or a
+refresh fails. Notifications are announced through text-only regions
+(assertive for errors, polite otherwise), separate from the visible toasts and
+their Dismiss buttons. Repository paths and findings are always rendered as
+escaped text.
 
 ## Limits
 
