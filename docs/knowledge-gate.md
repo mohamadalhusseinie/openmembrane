@@ -263,8 +263,9 @@ openmembrane check-pr --diff change.diff --snapshot approved-gate.json
   PowerShell, which writes UTF-16 that cannot be parsed. An empty file is an
   error, because it usually means that `git diff` failed. A file cut off
   exactly between two files cannot be detected.
-- Diffs are limited to 64 MiB and snapshot files to 16 MiB, in addition to the
-  evaluation limits below.
+- Diffs are limited to 64 MiB and snapshots to 16 MiB, in addition to the
+  evaluation limits below. Exceeding a limit is reported as
+  `unable_to_evaluate`, with the limit in the report.
 
 | Exit code | `status` | Meaning |
 | --- | --- | --- |
@@ -272,8 +273,8 @@ openmembrane check-pr --diff change.diff --snapshot approved-gate.json
 | `0` | `advisory` | Only advisory findings, which never fail the check. |
 | `0` | `advisory_incomplete` | No findings, but some advisory rules could not be evaluated, for example because they have no assertion. |
 | `1` | none | Unexpected failure; nothing was evaluated. |
-| `2` | none | Invalid usage or input: an unknown revision, no common ancestor, or an unreadable, empty, or oversized file. |
-| `5` | `unable_to_evaluate` | The snapshot is missing or invalid, the diff is malformed or too large, or an enforceable rule could not be evaluated. Never treat this as a pass. |
+| `2` | none | Invalid usage or input: an unknown revision, no common ancestor, an unreadable file, or an empty diff file. |
+| `5` | `unable_to_evaluate` | The snapshot is missing, invalid, or too large, the diff is malformed or too large, or an enforceable rule could not be evaluated. Never treat this as a pass. |
 | `7` | `violation` | A deterministic check found a violation of an enforceable rule. |
 
 The text report names each finding's rule, revision, location, evidence, and

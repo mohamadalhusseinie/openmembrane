@@ -8,11 +8,18 @@ import { formatResult } from "./formatters";
 import type { GateValidateCommand } from "./parseArgs";
 
 const run = promisify(execFile);
-const maxSnapshotBytes = 16 * 1024 * 1024;
+export const maxSnapshotBytes = 16 * 1024 * 1024;
 
 export const GATE_EXIT_CODES = { loaded: 0, invalid: 1, absent: 2 } as const;
 
 export class GateSourceError extends Error {}
+
+/** The input exists but exceeds a size limit, so it cannot be evaluated. */
+export class InputTooLargeError extends GateSourceError {
+  constructor(kind: "diff" | "snapshot", maxBytes: number) {
+    super(`The ${kind} exceeds the ${maxBytes / (1024 * 1024)} MiB limit.`);
+  }
+}
 
 export async function readGateSnapshot(cmd: Pick<GateValidateCommand, "ref" | "file">, cwd: string): Promise<string | undefined> {
   if (cmd.ref !== undefined) return readFromRef(cmd.ref, cwd);
@@ -52,7 +59,8 @@ async function readFromRef(ref: string, cwd: string): Promise<string | undefined
   if (!/^\d+ blob /.test(entry)) throw new GateSourceError(`${KNOWLEDGE_GATE_PATH} at "${ref}" is not a regular file.`);
   try {
     return (await run("git", ["cat-file", "blob", `${commit}:${KNOWLEDGE_GATE_PATH}`], { cwd, maxBuffer: maxSnapshotBytes })).stdout;
-  } catch {
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") throw new InputTooLargeError("snapshot", maxSnapshotBytes);
     throw new GateSourceError(`Could not read ${KNOWLEDGE_GATE_PATH} at git revision "${ref}".`);
   }
 }

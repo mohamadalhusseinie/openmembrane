@@ -4,16 +4,15 @@ import { createReadStream } from "node:fs";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
 import { evaluateKnowledgeGate, KNOWLEDGE_GATE_PATH, loadKnowledgeGateBaseline, parseUnifiedDiff } from "@openmembrane/core";
-import type { ChangeSetIssue, KnowledgeGateEvaluation, KnowledgeGateFinding } from "@openmembrane/core";
+import type { ChangeSetIssue, KnowledgeGateBaseline, KnowledgeGateEvaluation, KnowledgeGateFinding } from "@openmembrane/core";
 import { EXIT_CODES } from "./exitCodes";
 import type { ExitCode } from "./exitCodes";
 import { formatResult } from "./formatters";
-import { describeBaseline, GateSourceError, readGateSnapshot, resolveCommit } from "./gate";
+import { describeBaseline, GateSourceError, InputTooLargeError, maxSnapshotBytes, readGateSnapshot, resolveCommit } from "./gate";
 import type { CheckPrCommand } from "./parseArgs";
 
 const run = promisify(execFile);
 const maxDiffBytes = 64 * 1024 * 1024;
-const maxSnapshotBytes = 16 * 1024 * 1024;
 const maxListedItems = 50;
 /** Wide context lets import checks see comments and template literals that open above a change. */
 const contextLines = 50;
@@ -71,46 +70,53 @@ export async function runCheckPr(cmd: CheckPrCommand, cwd = process.cwd()): Prom
 export async function checkPr(cmd: CheckPrCommand, cwd: string): Promise<CheckPrReport> {
   const base = cmd.base === undefined ? undefined : { ref: cmd.base, revision: await resolveCommit(cmd.base, cwd) };
 
-  let snapshotText: string | undefined;
+  let readSnapshot: () => Promise<string | undefined>;
   let baselineSource: string;
   if (cmd.snapshot !== undefined) {
+    const path = resolve(cwd, cmd.snapshot);
     baselineSource = cmd.snapshot;
-    snapshotText = await readBoundedFile(resolve(cwd, cmd.snapshot), "snapshot", maxSnapshotBytes);
+    readSnapshot = () => readBoundedFile(path, "snapshot", maxSnapshotBytes);
   } else if (base) {
     baselineSource = `${base.ref}:${KNOWLEDGE_GATE_PATH}`;
-    snapshotText = await readGateSnapshot({ ref: base.revision }, cwd);
+    readSnapshot = () => readGateSnapshot({ ref: base.revision }, cwd);
   } else {
     throw new GateSourceError("Provide --base or --snapshot to locate the approved snapshot.");
   }
 
-  let diff: string;
+  const snapshotText = await orTooLarge(readSnapshot());
+  const baseline: KnowledgeGateBaseline = snapshotText instanceof InputTooLargeError
+    ? { status: "invalid", issues: [{ path: "$", message: snapshotText.message }] }
+    : loadKnowledgeGateBaseline(snapshotText);
+
+  let diff: string | InputTooLargeError;
   let headRevision: string;
   let comparison: CheckPrComparison;
   if (cmd.diff !== undefined) {
-    const text = await readBoundedFile(resolve(cwd, cmd.diff), "diff", maxDiffBytes);
+    const text = await orTooLarge(readBoundedFile(resolve(cwd, cmd.diff), "diff", maxDiffBytes));
     if (text === undefined) throw new GateSourceError(`Diff file "${cmd.diff}" was not found.`);
     // An empty file usually means the command that produced it failed.
-    if (text.trim() === "") throw new GateSourceError(`Diff file "${cmd.diff}" is empty.`);
+    if (typeof text === "string" && text.trim() === "") throw new GateSourceError(`Diff file "${cmd.diff}" is empty.`);
     diff = text;
-    headRevision = contentRevision("diff", text);
+    headRevision = contentRevision("diff", typeof text === "string" ? text : "");
     comparison = { source: "diff_file", ...(base ? { base } : {}) };
   } else {
     if (!base) throw new GateSourceError("Provide --base or --diff to select the change.");
     const headRef = cmd.head ?? "HEAD";
     const head = { ref: headRef, revision: await resolveCommit(headRef, cwd) };
     const mergeBase = await findMergeBase(base, head, cwd);
-    diff = await readGitDiff(mergeBase, head.revision, cwd);
+    diff = await orTooLarge(readGitDiff(mergeBase, head.revision, cwd));
     headRevision = head.revision;
     comparison = { source: "git", base, head, mergeBase };
   }
 
-  const baseRevision = base?.revision ?? contentRevision("snapshot", snapshotText ?? "");
-  const baseline = loadKnowledgeGateBaseline(snapshotText);
-  const parsed = parseUnifiedDiff(diff, { baseRevision, headRevision });
+  const baseRevision = base?.revision ?? contentRevision("snapshot", typeof snapshotText === "string" ? snapshotText : "");
+  const parsed = diff instanceof InputTooLargeError
+    ? { ok: false as const, issues: [{ path: "$.diff", message: diff.message }] }
+    : parseUnifiedDiff(diff, { baseRevision, headRevision });
   let evaluation = await evaluateKnowledgeGate({
     baseline, baselineRevision: baseRevision, changeSet: parsed.ok ? parsed.changeSet : undefined,
   });
-  // The evaluator only sees that the input is unusable; the parser knows where the diff is malformed.
+  // The evaluator only sees that the input is unusable; the issues say why.
   if (!parsed.ok && evaluation.reason === "unsupported_input") evaluation = { ...evaluation, issues: parsed.issues };
 
   const status = statusOf(evaluation);
@@ -125,6 +131,16 @@ function statusOf(evaluation: KnowledgeGateEvaluation): CheckPrStatus {
   if (evaluation.enforcement === "unable_to_evaluate") return "unable_to_evaluate";
   if (evaluation.state === "findings") return "advisory";
   return evaluation.state === "passed" ? "clean" : "advisory_incomplete";
+}
+
+/** Returns a size-limit failure as a value, because it is reported as unevaluable rather than as invalid input. */
+async function orTooLarge<T>(read: Promise<T>): Promise<T | InputTooLargeError> {
+  try {
+    return await read;
+  } catch (error) {
+    if (error instanceof InputTooLargeError) return error;
+    throw error;
+  }
 }
 
 function contentRevision(kind: string, text: string): string {
@@ -151,7 +167,7 @@ async function readGitDiff(from: string, to: string, cwd: string): Promise<strin
   try {
     return (await run("git", args, { cwd, maxBuffer: maxDiffBytes })).stdout;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") throw tooLarge("diff", maxDiffBytes);
+    if ((error as NodeJS.ErrnoException).code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") throw new InputTooLargeError("diff", maxDiffBytes);
     throw new GateSourceError("git could not produce a diff between the merge base and the head revision.");
   }
 }
@@ -162,7 +178,7 @@ async function readBoundedFile(path: string, kind: "diff" | "snapshot", maxBytes
   try {
     for await (const chunk of createReadStream(path) as AsyncIterable<Buffer>) {
       size += chunk.length;
-      if (size > maxBytes) throw tooLarge(kind, maxBytes);
+      if (size > maxBytes) throw new InputTooLargeError(kind, maxBytes);
       chunks.push(chunk);
     }
   } catch (error) {
@@ -171,10 +187,6 @@ async function readBoundedFile(path: string, kind: "diff" | "snapshot", maxBytes
     throw new GateSourceError(`Could not read the ${kind} file.`);
   }
   return Buffer.concat(chunks).toString("utf8");
-}
-
-function tooLarge(kind: string, maxBytes: number): GateSourceError {
-  return new GateSourceError(`The ${kind} exceeds the ${maxBytes / (1024 * 1024)} MiB limit.`);
 }
 
 const headlines: Readonly<Record<CheckPrStatus, string>> = {

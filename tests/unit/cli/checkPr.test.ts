@@ -207,6 +207,32 @@ describe("check-pr on a saved diff", () => {
   });
 });
 
+describe("check-pr size limits", () => {
+  const oversizedDiff = { status: "unable_to_evaluate", exitCode: 5, evaluation: { reason: "unsupported_input", issues: [{ path: "$.diff", message: "The diff exceeds the 64 MiB limit." }] } };
+  const oversizedSnapshot = { status: "unable_to_evaluate", exitCode: 5, baseline: { status: "invalid", message: "$: The snapshot exceeds the 16 MiB limit." }, evaluation: { reason: "baseline_invalid" } };
+  const lines = (mebibytes: number): string => `${"x".repeat(1023)}\n`.repeat(mebibytes * 1024 + 1);
+
+  it("reports an oversized git diff or committed snapshot as unevaluable", async () => {
+    const root = await repository();
+    await commit(root, { "src/big.txt": lines(64) });
+    const report = await check(root);
+    expect(report).toMatchObject({ schemaVersion: 1, ...oversizedDiff });
+    expect(formatCheckPrText(report)).toContain("The diff exceeds the 64 MiB limit.");
+
+    await commit(root, { [gatePath]: lines(16) });
+    expect(await check(root, { base: "feature" })).toMatchObject(oversizedSnapshot);
+  });
+
+  it("reports an oversized diff file or snapshot file as unevaluable", async () => {
+    const root = await temporaryDirectory();
+    await writeFile(join(root, "big.diff"), lines(64));
+    await writeFile(join(root, "big.json"), lines(16));
+
+    expect(await checkFile(join(root, "big.diff"))).toMatchObject({ schemaVersion: 1, ...oversizedDiff });
+    expect(await checkFile(diffFixture("compliant"), join(root, "big.json"))).toMatchObject(oversizedSnapshot);
+  });
+});
+
 describe("check-pr process", () => {
   it("sets the exit code and keeps stdout to one JSON document without a daemon", async () => {
     const home = await temporaryDirectory();
