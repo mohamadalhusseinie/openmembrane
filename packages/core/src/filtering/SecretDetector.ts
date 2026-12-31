@@ -51,9 +51,11 @@ function scanAssignments(text: string): SecretFinding[] {
     const end = match.index + match[0].length;
     const valueStart = end - (match[1]?.length ?? 0);
     variableReference.lastIndex = valueStart;
-    if (variableReference.test(text)) {
-      // An error message inside the reference can still contain an assignment of its own.
-      assignment.lastIndex = valueStart;
+    const accepted = variableReference.exec(text)?.[0];
+    if (accepted !== undefined) {
+      // The error message in ${NAME:?message} can still contain an assignment of its own.
+      const message = accepted.indexOf("?") + 1;
+      assignment.lastIndex = valueStart + (message || accepted.length);
       continue;
     }
     findings.push({ type: "env_secret", match: match[0], start: match.index, end });

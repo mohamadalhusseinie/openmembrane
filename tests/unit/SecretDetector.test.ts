@@ -193,6 +193,8 @@ describe("SecretDetector", () => {
       "Set `API_TOKEN=${API_TOKEN}`.",
       "POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}",
       "POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?must be set}",
+      "POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?required}",
+      "POSTGRES_PASSWORD: ${POSTGRES_PASSWORD?required}",
       "In Docker Compose, set POSTGRES_PASSWORD: $POSTGRES_PASSWORD.",
       'DB_PASSWORD="$DB_PASSWORD" npm start',
       "token: ${{ secrets.DEPLOY_TOKEN }}",
