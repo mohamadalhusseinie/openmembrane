@@ -272,6 +272,9 @@ describe("parseArgs", () => {
         ["gate", "revoke", "rule_1"], ["gate", "supersede", "rule_1"], ["gate", "invalid"],
         ["gate", "validate", "extra"], ["gate", "validate", "--ref", "--upload-pack=x"], ["gate", "validate", "--ref=-x"],
         ["gate", "validate", "--ref", "main", "--file", "gate.json"],
+        ["check-pr"], ["check-pr", "--base", "main", "extra"], ["check-pr", "--base="], ["check-pr", "--base=--output=x"],
+        ["check-pr", "--base", "main", "--head=-x"], ["check-pr", "--base", "main", "--output", "yaml"], ["check-pr", "--base", "main", "--strict"],
+        ["check-pr", "--diff", "c.diff"], ["check-pr", "--diff="], ["check-pr", "--diff", "c.diff", "--base", "main", "--head", "x"],
       ])("rejects malformed management command %j", (...args) => {
         expect(parseArgs(argv(...args)).ok).toBe(false);
       });
@@ -305,6 +308,15 @@ describe("parseArgs", () => {
         });
         expect(parseArgs(argv("gate", "validate", "--ref", "origin/main", "--output", "json"))).toEqual({
           ok: true, value: { command: "gate-validate", ref: "origin/main", file: undefined, output: "json" },
+        });
+      });
+
+      it("parses check-pr with a git range or a saved diff", () => {
+        expect(parseArgs(argv("check-pr", "--base", "origin/release/2.x", "--output", "json"))).toEqual({
+          ok: true, value: { command: "check-pr", base: "origin/release/2.x", output: "json" },
+        });
+        expect(parseArgs(argv("check-pr", "--diff", "c.diff", "--snapshot", "gate.json"))).toEqual({
+          ok: true, value: { command: "check-pr", diff: "c.diff", snapshot: "gate.json", output: "text" },
         });
       });
 

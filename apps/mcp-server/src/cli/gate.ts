@@ -24,14 +24,23 @@ export async function readGateSnapshot(cmd: Pick<GateValidateCommand, "ref" | "f
   }
 }
 
-async function readFromRef(ref: string, cwd: string): Promise<string | undefined> {
+/** Resolves a user-supplied revision to a full commit ID so later git calls never see the raw value. */
+export async function resolveCommit(ref: string, cwd: string): Promise<string> {
   if (ref.startsWith("-")) throw new GateSourceError(`Git revision "${ref}" must not start with "-".`);
-  let commit: string;
+  let commit = "";
   try {
     commit = (await run("git", ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], { cwd })).stdout.trim();
-  } catch {
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") throw new GateSourceError("git was not found on PATH.");
+  }
+  if (!/^[0-9a-f]{40,64}$/.test(commit)) {
     throw new GateSourceError(`Git revision "${ref}" was not found. Fetch it first (for example "git fetch origin <base>").`);
   }
+  return commit;
+}
+
+async function readFromRef(ref: string, cwd: string): Promise<string | undefined> {
+  const commit = await resolveCommit(ref, cwd);
   // --full-tree and a root-relative object path keep the lookup independent of the cwd subdirectory.
   let entry: string;
   try {

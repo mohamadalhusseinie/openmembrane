@@ -1,0 +1,227 @@
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { checkPr, formatCheckPrText } from "../../../apps/mcp-server/src/cli/checkPr";
+import type { CheckPrReport } from "../../../apps/mcp-server/src/cli/checkPr";
+import { GateSourceError } from "../../../apps/mcp-server/src/cli/gate";
+import type { CheckPrCommand } from "../../../apps/mcp-server/src/cli/parseArgs";
+
+// Each case runs many git processes, which are slow on Windows.
+vi.setConfig({ testTimeout: 30_000 });
+
+const fixtures = join(__dirname, "..", "fixtures", "knowledge-gate");
+const snapshotFixture = join(fixtures, "evaluation.json");
+const diffFixture = (name: string): string => join(fixtures, "diffs", `${name}.diff`);
+const gatePath = "openmembrane/knowledge-gate.json";
+const dirs: string[] = [];
+
+afterEach(async () => {
+  await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+});
+
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync("git", [
+    "-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false", ...args,
+  ], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+}
+
+async function commit(root: string, files: Record<string, string>): Promise<string> {
+  for (const [path, content] of Object.entries(files)) {
+    await mkdir(dirname(join(root, path)), { recursive: true });
+    await writeFile(join(root, path), content);
+  }
+  git(root, "add", ".");
+  git(root, "commit", "-q", "-m", "change");
+  return git(root, "rev-parse", "HEAD");
+}
+
+async function temporaryDirectory(): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), "openmembrane-check-pr-"));
+  dirs.push(root);
+  return root;
+}
+
+/** A repository whose target branch is `release/2.x`, with the approved snapshot and a `feature` branch checked out. */
+async function repository(): Promise<string> {
+  const root = await temporaryDirectory();
+  git(root, "init", "-q");
+  git(root, "checkout", "-q", "-b", "release/2.x");
+  await commit(root, { "src/a.ts": "export const a = 1;\n", [gatePath]: await readFile(snapshotFixture, "utf8") });
+  git(root, "checkout", "-q", "-b", "feature");
+  return root;
+}
+
+const check = (root: string, options: Partial<CheckPrCommand> = {}): Promise<CheckPrReport> =>
+  checkPr({ command: "check-pr", base: "release/2.x", output: "json", ...options }, root);
+
+const checkFile = (diff: string, snapshot = snapshotFixture): Promise<CheckPrReport> =>
+  checkPr({ command: "check-pr", diff, snapshot, output: "json" }, process.cwd());
+
+describe("check-pr on git revisions", () => {
+  it.each([
+    ["clean", 0, { "src/b.ts": "export const b = 2;\n" }],
+    ["advisory", 0, { "db/report.sql": "SELECT * FROM orders;\n" }],
+    ["advisory_incomplete", 0, { "src/app/page.ts": "export const page = 1;\n" }],
+    ["violation", 7, { "src/b.ts": "console.log(1);\n" }],
+    ["unable_to_evaluate", 5, { "src/b.ts": "\0binary\0" }],
+  ])("reports %s with exit code %i against a non-default base branch", async (status, exitCode, files) => {
+    const root = await repository();
+    const head = await commit(root, files);
+    const base = git(root, "rev-parse", "release/2.x");
+
+    expect(await check(root)).toMatchObject({
+      schemaVersion: 1, status, exitCode,
+      comparison: { source: "git", base: { ref: "release/2.x", revision: base }, head: { ref: "HEAD", revision: head }, mergeBase: base },
+      evaluation: { baselineRevision: base, baseRevision: base, headRevision: head },
+    });
+  });
+
+  it("uses the snapshot at the base tip but only the changes since the merge base", async () => {
+    const root = await repository();
+    const mergeBase = git(root, "rev-parse", "HEAD");
+    const weakened = JSON.stringify({ schemaVersion: 1, rules: [] });
+    await commit(root, { "src/b.ts": "console.log(1);\n", [gatePath]: weakened });
+    git(root, "checkout", "-q", "release/2.x");
+    const base = await commit(root, { "db/unrelated.sql": "SELECT * FROM orders;\n" });
+    await mkdir(join(root, "nested"));
+
+    const report = await check(join(root, "nested"), { head: "feature" });
+    expect(report).toMatchObject({ status: "violation", comparison: { mergeBase, base: { revision: base } } });
+    expect(report.evaluation.findings.map((finding) => finding.ruleId)).toEqual(["rule_console"]);
+  });
+
+  it("ignores git configuration that would reformat, hide or execute the diff", async () => {
+    const root = await repository();
+    git(root, "config", "diff.external", "exit 1");
+    git(root, "config", "diff.mnemonicPrefix", "true");
+    git(root, "config", "diff.noprefix", "true");
+    git(root, "config", "color.ui", "always");
+    git(root, "config", "diff.hide.textconv", "exit 1");
+    git(root, "config", "diff.suppressBlankEmpty", "true");
+    await commit(root, { ".gitattributes": "*.ts diff=hide\n", "src/a.ts": "export const a = 1;\n\nconsole.log(a);\n" });
+
+    expect(await check(root)).toMatchObject({ status: "violation", exitCode: 7 });
+  });
+
+  it("does not pass when the change marks its own source as binary", async () => {
+    const root = await repository();
+    await commit(root, { ".gitattributes": "*.ts -diff\n", "src/b.ts": "console.log(1);\n" });
+
+    expect(await check(root)).toMatchObject({ status: "unable_to_evaluate", exitCode: 5 });
+  });
+
+  it("never passes on a missing or invalid baseline", async () => {
+    const root = await repository();
+    git(root, "rm", "-q", gatePath);
+    git(root, "commit", "-q", "-m", "no gate");
+    git(root, "tag", "no-gate");
+    await commit(root, { [gatePath]: "{ not json" });
+    git(root, "tag", "bad-gate");
+    await commit(root, { "src/b.ts": "export const b = 2;\n", [gatePath]: await readFile(snapshotFixture, "utf8") });
+
+    const absent = await check(root, { base: "no-gate" });
+    expect(absent).toMatchObject({ exitCode: 5, baseline: { status: "absent" }, evaluation: { reason: "baseline_absent" } });
+    expect(formatCheckPrText(absent)).toContain("UNABLE TO EVALUATE");
+    expect(await check(root, { base: "bad-gate" })).toMatchObject({ exitCode: 5, evaluation: { reason: "baseline_invalid" } });
+  });
+
+  it("rejects missing refs and unrelated histories", async () => {
+    const root = await repository();
+    git(root, "checkout", "-q", "--orphan", "unrelated");
+    await commit(root, { "src/c.ts": "export const c = 3;\n" });
+
+    await expect(check(root, { base: "missing" })).rejects.toThrow('"missing" was not found');
+    await expect(check(root, { base: "^feature" })).rejects.toThrow(GateSourceError);
+    await expect(check(root, { head: "missing" })).rejects.toThrow('"missing" was not found');
+    await expect(check(root)).rejects.toThrow("No common ancestor");
+  });
+});
+
+describe("check-pr on a saved diff", () => {
+  it("evaluates a fixture diff against a pinned snapshot", async () => {
+    const report = await checkFile(diffFixture("violating"));
+
+    expect(report).toMatchObject({ schemaVersion: 1, status: "violation", exitCode: 7, comparison: { source: "diff_file" } });
+    expect(await checkFile(diffFixture("violating"))).toEqual(report);
+  });
+
+  it("names the rule, revision, location and remediation without printing source", async () => {
+    const report = await checkFile(diffFixture("violating"));
+    const text = formatCheckPrText(report);
+
+    expect(text).toContain("[error] rule_console revision 2 (enforceable) at src/util/debug.ts:12");
+    expect(text).toContain("[warning] rule_select_star revision 1 (advisory) at db/report.sql:2");
+    expect(text.indexOf("rule_console")).toBeLessThan(text.indexOf("rule_select_star"));
+    expect(text).toContain("Rule: Do not call console.log in production code.");
+    expect(text).toMatch(/Remediation: \S/);
+    for (const output of [text, JSON.stringify(report)]) {
+      expect(output).not.toContain("console.log(text)");
+      expect(output).not.toContain("FROM orders");
+    }
+  });
+
+  it("reports malformed diffs as unevaluable without quoting them", async () => {
+    const root = await temporaryDirectory();
+    const path = join(root, "change.diff");
+    const valid = await readFile(diffFixture("violating"), "utf8");
+    const malformed = [
+      "not a diff: private text",
+      valid.replace("--- a/src/util/debug.ts", "private text"),
+      valid.replace("@@ -10,3 +10,5 @@", "@@ -10,3 +10,9 @@"),
+    ];
+    for (const content of malformed) {
+      await writeFile(path, content);
+      const report = await checkFile(path);
+      expect(report).toMatchObject({ status: "unable_to_evaluate", exitCode: 5, evaluation: { reason: "unsupported_input" } });
+      expect(formatCheckPrText(report) + JSON.stringify(report)).not.toContain("private text");
+      expect(formatCheckPrText(report)).toContain("Issue: $");
+    }
+    await writeFile(path, Buffer.from(valid, "utf16le"));
+    expect(await checkFile(path)).toMatchObject({ exitCode: 5 });
+  });
+
+  it("rejects empty and missing diff files, and does not pass on a missing snapshot file", async () => {
+    const root = await temporaryDirectory();
+    await writeFile(join(root, "empty.diff"), "\n");
+
+    await expect(checkFile(join(root, "empty.diff"))).rejects.toThrow("is empty");
+    await expect(checkFile(join(root, "missing.diff"))).rejects.toThrow("was not found");
+    await expect(checkFile(root)).rejects.toThrow("Could not read the diff file.");
+    expect(await checkFile(diffFixture("compliant"), join(root, "missing.json"))).toMatchObject({ exitCode: 5, baseline: { status: "absent" } });
+  });
+
+  it("neutralizes control characters in reported paths", async () => {
+    const root = await temporaryDirectory();
+    const path = join(root, "change.diff");
+    await writeFile(path, [
+      'diff --git "a/src/x\\n::error::\\033[2J.ts" "b/src/x\\n::error::\\033[2J.ts"', "new file mode 100644", "index 0000000..1111111",
+      "--- /dev/null", '+++ "b/src/x\\n::error::\\033[2J.ts"', "@@ -0,0 +1 @@", "+console.log(1);", "",
+    ].join("\n"));
+
+    const text = formatCheckPrText(await checkFile(path));
+    expect(text).not.toContain("\u001b");
+    expect(text).not.toMatch(/^::error::/m);
+  });
+});
+
+describe("check-pr process", () => {
+  it("sets the exit code and keeps stdout to one JSON document without a daemon", async () => {
+    const home = await temporaryDirectory();
+    const run = (...args: string[]) => spawnSync(process.execPath, [
+      "--import", pathToFileURL(resolve("node_modules", "tsx", "dist", "loader.mjs")).href,
+      resolve("apps", "mcp-server", "src", "index.ts"), "check-pr", "--snapshot", snapshotFixture, "--output", "json", ...args,
+    ], { encoding: "utf8", env: { ...process.env, HOME: home, USERPROFILE: home } });
+
+    const violation = run("--diff", diffFixture("violating"));
+    expect(violation.status).toBe(7);
+    expect(JSON.parse(violation.stdout)).toMatchObject({ schemaVersion: 1, status: "violation", exitCode: 7 });
+
+    const missing = run("--diff", join(home, "missing.diff"));
+    expect(missing.status).toBe(2);
+    expect(missing.stdout).toBe("");
+    expect(JSON.parse(missing.stderr)).toMatchObject({ error: { code: "CHECK_PR_INPUT_ERROR", exitCode: 2 } });
+  });
+});
