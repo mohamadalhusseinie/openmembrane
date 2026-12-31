@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { SecretDetector } from "../filtering/SecretDetector";
 import type { MemoryScope } from "../types/MemoryCandidate";
 import { type ChangedFile, type ChangedFileStatus, type ChangeSetIssue, validateChangeSet } from "./ChangeSet";
+import { diffLineQuoteDetector } from "./diffQuotes";
 import type { KnowledgeGateBaseline, KnowledgeGateLevel, KnowledgeGateRule, KnowledgeGateRuleType } from "./KnowledgeGate";
 import { matchesAnyPathPattern } from "./pathPattern";
 import { defaultKnowledgeGateEvaluators, type KnowledgeGateRuleEvaluator, type RuleEvaluatorOutcome, type RuleEvidence } from "./RuleEvaluator";
@@ -116,8 +117,6 @@ export interface KnowledgeGateEvaluation {
 const defaultRemediation = "Change the code to follow the approved rule, or propose a reviewed revision of the rule.";
 const defaultEvidence = "The evaluator reported a violation of this rule.";
 const maxOutputLength = 500;
-/** Shorter diff lines (braces, keywords) are too generic to identify quoted source. */
-const minQuotedLineLength = 8;
 const secretDetector = new SecretDetector();
 
 /**
@@ -299,14 +298,13 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * that quotes a diff line, looks like a credential, or is not a short string is replaced.
  */
 function safeOutput(files: readonly ChangedFile[]): (text: string | undefined, fallback: string) => string {
-  const quoted = [...new Set(files.flatMap((file) => file.hunks.flatMap((hunk) => hunk.lines.map((line) => line.content.trim()))))]
-    .filter((content) => content.length >= minQuotedLineLength);
+  const quotesLine = diffLineQuoteDetector(files);
   const cache = new Map<string, boolean>();
   return (text, fallback) => {
     if (typeof text !== "string" || text.trim().length === 0 || text.length > maxOutputLength) return fallback;
     let safe = cache.get(text);
     if (safe === undefined) {
-      safe = !secretDetector.containsSecret(text) && !quoted.some((content) => text.includes(content));
+      safe = !secretDetector.containsSecret(text) && !quotesLine(text);
       cache.set(text, safe);
     }
     return safe ? text : fallback;

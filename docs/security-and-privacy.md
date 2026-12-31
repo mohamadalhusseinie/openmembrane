@@ -108,7 +108,8 @@ credentials on approval and on every load.
 
 Evaluating a change against the snapshot is read-only and local: it reads the
 supplied diff in memory, writes nothing, never adds the change to approved
-memory, and calls no external model. Findings reference rule IDs, file paths,
+memory, and calls no external model unless the caller explicitly opts in to
+[advisory model review](#advisory-model-review). Findings reference rule IDs, file paths,
 and changed line numbers, and use the approved rule text as rationale; they
 never quote changed source lines.
 
@@ -143,6 +144,20 @@ The secondary CLI/daemon ingestion path uses an external LLM when a provider is 
 - log provider failures as diagnostics
 - keep provider implementations behind `MemoryExtractor`
 - support local model extractors where possible
+
+### Advisory model review
+
+The knowledge gate's optional model review is off by default and currently
+available only as an internal API; no CLI command or setting enables it. It needs
+its own explicit opt-in, reviewer, and API key. A configured extraction provider
+does not enable it. When enabled, approved advisory rule text and redacted diffs
+of the files it applies to leave the machine. Credential-bearing rules and files
+with sensitive names are never sent, and confidential rules are excluded by
+default. Redaction is pattern-based and cannot recognize every secret. Prompts,
+raw responses, and provider error text are not stored, and suggestions cannot
+affect enforcement. See
+[Knowledge Gate](knowledge-gate.md#advisory-model-review) for the exact data
+sent and the failure behavior.
 
 ### Consented repository extraction
 
