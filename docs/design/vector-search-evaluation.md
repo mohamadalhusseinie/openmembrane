@@ -3,7 +3,10 @@
 Status: decision record for
 [#97](https://github.com/mohamadalhusseinie/openmembrane/issues/97). This is a
 design evaluation; nothing described under "Options" or "Phased plan" is
-implemented unless the section says so.
+implemented unless the section says so. Phase 1 (lexical normalization) has since
+been implemented in #180. The retrieval flow, misses, and comparison below
+describe the state **before** #180; see
+[Architecture](../architecture.md#mcp-tool-surface) for current behavior.
 
 ## Decision
 
@@ -262,9 +265,10 @@ are unnecessary; brute-force cosine over a local index would suffice.
 
 ## Phased Plan
 
-### Phase 1: lexical normalization (recommended next)
+### Phase 1: lexical normalization (implemented)
 
-Tracked in #180.
+Implemented in #180; results are in the
+[retrieval evaluation](../retrieval-evaluation.md#lexical-normalization-180).
 
 - Shared normalization in `searchEntries()` and `RelevanceScorer` covering
   morphology, compound tokens, Unicode letters, and candidate stop words.

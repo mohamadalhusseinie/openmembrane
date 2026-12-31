@@ -67,10 +67,11 @@ Adapter responsibilities:
 
 Improve retrieval after the MVP loop works end to end.
 
-Initial relevance scoring (multi-signal `RelevanceScorer`) is implemented. Possible further improvements:
+Initial relevance scoring (multi-signal `RelevanceScorer`) and shared lexical
+normalization (morphology, compound tokens, Unicode letters, stop words) are
+implemented. Possible further improvements:
 
-- better token ranking, starting with shared lexical normalization
-  (morphology, compound tokens, Unicode letters, stop words)
+- better token ranking
 - scope and type weighting
 - recency weighting
 - project-specific tags
