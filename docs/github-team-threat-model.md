@@ -253,13 +253,13 @@ memories on the default branch directly. The limits cannot be configured.
 Reading also stops as soon as one memory read times out. A stopped read records
 `GITHUB_SYNC_TIMED_OUT`. Retrieval continues with the existing memories, and the
 next refresh or publication retry reads the memories again. After a pull request
-check times out, the remaining checks wait for the next refresh, except for
-memories that this refresh removed.
+check times out, the remaining checks wait for the next refresh.
 
 A push that reaches its time limit may already have been accepted by GitHub. The
-retry looks for an existing pull request before it creates one. Diagnostics for
-stopped imports are recorded once until the daemon restarts or the repository is
-reconnected.
+proposal stays `sync_failed` until a push is confirmed, even when its pull request
+is already open, and the retry looks for an existing pull request before it
+creates one. Diagnostics for stopped imports are recorded once until the daemon
+restarts or the repository is reconnected.
 
 The content hash detects inconsistency or corruption. It is not a signature: a
 writer who can change a memory can also change the manifest.
@@ -318,7 +318,8 @@ Enforcement:
 - Proposals are kept in a separate store that retrieval does not query.
 - Retrieval returns only memories with `active` status.
 - A proposal becomes `active` only when GitHub reports it merged **and** the
-  content was imported, or its removal was applied.
+  merged content was imported, or its removal was applied. A merge that happens
+  after the default branch was fetched waits for the next refresh.
 
 There is one local exception. An accepted memory is saved as active on the
 author's machine before its first publication attempt and is set aside when the

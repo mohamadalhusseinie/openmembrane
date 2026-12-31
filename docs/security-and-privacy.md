@@ -83,19 +83,27 @@ revoke the login (`gh auth logout --hostname github.com`).
 The [GitHub Team Threat Model](github-team-threat-model.md) describes the
 repository trust boundary, how shared memory is validated, and known gaps.
 
-Rule-based filters should detect:
+Rule-based filters detect:
 
-- API keys
-- passwords
-- tokens
-- private keys
+- values assigned to names such as `password`, `token`, `secret`, `api_key`,
+  `private_key` and `access_key`, including prefixed names such as `DB_PASSWORD`
+- private keys (PEM, encrypted, and PGP), including keys cut off before their end
 - database URLs
-- `.env`-like secrets
 - JWTs
-- GitHub tokens
-- cloud access keys
+- GitHub, GitLab, npm, Slack, Google, and OpenAI tokens
+- AWS access key IDs, long-term and temporary
 
-Detected secrets should be redacted or blocked before memory extraction and before persistence.
+Detected secrets are redacted or blocked before memory extraction and before
+persistence. Overlapping findings are redacted as one span. A value that is only
+a variable reference, such as `${DB_PASSWORD}` or `$DB_PASSWORD`, is not treated
+as a secret.
+
+Detection is based on patterns and cannot recognize every secret. Known limits:
+values shorter than eight characters, quoted passphrases whose first word is
+shorter than that, everything after the first space in an unquoted value,
+camelCase names such as `dbPassword`, private keys assembled
+from several string literals, and secrets in prose without a recognizable name or
+format.
 
 Candidates classified as `secret` must be rejected. Secret candidates must not be approvable.
 

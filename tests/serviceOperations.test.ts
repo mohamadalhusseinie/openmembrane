@@ -84,9 +84,8 @@ class MergedProposalRunner extends GitHubModeRunner {
           url: "https://github.example.test/team/project-memory/pull/42",
           state: "MERGED",
           mergedAt: "2026-09-12T12:05:00.000Z",
-          mergeCommit: { oid: "merge-sha" },
+          mergeCommit: { oid: "c0ffee1" },
           closedAt: null,
-          closedBy: null,
           reviewDecision: null,
         }),
         stderr: "",
@@ -815,7 +814,7 @@ describe("Project service operations", () => {
 
     const updated = await handlers.updateMemory({ memoryId: "mem_active", content: "Use yarn for package management." });
 
-    expect(updated).toMatchObject({ kind: "published", proposal: { review: { branch: expect.stringMatching(/^openmembrane\/memory\/mem_active\/2026-/) } } });
+    expect(updated).toMatchObject({ kind: "published", proposal: { review: { branch: expect.stringMatching(/^openmembrane\/memory-update\/mem_active\/\d{4}-/) } } });
     expect(runner.commands.map((command) => command.args.slice(0, 2))).toContainEqual(["pr", "view"]);
     expect(runner.commands.map((command) => command.args.slice(0, 2))).not.toContainEqual(["pr", "edit"]);
   });
@@ -828,7 +827,7 @@ describe("Project service operations", () => {
 
     const superseded = await handlers.supersedeMemory({ memoryId: "mem_active", replacementId: "mem_replacement" });
 
-    expect(superseded).toMatchObject({ kind: "published", proposal: { review: { branch: expect.stringMatching(/^openmembrane\/memory\/mem_active\/2026-/) } } });
+    expect(superseded).toMatchObject({ kind: "published", proposal: { review: { branch: expect.stringMatching(/^openmembrane\/memory-update\/mem_active\/\d{4}-/) } } });
     expect(runner.commands.map((command) => command.args.slice(0, 2))).toContainEqual(["pr", "view"]);
     expect(runner.commands.map((command) => command.args.slice(0, 2))).not.toContainEqual(["pr", "edit"]);
   });
