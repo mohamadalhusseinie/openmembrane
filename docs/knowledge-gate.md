@@ -141,7 +141,8 @@ The rule's `paths` select the importing files.
   never violate the rule. The line-level finding names the matched pattern.
 - **Skipped:** `no_added_lines`.
 - **Unable to evaluate:** `ambiguous_import` when an added import has a computed
-  or escaped name, or the hunk may begin inside a comment or template literal;
+  or escaped name, the hunk may begin inside a comment or template literal, or
+  a `/` before it could either divide or start a regular expression;
   `unsupported_file_type` for files other than JavaScript and TypeScript; and
   `unreadable_files`. Violations proven elsewhere in the change are still
   reported, with the remaining files in `unevaluatedPaths`.

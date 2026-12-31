@@ -149,6 +149,10 @@ describe("forbidden_import evaluator", () => {
     ["wildcard package", ["import x from \"@acme/core-internal/sub\";"]],
     ["import with a query", ["import x from \"lodash/x.js?raw\";"]],
     ["relative import into a forbidden directory", ["import x from \"../../../packages/storage/src/index.js\";"]],
+    ["require after dividing a postfix increment", ["const n = a++ / b; const x = require(\"lodash/fp\");"]],
+    ["require after dividing a non-null value", ["const n = a! / b; const x = require(\"lodash/fp\");"]],
+    ["require after dividing a call", ["const n = f(a) / b; const x = require(\"lodash/fp\");"]],
+    ["require after dividing a keyword-named property", ["const n = a.default / b; const x = require(\"lodash/fp\");"]],
     ["import after misleading literals", ["const url = \"http://x\"; const re = /[\"'`/]/;", "import _ from \"lodash\";"]]
   ])("reports an added %s", async (_name, lines) => {
     const { result, rule } = await run(rules, changes(created(file, lines)));
@@ -161,6 +165,7 @@ describe("forbidden_import evaluator", () => {
     ["block comment", ["/*", "import _ from \"lodash\";", "*/"]],
     ["string", ["const s = 'import _ from \"lodash\"';", "const t = \"require('lodash')\";"]],
     ["template", ["const s = `", "import _ from \"lodash\";", "`;"]],
+    ["regex after a condition", ["if (ok) /require(\"lodash\")/.test(s);", "while (f(a)) !/require(\"lodash\")/.test(s);"]],
     ["similar module name", ["import x from \"lodash-es\";", "import y from \"./lodash\";", "import z from \"@acme/internal\";"]],
     ["sibling of a forbidden directory", ["import x from \"../../../packages/storage-utils\";"]],
     ["method named require or import", ["loader.require(\"lodash\"); loader.import(\"lodash\");"]],
@@ -187,6 +192,8 @@ describe("forbidden_import evaluator", () => {
     ["escaped module name", created(file, ["import _ from \"lod\\u0061sh\";"]), "ambiguous_import"],
     ["hunk that may start inside a comment", edited(file, ["+import _ from \"lodash\";", " */", " const a = 1;"]), "ambiguous_import"],
     ["hunk that may start inside a template", edited(file, ["+import _ from \"lodash\";", " `;", " const a = 1;"]), "ambiguous_import"],
+    ["slash after a closing brace", created(file, ["if (ok) {} /require(\"lodash\")/.test(s);"]), "ambiguous_import"],
+    ["slash after a parenthesis opened outside the hunk", edited(file, [" a", "+) /require(\"lodash\")/.test(s);"]), "ambiguous_import"],
     ["module name without its statement", edited(file, ["+  \"lodash\"", " );"]), "ambiguous_import"],
     ["file in an unsupported language", created("apps/tool.py", ["import lodash"]), "unsupported_file_type"],
     ["omitted patch", omitted(file), "unreadable_files"],

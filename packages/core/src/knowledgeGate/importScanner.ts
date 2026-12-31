@@ -10,6 +10,9 @@ export interface ImportReference {
   certain: boolean;
 }
 
+/** Meaning of a `/`; `unsure` when the visible tokens do not decide it. */
+type Slash = "regex" | "division" | "unsure";
+
 interface Token {
   kind: "word" | "string" | "template" | "regex" | "punctuation";
   text: string;
@@ -18,6 +21,8 @@ interface Token {
   line: number;
   /** The literal has escapes or substitutions, so `text` is not its value. */
   computed?: boolean;
+  /** What a `/` directly after this token means. */
+  slash: Slash;
 }
 
 type Start = "code" | "comment" | "template";
@@ -28,6 +33,8 @@ interface Lexed {
   strayCommentEnd: boolean;
   /** A template that spans lines or never ends, so its backticks may be paired the other way round. */
   openEndedTemplate: boolean;
+  /** A `/` that could start a regex or divide, so the text after it has two readings. */
+  unsureSlash: boolean;
 }
 
 interface Found {
@@ -40,6 +47,8 @@ interface Found {
 const wordPattern = /(?:[\w$]|[^\x00-\x7f\s])+/y;
 const spacePattern = /\s+/y;
 const openers = new Set(["(", "[", "{", "${"]);
+/** Words whose parenthesized head is followed by a statement rather than an operator. */
+const controlKeywords = new Set(["if", "while", "for", "with"]);
 const closers = new Set([")", "]", "}"]);
 /** Words an expression can follow, so a `/` starts a regex and a call is not a declaration or prose. */
 const expressionKeywords = new Set([
@@ -49,7 +58,8 @@ const expressionKeywords = new Set([
 /**
  * Finds imports on the added lines of one JavaScript or TypeScript hunk by lexing its head side.
  * Nothing is executed or resolved. A hunk may start inside a comment or template literal; when its
- * text suggests that, it is also read that way, and imports not found in every reading are uncertain.
+ * text suggests that, it is also read that way, as is a `/` that may start a regex or divide.
+ * Imports not found in every reading are uncertain.
  */
 export function scanHunkImports(hunk: DiffHunk): ImportReference[] {
   const lines = hunk.lines.filter((line) => line.kind !== "removed");
@@ -57,11 +67,18 @@ export function scanHunkImports(hunk: DiffHunk): ImportReference[] {
   const text = lines.map((line) => line.content).join("\n");
   const atFileStart = hunk.newStart === 1;
 
-  const code = lex(text, "code");
-  const readings = [findImports(code.tokens, atFileStart)];
+  const readings: Found[][] = [];
+  const read = (start: Start, completeStart: boolean): Lexed[] => {
+    const lexed = [lex(text, start, "division")];
+    if (lexed[0]?.unsureSlash) lexed.push(lex(text, start, "regex"));
+    readings.push(...lexed.map(({ tokens }) => findImports(tokens, completeStart)));
+    return lexed;
+  };
+  const code = read("code", atFileStart);
   if (!atFileStart) {
-    if (code.strayCommentEnd || (code.openEndedTemplate && endsCommentFirst(text))) readings.push(findImports(lex(text, "comment").tokens, true));
-    if (code.openEndedTemplate) readings.push(findImports(lex(text, "template").tokens, true));
+    const openEndedTemplate = code.some((lexed) => lexed.openEndedTemplate);
+    if (code.some((lexed) => lexed.strayCommentEnd) || (openEndedTemplate && endsCommentFirst(text))) read("comment", true);
+    if (openEndedTemplate) read("template", true);
   }
 
   const merged = new Map<number, { found: Found; count: number; certain: boolean }>();
@@ -90,10 +107,12 @@ function endsCommentFirst(text: string): boolean {
   return end !== -1 && (start === -1 || end < start);
 }
 
-function lex(text: string, start: Start): Lexed {
-  const result: Lexed = { tokens: [], strayCommentEnd: false, openEndedTemplate: false };
+function lex(text: string, start: Start, unsureSlashAs: "regex" | "division"): Lexed {
+  const result: Lexed = { tokens: [], strayCommentEnd: false, openEndedTemplate: false, unsureSlash: false };
   const { tokens } = result;
   const braces: string[] = [];
+  /** What a `/` means after the parenthesis closing each open one. */
+  const parentheses: Slash[] = [];
   /** Offset up to which an opening delimiter is known to be unterminated; keeps rescanning linear. */
   const unterminated = new Map<string, number>();
   let at = 0;
@@ -103,8 +122,18 @@ function lex(text: string, start: Start): Lexed {
     for (; at < end; at += 1) if (text[at] === "\n") line += 1;
   };
   const push = (kind: Token["kind"], value: string, end: number, computed = false) => {
-    tokens.push({ kind, text: value, at, line, ...(computed ? { computed } : {}) });
+    const token: Token = { kind, text: value, at, line, slash: "division", ...(computed ? { computed } : {}) };
+    if (kind === "punctuation" && value === "(") parentheses.push(opensControlHead(tokens) ? "regex" : "division");
+    token.slash = kind === "punctuation" && value === ")" ? parentheses.pop() ?? "unsure" : slashAfter(token, tokens);
+    tokens.push(token);
     advance(end);
+  };
+  /** Resolves a `/`, noting when both readings are possible. */
+  const startsRegex = (): boolean => {
+    const slash = tokens[tokens.length - 1]?.slash ?? "unsure";
+    if (slash !== "unsure") return slash === "regex";
+    if (!result.unsureSlash && at >= (unterminated.get("/") ?? 0)) result.unsureSlash = literalEnd(text, at).closed;
+    return unsureSlashAs === "regex";
   };
   /** Consumes template text from `from` up to its closing backtick or next substitution. */
   const template = (from: number, opening: boolean) => {
@@ -169,7 +198,7 @@ function lex(text: string, start: Start): Lexed {
       template(at + 1, true);
       continue;
     }
-    const literal = char === "\"" || char === "'" || (char === "/" && startsRegex(tokens[tokens.length - 1]));
+    const literal = char === "\"" || char === "'" || (char === "/" && startsRegex());
     if (literal && at >= (unterminated.get(char) ?? 0)) {
       const { end, closed } = literalEnd(text, at);
       if (closed) {
@@ -182,6 +211,8 @@ function lex(text: string, start: Start): Lexed {
     if (char === "{") braces.push(char);
     if (char === "}" && braces.pop() === "${") {
       push("punctuation", char, at + 1);
+      const end = tokens[tokens.length - 1];
+      if (end) end.slash = "division";
       template(at, false);
       continue;
     }
@@ -206,10 +237,34 @@ function literalEnd(text: string, at: number): { end: number; closed: boolean } 
   return { end: Math.min(index, text.length), closed: false };
 }
 
-function startsRegex(previous: Token | undefined): boolean {
-  if (!previous) return true;
-  if (previous.kind === "word") return expressionKeywords.has(previous.text);
-  return previous.kind === "punctuation" && ![")", "]", "}", "<"].includes(previous.text);
+/** What a `/` means after `token`, which follows `tokens`. Closing parentheses are resolved by the lexer. */
+function slashAfter(token: Token, tokens: readonly Token[]): Slash {
+  const previous = tokens[tokens.length - 1];
+  if (token.kind === "word") return expressionKeywords.has(token.text) && !isPunctuation(previous, ".", "?.", "#") ? "regex" : "division";
+  if (token.kind !== "punctuation") return "division";
+  const adjacent = previous !== undefined && previous.at + previous.text.length === token.at;
+  switch (token.text) {
+    case "]":
+    case "<": // JSX closing tag
+      return "division";
+    case "}":
+      return "unsure"; // end of a block or of an object
+    case "+":
+    case "-":
+      return adjacent && isPunctuation(previous, token.text) ? "division" : "regex";
+    case "!": // TypeScript non-null assertion or negation
+      return previous !== undefined && previous.line === token.line ? previous.slash : "regex";
+    default:
+      return "regex";
+  }
+}
+
+/** Whether a parenthesis after `tokens` opens the head of `if`, `while`, `for` or `with`. */
+function opensControlHead(tokens: readonly Token[]): boolean {
+  const last = tokens.length - 1;
+  const index = isWord(tokens[last], "await") && isWord(tokens[last - 1], "for") ? last - 1 : last;
+  const word = tokens[index];
+  return word?.kind === "word" && controlKeywords.has(word.text) && !isPunctuation(tokens[index - 1], ".", "?.", "#");
 }
 
 function lineEnd(text: string, at: number): number {
