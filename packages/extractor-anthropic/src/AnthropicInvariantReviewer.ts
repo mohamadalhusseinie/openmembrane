@@ -1,4 +1,4 @@
-import Anthropic from "@anthropic-ai/sdk";
+import Anthropic, { type ClientOptions } from "@anthropic-ai/sdk";
 import type { InvariantReviewer, InvariantReviewRequest } from "@openmembrane/core";
 import type { AnthropicClient } from "./AnthropicMemoryExtractor";
 
@@ -16,7 +16,9 @@ export class AnthropicInvariantReviewer implements InvariantReviewer {
     this.client = options?.client ?? (new Anthropic({
       apiKey: config.apiKey,
       authToken: null,
-      baseURL: config.baseUrl ?? "https://api.anthropic.com"
+      baseURL: config.baseUrl ?? "https://api.anthropic.com",
+      // Consent covers this endpoint only, not one it redirects to.
+      fetch: ((url: string, init?: RequestInit) => fetch(url, { ...init, redirect: "error" })) as unknown as NonNullable<ClientOptions["fetch"]>
     }) as unknown as AnthropicClient);
   }
 

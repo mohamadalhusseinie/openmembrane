@@ -18,7 +18,9 @@ export class LlmInvariantReviewer implements InvariantReviewer {
       apiKey: config.apiKey,
       baseURL: config.baseUrl ?? "https://api.openai.com/v1",
       // OPENAI_LOG=debug would otherwise print the diff and the response.
-      logLevel: "off"
+      logLevel: "off",
+      // Consent covers this endpoint only, not one it redirects to.
+      fetchOptions: { redirect: "error" }
     });
   }
 

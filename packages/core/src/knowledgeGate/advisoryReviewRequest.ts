@@ -18,8 +18,8 @@ export interface PreparedAdvisoryReview {
 const sensitivePath = /(?:^|\/)(?:\.env[^/]*|\.npmrc|\.netrc|\.pypirc|id_(?:rsa|dsa|ecdsa|ed25519)[^/]*|[^/]*\.(?:pem|key|p12|pfx|jks|keystore)|[^/]*(?:credential|secret|private[-_]?key)[^/]*)(?:\/|$)/i;
 const keyBegin = /-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----/i;
 const keyEnd = /-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----/i;
-/** Key material whose delimiters may lie outside the hunk. */
-const encodedBlock = /^[\s"'`+]*[A-Za-z0-9+/]{40,}={0,2}(?:\\n)?[\s"'`+,;]*$/;
+/** Key material whose delimiters may lie outside the hunk. The lookaheads keep matching linear, because `+` fits every part. */
+const encodedBlock = /^[\s"'`+]*(?=[A-Za-z0-9/])[A-Za-z0-9+/]{40,}(?![A-Za-z0-9+/])={0,2}(?:\\r)?(?:\\n)?[\s"'`+,;]*$/;
 const redactedLine = "[REDACTED:multiline_secret]";
 const secretDetector = new SecretDetector();
 

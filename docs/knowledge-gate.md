@@ -501,7 +501,8 @@ suggestions become `warning` findings from the `advisory_model_review`
 evaluator; a removed-line citation is attached to the file, because findings
 address only added lines. `onReview` receives the exact citation, confidence,
 rule revision, and counts of discarded suggestions. A rationale that repeats
-a line, a longer fragment, or an expression such as `input.amount` from the diff,
+a line, a longer fragment, or an expression of at least eight characters such as
+`input.amount` from the diff,
 resembles a credential, or contains a link or hidden characters is replaced.
 Single identifiers can remain. Treat remaining rationale text as untrusted and escape it when
 rendering.
@@ -530,7 +531,8 @@ listed in `unevaluatedPaths`. OpenMembrane does not store or log prompts, raw
 responses, or provider error text, and the reviewers keep the provider SDKs from
 logging them: OpenAI SDK logging is turned off, and the Anthropic reviewer
 refuses to send anything while `DEBUG=true` is set, which reports
-`review_provider_error`. The provider's own retention policy applies
+`review_provider_error`. Both reviewers also refuse redirects, so data only
+reaches the configured endpoint. The provider's own retention policy applies
 to what it receives.
 
 ## Migration

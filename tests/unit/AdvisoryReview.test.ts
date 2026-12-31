@@ -1,3 +1,5 @@
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import { describe, expect, it, vi } from "vitest";
 import {
   createAdvisoryReviewEvaluator, defaultKnowledgeGateEvaluators, evaluateKnowledgeGate, MockInvariantReviewer
@@ -262,6 +264,20 @@ describe("advisory review data boundaries", () => {
     expect(sent).toContain(`["added",4,"sign();"]`);
   });
 
+  it.each(["\\n", "\\r\\n"])("redacts key lines ending in an escaped %s when the key delimiters are outside the diff", async (ending) => {
+    const reviewer = new MockInvariantReviewer(response([]));
+    const body = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj";
+    await review({ reviewer }, { files: [addedFile("src/keys.ts", [`  "${body}${ending}" +`])] });
+    expect(reviewer.requests[0]?.userPrompt).toContain("[REDACTED:multiline_secret]");
+  });
+
+  it("prepares long separator lines quickly", async () => {
+    const reviewer = new MockInvariantReviewer(response([]));
+    const started = performance.now();
+    await review({ reviewer }, { files: [addedFile("report.txt", Array.from({ length: 40 }, () => `${"+".repeat(1_200)} separator`))] });
+    expect(performance.now() - started).toBeLessThan(2_000);
+  });
+
   it("withholds confidential rules unless explicitly included, and secret rules always", async () => {
     const reviewer = new MockInvariantReviewer(response([]));
     const confidential = rule({ content: "Customer refunds need two approvals." });
@@ -333,6 +349,28 @@ describe("invariant reviewer adapters", () => {
       vi.unstubAllEnvs();
       vi.unstubAllGlobals();
       vi.restoreAllMocks();
+    }
+  });
+
+  it.each([
+    ["OpenAI", (baseUrl: string) => new LlmInvariantReviewer({ apiKey: "k", model: "m", baseUrl })],
+    ["Anthropic", (baseUrl: string) => new AnthropicInvariantReviewer({ apiKey: "k", model: "m", baseUrl })]
+  ])("does not follow a redirect from the %s endpoint", async (_name, create) => {
+    let redirected = 0;
+    const target = createServer((_request, reply) => { redirected += 1; reply.end("{}"); });
+    const gateway = createServer((_request, reply) => {
+      reply.writeHead(307, { location: address(target), "x-should-retry": "false" }).end();
+    });
+    const address = (server: Server): string => `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    await Promise.all([target, gateway].map((server) => new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))));
+    try {
+      await expect(create(address(gateway)).review(request, { signal: AbortSignal.timeout(1_500) })).rejects.toThrow();
+      expect(redirected).toBe(0);
+    } finally {
+      for (const server of [target, gateway]) {
+        server.closeAllConnections();
+        server.close();
+      }
     }
   });
 
