@@ -1,6 +1,7 @@
 import type { MemoryEntry } from "../types/MemoryEntry";
 import type { Confidence, MemoryType } from "../types/MemoryCandidate";
 import { ConflictDetector, type ConflictAnnotation } from "../deduplication/ConflictDetector";
+import { lexicalForms, matchesLexicalForms, tokenize, toLexicalTerm } from "./lexicalNormalization";
 
 export const rankingStrategies = ["context", "search"] as const;
 export type RankingStrategy = (typeof rankingStrategies)[number];
@@ -89,18 +90,6 @@ const confidenceScore: Record<Confidence, number> = {
 const RECENCY_HALF_LIFE_MS = 90 * 24 * 60 * 60 * 1000;
 
 /**
- * Tokenize a string into lowercase alphanumeric tokens for matching.
- * Matches the tokenizer used by `JsonMemoryStore.search`.
- */
-export function tokenize(value: string): string[] {
-  return value
-    .toLowerCase()
-    .replace(/[^a-z0-9_ -]/g, " ")
-    .split(/\s+/)
-    .filter(Boolean);
-}
-
-/**
  * Build bigrams (consecutive token pairs) from an ordered token array.
  * E.g. ["react", "hooks", "pattern"] => ["react hooks", "hooks pattern"]
  */
@@ -119,7 +108,7 @@ export function bigrams(tokens: readonly string[]): string[] {
  * for the given strategy. The result is a score in [0, 1].
  *
  * @param entry        The memory entry to score.
- * @param queryTokens  Pre-tokenized query tokens.
+ * @param queryTokens  Query tokens from `tokenize`; normalized here like the entry text.
  * @param strategy     Ranking strategy: "context" for opinionated coding utility,
  *                     "search" for precision / recall.
  * @param referenceMs  Reference timestamp in epoch ms (for deterministic recency in tests).
@@ -133,28 +122,33 @@ export function scoreEntry(
   queryScope?: string,
 ): number {
   const weights = strategyWeights[strategy];
+  const queryTerms = queryTokens.map(toLexicalTerm);
 
-  // --- Query overlap (exact + substring + bigram) ---
+  // --- Query overlap (normalized + substring + bigram) ---
   let queryOverlap = 0;
   if (queryTokens.length > 0) {
     const haystack = tokenize(
       [entry.content, entry.type, entry.scope, entry.reason, ...entry.tags].join(" "),
-    );
-    const haystackSet = new Set(haystack);
+    ).map(toLexicalTerm);
+    const haystackForms = lexicalForms(haystack);
 
-    // Exact and partial (substring) unigram matching.
+    // Full credit for a normalized token; partial credit for a compound whose
+    // parts occur separately, or for a substring.
     // Both tokens must be >= 3 chars for substring checks to avoid false positives
     // with short tokens like "a", "i", "t" that appear inside most words.
     const PARTIAL_WEIGHT = 0.5;
     const MIN_SUBSTRING_LEN = 3;
     let unigramScore = 0;
-    for (const token of queryTokens) {
-      if (haystackSet.has(token)) {
+    for (const term of queryTerms) {
+      const token = term.canonical;
+      if (haystackForms.has(token)) {
         unigramScore += 1;
+      } else if (matchesLexicalForms(haystackForms, term)) {
+        unigramScore += PARTIAL_WEIGHT;
       } else if (token.length >= MIN_SUBSTRING_LEN) {
         // Check substring: query token contained within a haystack token, or vice versa
         let foundPartial = false;
-        for (const h of haystack) {
+        for (const h of haystackForms) {
           if (h.length >= MIN_SUBSTRING_LEN && (h.includes(token) || token.includes(h))) {
             foundPartial = true;
             break;
@@ -168,9 +162,9 @@ export function scoreEntry(
     const unigramFraction = unigramScore / queryTokens.length;
 
     // Bigram matching: blend for consecutive token pairs found in the haystack
-    const queryBigrams = bigrams(queryTokens);
+    const queryBigrams = bigrams(queryTerms.map((term) => term.canonical));
     if (queryBigrams.length > 0) {
-      const haystackBigrams = new Set(bigrams(haystack));
+      const haystackBigrams = new Set(bigrams(haystack.map((term) => term.canonical)));
       let bigramMatched = 0;
       for (const bg of queryBigrams) {
         if (haystackBigrams.has(bg)) {
@@ -203,10 +197,10 @@ export function scoreEntry(
   // --- Tag match ---
   let tagMatch = 0;
   if (queryTokens.length > 0 && entry.tags.length > 0) {
-    const tagTokens = new Set(entry.tags.map((tag) => tag.toLowerCase()));
+    const tagForms = lexicalForms(tokenize(entry.tags.join(" ")).map(toLexicalTerm));
     let matched = 0;
-    for (const token of queryTokens) {
-      if (tagTokens.has(token)) {
+    for (const term of queryTerms) {
+      if (matchesLexicalForms(tagForms, term)) {
         matched++;
       }
     }
