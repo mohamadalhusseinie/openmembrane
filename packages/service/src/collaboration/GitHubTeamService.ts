@@ -555,7 +555,9 @@ export class GitHubTeamService {
       if (view.state === "MERGED") {
         const current = await this.collaborationStore.getProposal(config.projectId, proposal.memory.id);
         if (current === undefined || current.state !== "proposed" || current.review === undefined) continue;
-        if (!await this.isMergeApplied(config, current, view.mergeCommit, syncedCommit)) continue;
+        const applied = await this.isMergeApplied(config, current, view.mergeCommit, syncedCommit);
+        if (applied === "timed_out") timedOut = true;
+        if (applied !== true) continue;
         await this.collaborationStore.saveProposal({
           ...current,
           state: "active",
@@ -598,13 +600,15 @@ export class GitHubTeamService {
     proposal: CollaborationProposal,
     mergeCommit: string | undefined,
     syncedCommit: string,
-  ): Promise<boolean> {
+  ): Promise<boolean | "timed_out"> {
     const stored = await this.memoryStore.findById(config.projectId, proposal.memory.id);
     if (proposal.operation === "remove") return stored === undefined || stored.status !== "active";
     if (stored === undefined) return false;
     if (sameSharedMemory(stored, proposal.memory)) return true;
-    // Reviewers can edit a proposal before merging it, so its content alone does not decide.
-    return isCommit(mergeCommit) && succeeded(await this.github.isAncestor(config.checkoutPath, mergeCommit, syncedCommit));
+    // Reviewers can edit a proposal before merging it. The default branch then decides the content, and the proposal is finished.
+    if (!isCommit(mergeCommit)) return false;
+    const ancestry = await this.github.isAncestor(config.checkoutPath, mergeCommit, syncedCommit);
+    return ancestry.errorCode === commandTimedOutErrorCode ? "timed_out" : succeeded(ancestry);
   }
 
   private async importDefaultBranch(
@@ -827,13 +831,14 @@ export class GitHubTeamService {
       return { kind: "published", proposal: published };
     } catch (error) {
       if (error instanceof PublicationBlockedError) return this.schedulePublicationRetry(proposal, timestamp, error.problem);
-      const review = await this.findExistingPullRequest(config, branch, memoryId) ?? existingReview;
+      const openReview = await this.findExistingPullRequest(config, branch, memoryId);
+      const review = openReview ?? existingReview;
       // Until the push succeeds, an open pull request still shows reviewers the previous content.
-      if (review !== undefined && pushed) {
+      if (openReview !== undefined && pushed) {
         const recovered: CollaborationProposal = {
           ...proposal,
           state: "proposed",
-          review,
+          review: openReview,
           retry: { status: "not_scheduled", attempts: 0 },
           updatedAt: timestamp,
         };

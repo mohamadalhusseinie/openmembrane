@@ -1070,12 +1070,17 @@ describe("GitHubTeamService proposal publication", () => {
     });
   });
 
-  it("keeps an update for retry when its push fails while the pull request is still open", async () => {
+  it.each([
+    ["its push fails while the pull request is still open", "push", openPullRequest()],
+    ["its pull request was closed after the push", "edit", noOpenPullRequest()],
+  ])("keeps an update for retry when %s", async (_, failing, openPullRequests) => {
     const storageDir = await createStorageDir();
     const publication = new PublicationRunner(githubProjectConfig(storageDir).checkoutPath);
     const runner = withResponses(publication, (command) => {
-      if (command.args.includes("push")) return { exitCode: 1, stdout: "", stderr: "connection reset" };
-      return command.executable === "gh" && command.args[1] === "list" ? openPullRequest() : undefined;
+      if (command.args.includes(failing)) return { exitCode: 1, stdout: "", stderr: "connection reset" };
+      if (command.args[0] !== "pr") return undefined;
+      if (command.args[1] === "view") return pullRequestView({ state: "OPEN" });
+      return command.args[1] === "list" ? openPullRequests : undefined;
     });
     const { service, collaborationStore } = createService(storageDir, runner);
     await collaborationStore.saveProjectConfig(githubProjectConfig(storageDir));
@@ -2138,6 +2143,28 @@ describe("GitHubTeamService refreshBeforeRetrieval", () => {
     await expect(collaborationStore.getProposal("project-a", "mem_1")).resolves.toMatchObject({ state: "proposed" });
     await service.refreshBeforeRetrieval("project-a");
     await expect(collaborationStore.getProposal("project-a", "mem_1")).resolves.toMatchObject({ state: "active" });
+  });
+
+  it("stops checking proposals after comparing a merge commit times out", async () => {
+    const storageDir = await createStorageDir();
+    const runner = new ExpectedCommandRunner();
+    addFullRefreshCommands(runner, storageDir, [sharedMemory(), sharedMemory({ id: "mem_2" })]);
+    let comparisons = 0;
+    const { service, collaborationStore } = createService(storageDir, withResponses(runner, (command) => {
+      if (command.args[0] === "pr" && command.args[1] === "view") return mergedPullRequest();
+      if (!command.args.includes("merge-base")) return undefined;
+      comparisons += 1;
+      return { exitCode: -1, stdout: "", stderr: "", errorCode: "ETIMEDOUT" };
+    }));
+    await collaborationStore.saveProjectConfig(githubProjectConfig(storageDir));
+    const proposal = existingOpenProposal();
+    await collaborationStore.saveProposal(proposal);
+    await collaborationStore.saveProposal({ ...proposal, memory: { ...proposal.memory, id: "mem_2" } });
+
+    await service.refreshBeforeRetrieval("project-a");
+
+    expect(comparisons).toBe(1);
+    await expect(collaborationStore.getProposal("project-a", "mem_1")).resolves.toMatchObject({ state: "proposed" });
   });
 
   it("publishes and imports a second proposal for the same memory in a real Git repository", async () => {
