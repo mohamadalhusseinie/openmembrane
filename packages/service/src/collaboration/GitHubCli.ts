@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { hardenedGitOptions, hasOnlySafeGitSettings, hasSafeCheckoutLayout } from "./checkoutSafety";
+import { hardenedGitOptions, hasNoNestedRepository, hasOnlySafeGitSettings, hasSafeCheckoutLayout } from "./checkoutSafety";
 
 const execFileAsync = promisify(execFile);
 
@@ -17,7 +17,13 @@ export interface Command {
   /** Variables merged over the runner's base environment for this command only. */
   env?: Readonly<Record<string, string>>;
   /** Marks Git commands for a memory checkout. The runner hardens them and verifies an existing checkout first. */
-  memoryCheckout?: { path?: string };
+  memoryCheckout?: {
+    path?: string;
+    /** The command reads committed objects by name, so files in the working tree cannot affect it. */
+    objectsOnly?: true;
+    /** Git keeps the mode of a committed symlink when it stages the regular file that replaced it, unless told otherwise. */
+    recordFileTypes?: true;
+  };
 }
 
 export interface CommandResult {
@@ -131,7 +137,7 @@ export class GitHubCli {
   }
 
   showRemoteFile(checkoutPath: string, branch: string, path: string): Promise<CommandResult> {
-    return this.runCheckoutGit(checkoutPath, ["show", `origin/${branch}:${path}`]);
+    return this.runCheckoutGit(checkoutPath, ["show", `origin/${branch}:${path}`], { objectsOnly: true });
   }
 
   checkoutBranch(checkoutPath: string, branch: string, startPoint: string): Promise<CommandResult> {
@@ -151,18 +157,18 @@ export class GitHubCli {
   }
 
   defaultBranchCommit(checkoutPath: string, branch: string): Promise<CommandResult> {
-    return this.runCheckoutGit(checkoutPath, ["rev-parse", `origin/${branch}`]);
+    return this.runCheckoutGit(checkoutPath, ["rev-parse", `origin/${branch}`], { objectsOnly: true });
   }
 
   changedFiles(checkoutPath: string, fromCommit: string, toCommit: string): Promise<CommandResult> {
     return this.runCheckoutGit(checkoutPath, [
       "diff", "--name-status", fromCommit, toCommit, "--",
       ".openmembrane/manifest.json", ".openmembrane/memories",
-    ]);
+    ], { objectsOnly: true });
   }
 
   addOpenMembraneFiles(checkoutPath: string): Promise<CommandResult> {
-    return this.runCheckoutGit(checkoutPath, ["add", "--", ".openmembrane"]);
+    return this.runCheckoutGit(checkoutPath, ["add", "--", ".openmembrane"], { recordFileTypes: true });
   }
 
   commit(checkoutPath: string, message: string): Promise<CommandResult> {
@@ -177,8 +183,12 @@ export class GitHubCli {
     return this.runner.run({ executable: "gh", args, ...(this.projectRoot === undefined ? {} : { cwd: this.projectRoot }) });
   }
 
-  private runCheckoutGit(checkoutPath: string, args: readonly string[]): Promise<CommandResult> {
-    return this.runGit(["-C", checkoutPath, ...args], { path: checkoutPath });
+  private runCheckoutGit(
+    checkoutPath: string,
+    args: readonly string[],
+    options: Omit<NonNullable<Command["memoryCheckout"]>, "path"> = {},
+  ): Promise<CommandResult> {
+    return this.runGit(["-C", checkoutPath, ...args], { path: checkoutPath, ...options });
   }
 
   private runGit(args: readonly string[], memoryCheckout?: Command["memoryCheckout"]): Promise<CommandResult> {
@@ -196,12 +206,13 @@ export class ExecFileCommandRunner implements CommandRunner {
 
   async run(command: Command): Promise<CommandResult> {
     if (command.memoryCheckout === undefined) return this.execute(command);
-    const { path } = command.memoryCheckout;
+    const { path, objectsOnly, recordFileTypes } = command.memoryCheckout;
     if (path === undefined) return this.execute({ ...command, args: [...hardenedGitOptions, ...command.args] });
 
     const checkoutPath = resolve(path);
     const gitDirectory = join(checkoutPath, ".git");
     if (!await hasSafeCheckoutLayout(checkoutPath)) return untrustedCheckout();
+    if (objectsOnly !== true && !await hasNoNestedRepository(checkoutPath)) return untrustedCheckout();
     // Reading one named file does not follow its includes or apply its settings.
     const settings = await this.execute({
       executable: "git",
@@ -211,7 +222,13 @@ export class ExecFileCommandRunner implements CommandRunner {
     if (settings.exitCode !== 0 || !hasOnlySafeGitSettings(settings.stdout)) return untrustedCheckout();
     return this.execute({
       ...command,
-      args: [`--git-dir=${gitDirectory}`, `--work-tree=${checkoutPath}`, ...hardenedGitOptions, ...command.args],
+      args: [
+        `--git-dir=${gitDirectory}`,
+        `--work-tree=${checkoutPath}`,
+        ...hardenedGitOptions,
+        ...(recordFileTypes === true ? ["-c", "core.symlinks=true"] : []),
+        ...command.args,
+      ],
     });
   }
 

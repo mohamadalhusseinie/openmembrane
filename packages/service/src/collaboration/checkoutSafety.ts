@@ -40,19 +40,27 @@ export function hasOnlySafeGitSettings(listing: string): boolean {
   });
 }
 
-/** Checks the parts of a checkout that Git would follow to other configuration or to another repository. */
+/** Checks that the checkout has its own Git directory and that it does not lead to other configuration. */
 export async function hasSafeCheckoutLayout(checkoutPath: string): Promise<boolean> {
   try {
     const gitDirectory = join(checkoutPath, ".git");
     if (!(await lstat(checkoutPath)).isDirectory() || !(await lstat(gitDirectory)).isDirectory()) return false;
-    if ((await readdir(gitDirectory)).some((name) => name.toLowerCase() === "commondir")) return false;
-    return await hasNoNestedRepository(checkoutPath, true);
+    return !(await readdir(gitDirectory)).some((name) => name.toLowerCase() === "commondir");
   } catch {
     return false;
   }
 }
 
-async function hasNoNestedRepository(directory: string, isRoot = false): Promise<boolean> {
+/** Searches the working tree for another repository, which Git would enter while it scans files. */
+export async function hasNoNestedRepository(checkoutPath: string): Promise<boolean> {
+  try {
+    return await searchDirectory(checkoutPath, true);
+  } catch {
+    return false;
+  }
+}
+
+async function searchDirectory(directory: string, isRoot = false): Promise<boolean> {
   for (const item of await readdir(directory, { withFileTypes: true })) {
     const path = join(directory, item.name);
     if (item.name.toLowerCase() === ".git") {
@@ -62,7 +70,7 @@ async function hasNoNestedRepository(directory: string, isRoot = false): Promise
     if (item.isSymbolicLink()) {
       const target = await stat(path).catch(() => undefined);
       if (target?.isDirectory()) return false;
-    } else if (item.isDirectory() && !await hasNoNestedRepository(path)) {
+    } else if (item.isDirectory() && !await searchDirectory(path)) {
       return false;
     }
   }

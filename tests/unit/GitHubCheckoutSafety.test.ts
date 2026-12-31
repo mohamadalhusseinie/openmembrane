@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { hasOnlySafeGitSettings } from "../../packages/service/src/collaboration/checkoutSafety";
+import { hasOnlySafeGitSettings, replaceFile } from "../../packages/service/src/collaboration/checkoutSafety";
 import { ExecFileCommandRunner, GitHubCli } from "../../packages/service/src/collaboration/GitHubCli";
 
 const url = "https://github.com/team/memory";
@@ -67,7 +67,42 @@ describe("memory checkout safety", () => {
 
   it("refuses a repository nested in the checkout", async () => {
     await mkdir(join(checkout, ".openmembrane", "memories", ".git"), { recursive: true });
-    expect(await new GitHubCli(new ExecFileCommandRunner()).remoteUrl(checkout)).toMatchObject({ errorCode: "UNTRUSTED_CHECKOUT" });
+    const github = new GitHubCli(new ExecFileCommandRunner());
+    expect(await github.remoteUrl(checkout)).toMatchObject({ errorCode: "UNTRUSTED_CHECKOUT" });
+    expect(await github.addOpenMembraneFiles(checkout)).toMatchObject({ errorCode: "UNTRUSTED_CHECKOUT" });
+  });
+
+  it("reads committed files without searching the working tree", async () => {
+    git("add", ".");
+    git("commit", "--quiet", "-m", "initial");
+    git("update-ref", "refs/remotes/origin/main", "HEAD");
+    await mkdir(join(checkout, ".openmembrane", "memories", ".git"), { recursive: true });
+
+    const github = new GitHubCli(new ExecFileCommandRunner());
+    expect(await github.showRemoteFile(checkout, "main", ".openmembrane/project.json")).toMatchObject({ exitCode: 0, stdout: "{}\n" });
+    git("config", "core.sshCommand", "run");
+    expect(await github.showRemoteFile(checkout, "main", ".openmembrane/project.json")).toMatchObject({ errorCode: "UNTRUSTED_CHECKOUT" });
+  });
+
+  it("commits a replaced symlink as a regular file", async () => {
+    const path = ".openmembrane/memories/mem_1.json";
+    await mkdir(join(checkout, ".openmembrane", "memories"));
+    await writeFile(join(root, "target"), "../../../outside");
+    const target = git("hash-object", "-w", join(root, "target")).trim();
+    git("add", ".");
+    git("update-index", "--add", "--cacheinfo", `120000,${target},${path}`);
+    git("commit", "--quiet", "-m", "link");
+    git("update-ref", "refs/remotes/origin/main", "HEAD");
+    expect(git("ls-tree", "HEAD", path)).toMatch(/^120000 /);
+
+    const github = new GitHubCli(new ExecFileCommandRunner());
+    expect(await github.checkoutBranch(checkout, "proposal", "origin/main")).toMatchObject({ exitCode: 0 });
+    await replaceFile(join(checkout, path), "{\"id\":\"mem_1\"}\n");
+    expect(await github.addOpenMembraneFiles(checkout)).toMatchObject({ exitCode: 0 });
+    expect(await github.commit(checkout, "memory: test")).toMatchObject({ exitCode: 0 });
+
+    expect(git("ls-tree", "HEAD", path)).toMatch(/^100644 /);
+    expect(git("show", `HEAD:${path}`)).toBe("{\"id\":\"mem_1\"}\n");
   });
 
   it("does not fall back to an enclosing repository when the checkout has none", async () => {

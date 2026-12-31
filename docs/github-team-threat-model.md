@@ -176,14 +176,16 @@ Controls:
   local storage, and only a directory name that OpenMembrane generates is
   accepted from the configuration.
 - Before each Git command in the checkout, its configuration must contain only
-  known, harmless settings, and it must not contain another repository. An
+  known, harmless settings. Before each command that does more than read
+  committed files, the checkout must also not contain another repository. An
   unexpected checkout is not used: refresh records a
   `GITHUB_CHECKOUT_UNTRUSTED` diagnostic and keeps existing memories, and
   publication fails.
 - Git commands in the checkout run without hooks, file-system monitors,
   symlinks, or submodules. **This includes the user's global hooks**, so a
   machine-wide commit or push scanner does not check memory publications.
-- Files are never written through a symlink in the checkout.
+- Files are never written through a symlink in the checkout. A committed symlink
+  at a path OpenMembrane writes is published as a regular file.
 - Identifiers read from local state are validated before they are used in a file
   path or as a command argument.
 
