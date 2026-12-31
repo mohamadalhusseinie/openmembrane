@@ -887,7 +887,7 @@ describe("GitHubTeamService proposal publication", () => {
       override async run(command: Command): Promise<CommandResult> {
         if (command.executable === "gh" && command.args[0] === "pr" && command.args[1] === "view") {
           this.commands.push(command);
-          return { exitCode: 0, stdout: JSON.stringify({ number: 42, url: "https://github.example.test/team/project-memory/pull/42", state: "OPEN", mergeCommit: null, closedBy: null }), stderr: "" };
+          return { exitCode: 0, stdout: JSON.stringify({ number: 42, url: "https://github.example.test/team/project-memory/pull/42", state: "OPEN", mergeCommit: null }), stderr: "" };
         }
         return super.run(command);
       }
@@ -1484,7 +1484,6 @@ function closedPullRequest(): CommandResult {
   return pullRequestView({
     state: "CLOSED",
     closedAt: "2026-09-12T12:05:00.000Z",
-    closedBy: "octocat",
   });
 }
 
@@ -1497,7 +1496,6 @@ function pullRequestView(input: {
   mergedAt?: string;
   mergeCommit?: string;
   closedAt?: string;
-  closedBy?: string;
   reviewDecision?: string | null;
 }): CommandResult {
   return {
@@ -1509,7 +1507,6 @@ function pullRequestView(input: {
       mergedAt: input.mergedAt ?? null,
       mergeCommit: input.mergeCommit === undefined ? null : { oid: input.mergeCommit },
       closedAt: input.closedAt ?? null,
-      closedBy: input.closedBy === undefined ? null : { login: input.closedBy },
       reviewDecision: input.reviewDecision ?? null,
     }),
     stderr: "",
@@ -1631,8 +1628,16 @@ function addPullRequestInspection(runner: ExpectedCommandRunner, result: Command
     "gh",
     [
       "pr", "view", "42", "--repo", "github.example.test/team/project-memory",
-      "--json", "number,url,state,mergedAt,mergeCommit,closedAt,closedBy,reviewDecision",
+      "--json", "number,url,state,mergedAt,mergeCommit,closedAt,reviewDecision",
     ],
+    result,
+  );
+}
+
+function addPullRequestCloser(runner: ExpectedCommandRunner, result: CommandResult): void {
+  runner.respond(
+    "gh",
+    ["api", "--hostname", "github.example.test", "repos/team/project-memory/issues/42", "--jq", ".closed_by.login"],
     result,
   );
 }
@@ -1934,10 +1939,15 @@ describe("GitHubTeamService refreshBeforeRetrieval", () => {
     ]));
   });
 
-  it("rejects a closed unmerged proposal with GitHub close metadata", async () => {
+  it.each([
+    ["with who closed it", { exitCode: 0, stdout: "octocat\n", stderr: "" }, "octocat"],
+    ["when GitHub does not say who closed it", { exitCode: 0, stdout: "null\n", stderr: "" }, undefined],
+    ["when the closer cannot be looked up", { exitCode: 1, stdout: "", stderr: "HTTP 502" }, undefined],
+  ])("rejects a closed unmerged proposal %s", async (_, closer, closedBy) => {
     const storageDir = await createStorageDir();
     const runner = new ExpectedCommandRunner();
     addPullRequestInspection(runner, closedPullRequest());
+    addPullRequestCloser(runner, closer);
     addFullRefreshCommands(runner, storageDir, []);
     const { service, collaborationStore } = createService(storageDir, runner);
     await collaborationStore.saveProjectConfig(githubProjectConfig(storageDir));
@@ -1945,10 +1955,9 @@ describe("GitHubTeamService refreshBeforeRetrieval", () => {
 
     await service.refreshBeforeRetrieval("project-a");
 
-    await expect(collaborationStore.getProposal("project-a", "mem_1")).resolves.toMatchObject({
-      state: "rejected",
-      review: { closedAt: "2026-09-12T12:05:00.000Z", closedBy: "octocat" },
-    });
+    const proposal = await collaborationStore.getProposal("project-a", "mem_1");
+    expect(proposal).toMatchObject({ state: "rejected", review: { closedAt: "2026-09-12T12:05:00.000Z" } });
+    expect(proposal?.review?.closedBy).toBe(closedBy);
     await expect(collaborationStore.listEvents("project-a")).resolves.toEqual(expect.arrayContaining([
       expect.objectContaining({ type: "review_closed", memoryId: "mem_1" }),
     ]));

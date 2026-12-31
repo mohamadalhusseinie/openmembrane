@@ -86,7 +86,6 @@ class MergedProposalRunner extends GitHubModeRunner {
           mergedAt: "2026-09-12T12:05:00.000Z",
           mergeCommit: { oid: "merge-sha" },
           closedAt: null,
-          closedBy: null,
           reviewDecision: null,
         }),
         stderr: "",

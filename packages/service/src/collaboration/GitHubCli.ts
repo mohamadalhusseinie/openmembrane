@@ -104,7 +104,12 @@ export class GitHubCli {
   }
 
   inspectPullRequest(repository: string, number: string): Promise<CommandResult> {
-    return this.runGh(["pr", "view", number, "--repo", repository, "--json", "number,url,state,mergedAt,mergeCommit,closedAt,closedBy,reviewDecision"]);
+    return this.runGh(["pr", "view", number, "--repo", repository, "--json", "number,url,state,mergedAt,mergeCommit,closedAt,reviewDecision"]);
+  }
+
+  /** `gh pr view` cannot report who closed a pull request, so this asks the API. */
+  pullRequestCloser(host: string, repository: string, number: string): Promise<CommandResult> {
+    return this.runGh(["api", "--hostname", host, `repos/${repository}/issues/${number}`, "--jq", ".closed_by.login"]);
   }
 
   createPullRequest(input: PullRequestInput): Promise<CommandResult> {

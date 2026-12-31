@@ -571,13 +571,18 @@ export class GitHubTeamService {
       } else if (view.state === "CLOSED") {
         const current = await this.collaborationStore.getProposal(config.projectId, proposal.memory.id);
         if (current === undefined || current.state !== "proposed" || current.review === undefined) continue;
+        // Optional detail: a failed lookup must not keep a closed proposal from being rejected.
+        const closer = timedOut || !/^\d+$/.test(current.review.id) ? undefined
+          : await this.github.pullRequestCloser(config.repository.host, `${config.repository.owner}/${config.repository.name}`, current.review.id);
+        if (closer?.errorCode === commandTimedOutErrorCode) timedOut = true;
+        const closedBy = parseLogin(closer);
         await this.collaborationStore.saveProposal({
           ...current,
           state: "rejected",
           review: {
             ...current.review,
             ...(view.closedAt === undefined ? {} : { closedAt: view.closedAt }),
-            ...(view.closedBy === undefined ? {} : { closedBy: view.closedBy }),
+            ...(closedBy === undefined ? {} : { closedBy }),
           },
           updatedAt: timestamp,
         });
@@ -1198,7 +1203,6 @@ interface PullRequestRefreshView {
   mergedAt?: string;
   mergeCommit?: string;
   closedAt?: string;
-  closedBy?: string;
   reviewDecision?: "CHANGES_REQUESTED";
 }
 
@@ -1220,11 +1224,9 @@ function parsePullRequestView(result: CommandResult): PullRequestRefreshView | u
     const pullRequest = value as Record<string, unknown>;
     if (pullRequest.state !== "OPEN" && pullRequest.state !== "CLOSED" && pullRequest.state !== "MERGED") return undefined;
     const mergeCommit = pullRequest.mergeCommit;
-    const closedBy = pullRequest.closedBy;
     if (!optionalString(pullRequest.mergedAt) ||
       !optionalString(pullRequest.closedAt) ||
       (mergeCommit !== null && !isOidObject(mergeCommit)) ||
-      (closedBy !== null && !isLoginObject(closedBy)) ||
       !optionalString(pullRequest.reviewDecision)) {
       return undefined;
     }
@@ -1233,12 +1235,16 @@ function parsePullRequestView(result: CommandResult): PullRequestRefreshView | u
       ...(typeof pullRequest.mergedAt === "string" ? { mergedAt: pullRequest.mergedAt } : {}),
       ...(isOidObject(mergeCommit) ? { mergeCommit: mergeCommit.oid } : {}),
       ...(typeof pullRequest.closedAt === "string" ? { closedAt: pullRequest.closedAt } : {}),
-      ...(isLoginObject(closedBy) ? { closedBy: closedBy.login } : {}),
       ...(pullRequest.reviewDecision === "CHANGES_REQUESTED" ? { reviewDecision: pullRequest.reviewDecision } : {}),
     };
   } catch {
     return undefined;
   }
+}
+
+function parseLogin(result: CommandResult | undefined): string | undefined {
+  const login = result !== undefined && succeeded(result) ? result.stdout.trim() : "";
+  return login !== "null" && /^[A-Za-z0-9][A-Za-z0-9_-]*(?:\[bot\])?$/.test(login) ? login : undefined;
 }
 
 function parseCommit(result: CommandResult): string | undefined {
@@ -1304,11 +1310,6 @@ function optionalString(value: unknown): boolean {
 function isOidObject(value: unknown): value is { oid: string } {
   return typeof value === "object" && value !== null && !Array.isArray(value) &&
     typeof (value as Record<string, unknown>).oid === "string";
-}
-
-function isLoginObject(value: unknown): value is { login: string } {
-  return typeof value === "object" && value !== null && !Array.isArray(value) &&
-    typeof (value as Record<string, unknown>).login === "string";
 }
 
 function pullRequestId(url: string): string {
