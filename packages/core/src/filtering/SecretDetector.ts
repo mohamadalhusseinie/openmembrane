@@ -21,7 +21,7 @@ const secretPatterns: Array<{ type: string; pattern: RegExp }> = [
     type: "private_key",
     pattern: /-----BEGIN (?:[A-Z]+ )?PRIVATE KEY(?: BLOCK)?-----(?:(?:\s|\\[nr])+[A-Za-z0-9+/]{32,}={0,2})+/gi
   },
-  { type: "aws_access_key", pattern: /\bAKIA[0-9A-Z]{16}\b/g },
+  { type: "aws_access_key", pattern: /\bA[KS]IA[0-9A-Z]{16}\b/g },
   { type: "github_token", pattern: /\bgh[pousr]_[A-Za-z0-9_]{20,}\b/g },
   { type: "github_token", pattern: /\bgithub_pat_[A-Za-z0-9_]{20,}/g },
   { type: "gitlab_token", pattern: /\bglpat-[A-Za-z0-9_-]{20,}/g },

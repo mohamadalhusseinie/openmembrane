@@ -170,6 +170,7 @@ describe("SecretDetector", () => {
       ["DB_PASSWORD=hunter2hunter2", "env_secret"],
       ["OPENAI_API_KEY: abcdefgh12345678", "env_secret"],
       ["AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG", "env_secret"],
+      ["ASIAIOSFODNN7EXAMPLE", "aws_access_key"],
       [`github_pat_${"a1B2".repeat(10)}`, "github_token"],
       [`glpat-${"a1B2".repeat(6)}`, "gitlab_token"],
       [`npm_${"a1B2".repeat(9)}`, "npm_token"],
