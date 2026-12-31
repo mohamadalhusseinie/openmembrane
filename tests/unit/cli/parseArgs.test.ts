@@ -267,6 +267,8 @@ describe("parseArgs", () => {
         ["team", "status", "--unknown"], ["team", "invalid"], ["audit", "--output", "yaml"],
         ["team", "connect", "extra"], ["team", "connect", "--timeout-ms", "0"], ["team", "connect", "--unknown"],
         ["gate", "approve"], ["gate", "approve", "mem", "--regex-flags", "i"], ["gate", "approve", "mem", "--level", "enforceable"],
+        ["gate", "approve", "mem", "--companion-paths", "docs/**", "--forbidden-imports", "lodash"],
+        ["gate", "approve", "mem", "--forbidden-imports", "lodash", "--regex-flags", "i"],
         ["gate", "revoke", "rule_1"], ["gate", "supersede", "rule_1"], ["gate", "invalid"],
         ["gate", "validate", "extra"], ["gate", "validate", "--ref", "--upload-pack=x"], ["gate", "validate", "--ref=-x"],
         ["gate", "validate", "--ref", "main", "--file", "gate.json"],
@@ -288,6 +290,12 @@ describe("parseArgs", () => {
             memoryId: "mem_1", paths: ["src/**", "apps/**"], level: "enforceable", preview: true,
             assertion: { kind: "forbidden_regex", pattern: "console\\.log", flags: "i" },
           } },
+        });
+        expect(parseArgs(argv("gate", "approve", "mem_1", "--paths", "src/**", "--companion-paths", "docs/**, CHANGELOG.md"))).toMatchObject({
+          ok: true, value: { input: { assertion: { kind: "companion_change", companionPaths: ["docs/**", "CHANGELOG.md"] } } },
+        });
+        expect(parseArgs(argv("gate", "approve", "mem_1", "--paths", "src/**", "--forbidden-imports", "lodash,./packages/storage"))).toMatchObject({
+          ok: true, value: { input: { assertion: { kind: "forbidden_import", modules: ["lodash", "./packages/storage"] } } },
         });
         expect(parseArgs(argv("gate", "revoke", "rule_1", "--reason", "Obsolete"))).toMatchObject({
           ok: true, value: { operation: "revokeKnowledgeGateRule", input: { ruleId: "rule_1", reason: "Obsolete" } },

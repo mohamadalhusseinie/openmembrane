@@ -4,6 +4,10 @@ import { SecretDetector } from "../filtering/SecretDetector";
 import { defaultMemoryPolicy } from "../policy/Policy";
 import { memoryScopes, type MemoryScope, type MemoryType } from "../types/MemoryCandidate";
 import type { MemoryEntry } from "../types/MemoryEntry";
+import {
+  assertionPathsProblem, assertionProblems, knowledgeGateAssertionKinds, normalizeAssertion, type KnowledgeGateAssertion
+} from "./Assertion";
+import { pathPatternProblem } from "./pathPattern";
 
 export const KNOWLEDGE_GATE_PATH = "openmembrane/knowledge-gate.json";
 export const KNOWLEDGE_GATE_SCHEMA_VERSION = 1;
@@ -29,15 +33,6 @@ export const knowledgeGateRuleTypes = [
   "domain_knowledge"
 ] as const satisfies readonly MemoryType[];
 export type KnowledgeGateRuleType = (typeof knowledgeGateRuleTypes)[number];
-
-export const knowledgeGateAssertionKinds = ["forbidden_regex"] as const;
-export type KnowledgeGateAssertionKind = (typeof knowledgeGateAssertionKinds)[number];
-
-export interface KnowledgeGateAssertion {
-  kind: KnowledgeGateAssertionKind;
-  pattern: string;
-  flags?: string;
-}
 
 export interface KnowledgeGateApproval {
   approvedAt: string;
@@ -109,9 +104,6 @@ type RuleFields = Pick<KnowledgeGateRule, "type" | "content" | "scope" | "paths"
 const ruleIdPattern = /^rule_[A-Za-z0-9_-]{1,64}$/;
 const memoryIdPattern = /^[A-Za-z0-9_-]{1,128}$/;
 const isoTimestampPattern = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
-const allowedRegexFlags = "imsu";
-const maxPathLength = 256;
-const maxPatternLength = 500;
 const maxReasonLength = 500;
 const secretDetector = new SecretDetector();
 
@@ -120,7 +112,6 @@ const ruleKeys = [
   "id", "revision", "status", "sourceMemoryId", "type", "content", "scope", "paths", "level",
   "assertion", "approval", "supersededBy", "history"
 ];
-const assertionKeys = ["kind", "pattern", "flags"];
 const approvalKeys = ["approvedAt", "enforcementApprovedAt"];
 const revisionKeys = ["revision", "change", "at", "reason"];
 
@@ -221,6 +212,8 @@ function validateRule(issues: Issues, raw: unknown, path: string): KnowledgeGate
   if (issues.length !== before) return undefined;
 
   const rule = raw as unknown as KnowledgeGateRule;
+  const pathsProblem = rule.assertion && assertionPathsProblem(rule.assertion, rule.paths);
+  if (pathsProblem) add(issues, `${path}.assertion`, pathsProblem);
   if (rule.level === "enforceable") {
     if (rule.assertion === undefined) add(issues, `${path}.assertion`, "Enforceable rules require a verifiable assertion.");
     if (rule.approval.enforcementApprovedAt === undefined) {
@@ -247,10 +240,7 @@ function validateAssertion(issues: Issues, raw: unknown, path: string): void {
     add(issues, path, "assertion must be an object.");
     return;
   }
-  checkKeys(issues, raw, assertionKeys, path);
-  if (!includes(knowledgeGateAssertionKinds, raw.kind)) add(issues, `${path}.kind`, `kind must be one of: ${knowledgeGateAssertionKinds.join(", ")}.`);
-  const problem = assertionProblem(raw.pattern, raw.flags);
-  if (problem) add(issues, `${path}.${problem.field}`, problem.message);
+  for (const problem of assertionProblems(raw)) add(issues, `${path}.${problem.field}`, problem.message);
 }
 
 function validateApproval(issues: Issues, raw: unknown, path: string): void {
@@ -363,11 +353,13 @@ export function approveKnowledgeGateRule(
   const assertion = options.assertion === undefined ? undefined : normalizeAssertion(options.assertion);
   if (assertion) {
     if (!includes(knowledgeGateAssertionKinds, assertion.kind)) reject(`Unsupported assertion kind ${String(assertion.kind)}.`);
-    const problem = assertionProblem(assertion.pattern, assertion.flags);
+    const [problem] = assertionProblems({ ...assertion });
     if (problem) reject(`Invalid assertion ${problem.field}: ${problem.message}`);
+    const pathsProblem = assertionPathsProblem(assertion, paths);
+    if (pathsProblem) reject(`Invalid assertion: ${pathsProblem}`);
   }
   if (level === "enforceable" && !assertion) {
-    reject("Enforceable rules require an explicit verifiable assertion (for example --forbidden-regex <pattern>).");
+    reject("Enforceable rules require an explicit verifiable assertion (--forbidden-regex, --companion-paths, or --forbidden-imports).");
   }
 
   const fields: RuleFields = {
@@ -525,28 +517,6 @@ function sameRuleFields(rule: KnowledgeGateRule, fields: RuleFields): boolean {
       === JSON.stringify(fields.assertion ?? null);
 }
 
-function normalizeAssertion(assertion: KnowledgeGateAssertion): KnowledgeGateAssertion {
-  const flags = assertion.flags ? [...assertion.flags].sort().join("") : "";
-  return { kind: assertion.kind, pattern: assertion.pattern, ...(flags ? { flags } : {}) };
-}
-
-function assertionProblem(pattern: unknown, flags: unknown): { field: "pattern" | "flags"; message: string } | undefined {
-  if (typeof pattern !== "string" || pattern.length === 0 || pattern.length > maxPatternLength) {
-    return { field: "pattern", message: `pattern must be a non-empty string of at most ${maxPatternLength} characters.` };
-  }
-  if (flags !== undefined
-    && (typeof flags !== "string" || [...flags].some((flag) => !allowedRegexFlags.includes(flag)) || new Set(flags).size !== flags.length)) {
-    return { field: "flags", message: `flags may only contain unique characters from "${allowedRegexFlags}".` };
-  }
-  try {
-    new RegExp(pattern, typeof flags === "string" ? flags : undefined);
-  } catch {
-    return { field: "pattern", message: "pattern must be a valid regular expression." };
-  }
-  if (secretDetector.containsSecretInAnyCase(pattern)) return { field: "pattern", message: "pattern appears to contain a secret or credential." };
-  return undefined;
-}
-
 function contentProblem(content: string): string | undefined {
   if (content.trim().length === 0) return "content must not be empty.";
   if (content.trim() !== content) return "content must not have leading or trailing whitespace.";
@@ -560,16 +530,6 @@ function reasonProblem(reason: string): string | undefined {
   if (trimmed.length === 0) return "reason must not be empty.";
   if (trimmed.length > maxReasonLength) return `reason must be at most ${maxReasonLength} characters.`;
   if (secretDetector.containsSecretInAnyCase(trimmed)) return "reason appears to contain a secret or credential.";
-  return undefined;
-}
-
-function pathPatternProblem(path: string): string | undefined {
-  if (path.length === 0 || path.length > maxPathLength) return `Path patterns must be 1-${maxPathLength} characters.`;
-  if (path.includes("\\")) return "Path patterns must use forward slashes.";
-  if (path.startsWith("/") || /^[A-Za-z]:/.test(path)) return "Path patterns must be repository-relative.";
-  if (path.split("/").some((segment) => segment === ".." || segment === "." || segment === "")) {
-    return "Path patterns must not contain empty, \".\" or \"..\" segments.";
-  }
   return undefined;
 }
 

@@ -2,8 +2,8 @@ import { isAbsolute } from "node:path";
 import { z } from "zod";
 import {
   bootstrapOutcomes, bootstrapRunStates, bootstrapStates, collaborationModes, collaborationReviewProviders, confidenceValues, conflictKinds,
-  diagnosticSeverities, entityKinds, evidenceFreshnessStates, knowledgeGateAssertionKinds, knowledgeGateChanges, knowledgeGateLevels,
-  knowledgeGateRuleStatuses, knowledgeGateRuleTypes, MAX_SUMMARY_LENGTH, MAX_TRANSCRIPT_LENGTH, memoryScopes,
+  diagnosticSeverities, entityKinds, evidenceFreshnessStates, knowledgeGateChanges, knowledgeGateLevels,
+  knowledgeGateRuleStatuses, knowledgeGateRuleTypes, MAX_SUMMARY_LENGTH, MAX_TRANSCRIPT_LENGTH, maxAssertionListEntries, memoryScopes,
   memoryStatuses, memoryTypes, proposalStates, recommendedActions, relationshipOrigins, relationshipStatuses,
   relationshipTypes, retryStatuses, sensitivityValues,
 } from "@openmembrane/core";
@@ -294,9 +294,11 @@ export const exportResponseSchema = z.object({
   projectId: text,
   files: z.array(z.object({ target: z.enum(exportTargets), path: text, content: z.string(), memoryCount: count })),
 });
-const knowledgeGateAssertionSchema = z.object({
-  kind: z.enum(knowledgeGateAssertionKinds), pattern: text, flags: text.optional(),
-});
+const knowledgeGateAssertionSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("forbidden_regex"), pattern: text, flags: text.optional() }),
+  z.object({ kind: z.literal("companion_change"), companionPaths: z.array(text).max(maxAssertionListEntries) }),
+  z.object({ kind: z.literal("forbidden_import"), modules: z.array(text).max(maxAssertionListEntries) }),
+]);
 export const knowledgeGateRuleSchema = z.object({
   id: text, revision: z.number().int().positive(), status: z.enum(knowledgeGateRuleStatuses), sourceMemoryId: text,
   type: z.enum(knowledgeGateRuleTypes), content: text, scope: z.enum(memoryScopes), paths: z.array(text),

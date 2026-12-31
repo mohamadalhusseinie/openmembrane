@@ -291,7 +291,7 @@ function parseManagement(args: readonly string[]): ParseResult {
     "bootstrap accept": { name: "decideRepositoryBootstrap", flags: ["consent-token", "selection-token", "files", "budget", "source", "confirm-expanded-budget", "lookup-pull-requests"] },
     "bootstrap decline": { name: "decideRepositoryBootstrap" },
     "bootstrap retry": { name: "decideRepositoryBootstrap", flags: ["consent-token", "selection-token", "files", "budget", "source", "confirm-expanded-budget", "lookup-pull-requests"] },
-    "gate approve": { name: "approveKnowledgeGateRule", id: "memoryId", flags: ["paths", "enforceable", "forbidden-regex", "regex-flags", "preview"] },
+    "gate approve": { name: "approveKnowledgeGateRule", id: "memoryId", flags: ["paths", "enforceable", "forbidden-regex", "regex-flags", "companion-paths", "forbidden-imports", "preview"] },
     "gate revoke": { name: "revokeKnowledgeGateRule", id: "ruleId", flags: ["reason", "preview"] },
     "gate supersede": { name: "supersedeKnowledgeGateRule", id: "ruleId", flags: ["replacement-id", "reason", "preview"] },
   };
@@ -327,17 +327,22 @@ function parseManagement(args: readonly string[]): ParseResult {
     };
     for (const flag of operation.flags ?? []) {
       const value = values[flag];
-      if (value === undefined || ["host", "owner", "repo", "enforceable", "forbidden-regex", "regex-flags"].includes(flag)) continue;
+      if (value === undefined || ["host", "owner", "repo", "enforceable", "forbidden-regex", "regex-flags", "companion-paths", "forbidden-imports"].includes(flag)) continue;
       input[fields[flag] ?? flag] = flag === "limit" || flag === "stale-after-months"
         ? Number(value) : (flag === "tags" || flag === "targets" || flag === "files" || flag === "paths") && typeof value === "string"
-          ? value.split(",").map((item) => item.trim()).filter(Boolean) : value;
+          ? splitList(value) : value;
     }
     if (operation.name === "approveKnowledgeGateRule") {
       const pattern = values["forbidden-regex"];
       const flags = values["regex-flags"];
       if (flags !== undefined && pattern === undefined) return { ok: false, error: "--regex-flags requires --forbidden-regex." };
+      if ([pattern, values["companion-paths"], values["forbidden-imports"]].filter((value) => value !== undefined).length > 1) {
+        return { ok: false, error: "Use only one of --forbidden-regex, --companion-paths, or --forbidden-imports." };
+      }
       if (values.enforceable === true) input.level = "enforceable";
       if (pattern !== undefined) input.assertion = { kind: "forbidden_regex", pattern, ...(flags !== undefined ? { flags } : {}) };
+      if (typeof values["companion-paths"] === "string") input.assertion = { kind: "companion_change", companionPaths: splitList(values["companion-paths"]) };
+      if (typeof values["forbidden-imports"] === "string") input.assertion = { kind: "forbidden_import", modules: splitList(values["forbidden-imports"]) };
     }
     if (operation.name === "configureGitHubTeamMode") {
       input.repository = { host: values.host ?? "github.com", owner: values.owner, name: values.repo };
@@ -357,6 +362,10 @@ function parseManagement(args: readonly string[]): ParseResult {
     if (error instanceof TypeError) return { ok: false, error: error.message };
     throw error;
   }
+}
+
+function splitList(value: string): string[] {
+  return value.split(",").map((item) => item.trim()).filter(Boolean);
 }
 
 function missingBootstrapConsent(key: string, values: Record<string, unknown>): string | undefined {
@@ -449,9 +458,13 @@ Team connect options:
 
 Knowledge gate options:
   --paths <a,b>             gate approve: repo-relative path globs the rule applies to
-  --enforceable             gate approve: approve as enforceable (requires --forbidden-regex)
+  --enforceable             gate approve: approve as enforceable (requires one assertion option)
   --forbidden-regex <re>    gate approve: verifiable assertion; matching changes fail
   --regex-flags <flags>     gate approve: regex flags from "imsu"
+  --companion-paths <a,b>   gate approve: verifiable assertion; changes under --paths must also
+                            change one of these paths
+  --forbidden-imports <a,b> gate approve: verifiable assertion; JS/TS files under --paths must not
+                            add imports of these modules
   --reason <text>           gate revoke (required) or gate supersede
   --replacement-id <id>     gate supersede: replacement rule ID (required)
   --preview                 gate approve | revoke | supersede: show the snapshot without writing
