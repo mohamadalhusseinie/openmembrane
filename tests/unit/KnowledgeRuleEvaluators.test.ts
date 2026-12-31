@@ -143,6 +143,7 @@ describe("forbidden_import evaluator", () => {
     ["re-export", ["export { debounce as wait } from \"lodash\";"]],
     ["star re-export", ["export * as _ from \"lodash\";"]],
     ["require", ["const _ = require(\"lodash\");"]],
+    ["optional require", ["const _ = require?.(\"lodash\");"]],
     ["import-equals", ["import _ = require(\"lodash\");"]],
     ["dynamic import", ["const _ = await import(`lodash`);"]],
     ["dynamic import in a template substitution", ["const s = `${await import(\"lodash\")}`;"]],
@@ -188,6 +189,7 @@ describe("forbidden_import evaluator", () => {
 
   it.each<[string, ChangedFile, string]>([
     ["computed module name", created(file, ["await import(name);"]), "ambiguous_import"],
+    ["computed module name in an optional require", created(file, ["require?.(name);"]), "ambiguous_import"],
     ["interpolated module name", created(file, ["require(`lodash/${name}`);"]), "ambiguous_import"],
     ["escaped module name", created(file, ["import _ from \"lod\\u0061sh\";"]), "ambiguous_import"],
     ["hunk that may start inside a comment", edited(file, ["+import _ from \"lodash\";", " */", " const a = 1;"]), "ambiguous_import"],

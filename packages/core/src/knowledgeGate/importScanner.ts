@@ -299,16 +299,17 @@ function findImports(tokens: readonly Token[], completeStart: boolean): Found[] 
     const next = tokens[index + 1];
     const sameLine = previous !== undefined && previous.line === token.line;
 
-    if ((token.text === "import" || token.text === "require") && isPunctuation(next, "(")) {
-      const argument = tokens[index + 2];
+    const open = token.text === "require" && isPunctuation(next, "?.") ? index + 2 : index + 1;
+    if ((token.text === "import" || token.text === "require") && isPunctuation(tokens[open], "(")) {
+      const argument = tokens[open + 1];
       if (!argument || isPunctuation(argument, ")")) return;
-      const after = tokens[index + 3];
+      const after = tokens[open + 2];
       const certain = !isPunctuation(previous, ">")
         && !(sameLine && previous.kind === "word" && !expressionKeywords.has(previous.text));
       if ((argument.kind === "string" || argument.kind === "template") && (!after || isPunctuation(after, ")", ","))) {
-        report(index + 2, certain && after !== undefined);
-      } else if (!isDeclaration(tokens, index, partners)) {
-        report(index + 2, false, false);
+        report(open + 1, certain && after !== undefined);
+      } else if (!isDeclaration(tokens, open, partners)) {
+        report(open + 1, false, false);
       }
       return;
     }
@@ -336,12 +337,12 @@ function findImports(tokens: readonly Token[], completeStart: boolean): Found[] 
 }
 
 /** `import(path: string)` and `require(id) {` declare a function of that name instead of calling it. */
-function isDeclaration(tokens: readonly Token[], index: number, partners: readonly (number | undefined)[]): boolean {
-  if (tokens[index + 2]?.kind === "word") {
-    const after = tokens[index + 3];
-    if (isPunctuation(after, ":") || (isPunctuation(after, "?") && isPunctuation(tokens[index + 4], ":"))) return true;
+function isDeclaration(tokens: readonly Token[], open: number, partners: readonly (number | undefined)[]): boolean {
+  if (tokens[open + 1]?.kind === "word") {
+    const after = tokens[open + 2];
+    if (isPunctuation(after, ":") || (isPunctuation(after, "?") && isPunctuation(tokens[open + 3], ":"))) return true;
   }
-  const close = partners[index + 1];
+  const close = partners[open];
   if (close === undefined) return false;
   const body = tokens[close + 1];
   return isPunctuation(body, "{") && body?.line === tokens[close]?.line;

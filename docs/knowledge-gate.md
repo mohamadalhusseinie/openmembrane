@@ -135,7 +135,7 @@ The rule's `paths` select the importing files.
   relative specifiers that resolve to that path or below it. Omit the file
   extension and a trailing `/index`.
 - Static imports (including type-only), `export … from`, `import x = require()`,
-  `require()`, and dynamic `import()` are recognized. Text inside strings and
+  `require()`, `require?.()`, and dynamic `import()` are recognized. Text inside strings and
   comments is not an import.
 - Only a specifier on an *added* line counts, so existing and removed imports
   never violate the rule. The line-level finding names the matched pattern.
@@ -152,7 +152,8 @@ comment or template literal that both opens and closes outside the hunk, so
 supply more diff context (for example `git diff -U50`) when a rule cannot be
 evaluated. JSX text is not parsed. Path aliases and the `node:` prefix are
 matched as written. `package.json`, `require.resolve`, `createRequire`, and an
-aliased `require` are not inspected. It catches ordinary mistakes and is not a
+aliased, parenthesized, or type-annotated `require` (`(require)("x")`,
+`require!("x")`, `require<T>("x")`) are not inspected. It catches ordinary mistakes and is not a
 defence against deliberate evasion.
 
 ## Privacy
