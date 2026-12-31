@@ -93,6 +93,24 @@ function checkpoint(projectId: string): CollaborationCheckpoint {
 }
 
 describe("JsonCollaborationStore", () => {
+  it("refuses proposal and project IDs that leave the collaboration directory", async () => {
+    const store = new JsonCollaborationStore(await createBaseDir());
+    const unsafe = proposal("project-a");
+
+    await expect(store.saveProposal({ ...unsafe, memory: { ...unsafe.memory, id: "../../escape" } }))
+      .rejects.toMatchObject({ code: "STORAGE_ERROR" });
+    await expect(store.getProposal("project-a", "../../escape")).rejects.toMatchObject({ code: "STORAGE_ERROR" });
+    await expect(store.saveProjectConfig(config("../../../escape"))).rejects.toMatchObject({ code: "STORAGE_ERROR" });
+  });
+
+  it("keeps supporting project IDs that contain a slash", async () => {
+    const store = new JsonCollaborationStore(await createBaseDir());
+
+    await store.saveProposal(proposal("org/repo"));
+
+    await expect(store.getProposal("org/repo", "mem_1")).resolves.toEqual(proposal("org/repo"));
+  });
+
   it("round-trips a project configuration without persisting a credential", async () => {
     const baseDir = await createBaseDir();
     const store = new JsonCollaborationStore(baseDir);

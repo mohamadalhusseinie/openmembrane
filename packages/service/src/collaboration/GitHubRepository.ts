@@ -210,6 +210,13 @@ function validateMemoryFile(
   if (!isSharedMemoryEntry(entry)) {
     return { kind: "quarantined", reason: "Remote record has an invalid format." };
   }
+  // JSON quoting and escapes can hide a secret from the scan of the serialized record above.
+  if (stringValues(entry).some((value) => secretDetector.containsSecret(value))) {
+    return { kind: "quarantined", reason: "Remote record contains secret material." };
+  }
+  if (!isSafeMemoryId(entry.id as string) || (entry.supersededBy !== undefined && !isSafeMemoryId(entry.supersededBy as string))) {
+    return { kind: "quarantined", reason: "Remote record has an unsafe memory ID." };
+  }
   if (entry.projectId !== projectId) {
     return { kind: "quarantined", reason: "Project ID does not match the configured project." };
   }
@@ -237,6 +244,16 @@ function assertSafeSharedMemoryEntry(entry: SharedMemoryEntry): void {
   if (validation.kind === "quarantined") {
     throw new Error(validation.reason);
   }
+}
+
+/** Memory IDs become file names on every teammate's machine, so path syntax and Windows device names are refused. */
+export function isSafeMemoryId(id: string): boolean {
+  return /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id) &&
+    !/^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i.test(id);
+}
+
+function stringValues(entry: Record<string, unknown>): string[] {
+  return Object.values(entry).flat().filter((value): value is string => typeof value === "string");
 }
 
 function memoryFilePath(id: string): string {

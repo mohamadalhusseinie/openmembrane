@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -711,6 +711,85 @@ describe("GitHubTeamService.configure", () => {
 
     await expect(service.configure(configureInput())).resolves.toMatchObject({ kind: "configured" });
     expect(runner.commands.filter((command) => command.executable === "git" && command.args[0] === "clone")).toHaveLength(1);
+  });
+});
+
+describe("GitHubTeamService untrusted local state", () => {
+  async function setup() {
+    const root = await mkdtemp(join(tmpdir(), "openmembrane-untrusted-"));
+    tempDirs.push(root);
+    const storageDir = join(root, "store");
+    const outside = join(root, "outside");
+    await mkdir(outside);
+    return { storageDir, outside, config: githubProjectConfig(storageDir) };
+  }
+
+  it("ignores a stored checkout path outside local storage", async () => {
+    const { storageDir, outside, config } = await setup();
+    const runner: CommandRunner & { commands: Command[] } = {
+      commands: [],
+      async run(command) { this.commands.push(command); return { exitCode: 1, stdout: "", stderr: "" }; },
+    };
+    const { service, collaborationStore } = createService(storageDir, runner);
+    await collaborationStore.saveProjectConfig({ ...config, checkoutPath: outside });
+    await service.refreshBeforeRetrieval("project-a");
+    expect(runner.commands.map((command) => command.args[1])).toEqual([config.checkoutPath]);
+  });
+
+  it("reports an untrusted checkout once and keeps local retrieval working", async () => {
+    const { storageDir, config } = await setup();
+    const { service, collaborationStore, diagnostics } = createService(storageDir, {
+      run: async () => ({ exitCode: -1, stdout: "", stderr: "", errorCode: "UNTRUSTED_CHECKOUT" }),
+    });
+    await collaborationStore.saveProjectConfig(config);
+    await service.refreshBeforeRetrieval("project-a");
+    await service.refreshBeforeRetrieval("project-a");
+    expect(diagnostics.events.map((event) => event.code)).toEqual(["GITHUB_CHECKOUT_UNTRUSTED"]);
+  });
+
+  it("does not pass a stored checkpoint that is not a commit to Git", async () => {
+    const { storageDir, config } = await setup();
+    const commands: Command[] = [];
+    const { service, collaborationStore } = createService(storageDir, {
+      async run(command) {
+        commands.push(command);
+        if (command.args[2] === "fetch") return success();
+        if (command.args[2] === "rev-parse") return { exitCode: 0, stdout: `${"a".repeat(40)}\n`, stderr: "" };
+        return { exitCode: 1, stdout: "", stderr: "" };
+      },
+    });
+    await collaborationStore.saveProjectConfig(config);
+    await collaborationStore.saveCheckpoint({ projectId: "project-a", defaultBranchCommit: "--output=stolen", syncedAt: configuredAt });
+    await service.refreshBeforeRetrieval("project-a");
+    expect(commands.some((command) => command.args[2] === "show")).toBe(true);
+    expect(commands.some((command) => command.args.includes("--output=stolen"))).toBe(false);
+  });
+
+  it("does not write through a linked memories directory", async () => {
+    const { storageDir, outside, config } = await setup();
+    await mkdir(join(config.checkoutPath, ".openmembrane"), { recursive: true });
+    await symlink(outside, join(config.checkoutPath, ".openmembrane", "memories"), "junction");
+    const { service, collaborationStore } = createService(storageDir, new PublicationRunner(config.checkoutPath));
+    await collaborationStore.saveProjectConfig(config);
+    expect(await service.publishAcceptedMemory(acceptedMemory())).toMatchObject({ kind: "retry_scheduled" });
+    expect(await readdir(outside)).toEqual([]);
+  });
+
+  it("replaces a linked memory file instead of its target", async (context) => {
+    const { storageDir, outside, config } = await setup();
+    const target = join(outside, "target.txt");
+    await writeFile(target, "unchanged");
+    const memories = join(config.checkoutPath, ".openmembrane", "memories");
+    await mkdir(memories, { recursive: true });
+    try {
+      await symlink(target, join(memories, "mem_1.json"), "file");
+    } catch {
+      context.skip(); // Creating file symlinks needs extra rights on Windows.
+    }
+    const { service, collaborationStore } = createService(storageDir, new PublicationRunner(config.checkoutPath));
+    await collaborationStore.saveProjectConfig(config);
+    expect(await service.publishAcceptedMemory(acceptedMemory())).toMatchObject({ kind: "published" });
+    expect(await readFile(target, "utf8")).toBe("unchanged");
   });
 });
 

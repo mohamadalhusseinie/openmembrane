@@ -1,5 +1,5 @@
-import { mkdir, rm, stat, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { lstat, mkdir, rm, stat } from "node:fs/promises";
+import { basename, dirname, join, resolve } from "node:path";
 import type {
   CollaborationProjectConfig,
   CollaborationProposal,
@@ -13,16 +13,18 @@ import type {
 } from "@openmembrane/core";
 import { normalizeOpenMembraneError, OpenMembraneError } from "@openmembrane/core";
 import { createId, nowIso } from "@openmembrane/shared";
+import { ensureRealDirectory, replaceFile } from "./checkoutSafety";
 import {
   createManifestFile,
   createMemoryFile,
   createProjectFile,
+  isSafeMemoryId,
   sharedMemoryContentHash,
   validateManifestFile,
   validateMemoryFiles,
   validateProjectFile,
 } from "./GitHubRepository";
-import { GitHubCli, type CommandResult, type GitHubPullRequestView, type GitHubRepositoryView } from "./GitHubCli";
+import { GitHubCli, untrustedCheckoutErrorCode, type CommandResult, type GitHubPullRequestView, type GitHubRepositoryView } from "./GitHubCli";
 import {
   githubTeamHost,
   inspectGitHubTeamOnboarding,
@@ -102,6 +104,7 @@ export class GitHubTeamService {
   private readonly refreshInferredRelationships: ((projectId: string) => Promise<Relationship[]>) | undefined;
   private readonly now: () => string;
   private readonly projectOperations = new Map<string, Promise<void>>();
+  private readonly reportedUntrustedCheckouts = new Set<string>();
 
   constructor(options: GitHubTeamServiceOptions) {
     this.collaborationStore = options.collaborationStore;
@@ -148,23 +151,31 @@ export class GitHubTeamService {
     const validation = await validateGitHubRepository(this.github, projectId, input.repository);
     if (validation.kind === "invalid") return this.reject(projectId, validation.code, validation.message, operation);
 
-    const current = await this.collaborationStore.getProjectConfig(projectId);
-    const connected = current?.mode === "github_team" ? current : undefined;
+    const connected = await this.connectedProjectConfig(projectId);
     const selected = validation.repository;
     if (connected && sameRepository(connected.repository, selected)) {
       const initialized = validation.state === "initialized";
-      if (connected.repositoryInitialized === initialized && connected.repository.defaultBranch === selected.defaultBranch) {
+      const usable = await this.hasMatchingCheckout(connected.checkoutPath, repositoryUrl(connected.repository));
+      if (usable && connected.repositoryInitialized === initialized && connected.repository.defaultBranch === selected.defaultBranch) {
         return { kind: "unchanged", config: connected };
       }
+      const checkoutPath = usable ? connected.checkoutPath : await this.availableCheckoutPath(projectId, repositoryUrl(selected));
       // A teammate may have initialized the repository (or changed its default branch) since it was connected.
-      if (initialized) await this.github.fetchDefaultBranch(connected.checkoutPath, selected.defaultBranch);
+      if (usable && initialized) await this.github.fetchDefaultBranch(checkoutPath, selected.defaultBranch);
       const refreshed = await this.prepareProject(
         { projectId, repository: { host: githubTeamHost, owner: selected.owner, name: selected.name } },
-        connected.checkoutPath,
+        checkoutPath,
         operation,
       );
-      if (refreshed.kind === "rejected") return refreshed;
+      if (refreshed.kind === "rejected") {
+        if (checkoutPath !== connected.checkoutPath && checkoutPath !== collaborationCheckoutPath(this.storageDir, projectId)) {
+          await this.removeCheckout(projectId, checkoutPath);
+        }
+        return refreshed;
+      }
       const config = await this.collaborationStore.saveProjectConfig({ ...refreshed.config, createdAt: connected.createdAt });
+      this.reportedUntrustedCheckouts.delete(projectId);
+      if (connected.checkoutPath !== checkoutPath) await this.removeCheckout(projectId, connected.checkoutPath);
       return { kind: "unchanged", config };
     }
     if (connected) {
@@ -195,7 +206,7 @@ export class GitHubTeamService {
     );
     if (result.kind === "rejected") {
       if (checkoutPath !== connected?.checkoutPath && checkoutPath !== collaborationCheckoutPath(this.storageDir, projectId)) {
-        await rm(checkoutPath, { recursive: true, force: true }).catch(() => undefined);
+        await this.removeCheckout(projectId, checkoutPath);
       }
       return result;
     }
@@ -204,9 +215,33 @@ export class GitHubTeamService {
     if (connected) await this.detachImportedMemories(projectId);
     const config = await this.collaborationStore.saveProjectConfig(result.config);
     if (connected && connected.checkoutPath !== checkoutPath) {
-      await rm(connected.checkoutPath, { recursive: true, force: true }).catch(() => undefined);
+      await this.removeCheckout(projectId, connected.checkoutPath);
     }
     return { kind: "connected", config };
+  }
+
+  // The stored checkout path arrives with the project directory, so only its name is used, and only if it is one that
+  // OpenMembrane generates. This also keeps a moved project working.
+  private async connectedProjectConfig(projectId: string): Promise<CollaborationProjectConfig | undefined> {
+    const config = await this.collaborationStore.getProjectConfig(projectId);
+    if (config?.mode !== "github_team") return undefined;
+    const defaultPath = collaborationCheckoutPath(this.storageDir, projectId);
+    const name = basename(config.checkoutPath);
+    const generated = name.startsWith(`${basename(defaultPath)}.`) &&
+      /^checkout_[A-Za-z0-9-]+$/.test(name.slice(basename(defaultPath).length + 1));
+    return { ...config, checkoutPath: generated ? join(dirname(defaultPath), name) : defaultPath };
+  }
+
+  private async removeCheckout(projectId: string, checkoutPath: string): Promise<void> {
+    try {
+      // A symlinked parent would move the recursive removal outside local storage.
+      for (let parent = dirname(collaborationCheckoutPath(this.storageDir, projectId)); parent !== resolve(this.storageDir); parent = dirname(parent)) {
+        if (!(await lstat(parent)).isDirectory() || parent === dirname(parent)) return;
+      }
+      await rm(checkoutPath, { recursive: true, force: true });
+    } catch {
+      // A leftover checkout is unused and harmless.
+    }
   }
 
   // Memories imported from the previous repository must not keep serving retrieval after a replacement.
@@ -364,18 +399,23 @@ export class GitHubTeamService {
   }
 
   private async refreshProjectBeforeRetrieval(projectId: string): Promise<void> {
-    const config = await this.collaborationStore.getProjectConfig(projectId);
-    if (config === undefined || config.mode !== "github_team") return;
+    const config = await this.connectedProjectConfig(projectId);
+    if (config === undefined) return;
 
     const proposals = await this.collaborationStore.listProposals(projectId);
 
     const fetched = await this.github.fetchDefaultBranch(config.checkoutPath, config.repository.defaultBranch);
-    if (!succeeded(fetched)) return;
+    if (!succeeded(fetched)) {
+      if (fetched.errorCode === untrustedCheckoutErrorCode) await this.recordUntrustedCheckout(projectId);
+      return;
+    }
     const commitResult = await this.github.defaultBranchCommit(config.checkoutPath, config.repository.defaultBranch);
     const commit = parseCommit(commitResult);
     if (commit === undefined) return;
 
-    const checkpoint = await this.collaborationStore.getCheckpoint(projectId);
+    const storedCheckpoint = await this.collaborationStore.getCheckpoint(projectId);
+    // The stored commit becomes a Git argument, so anything else (such as an option) forces a full import instead.
+    const checkpoint = isCommit(storedCheckpoint?.defaultBranchCommit) ? storedCheckpoint : undefined;
     if (checkpoint?.defaultBranchCommit === commit) {
       await this.refreshProposalReviews(config, proposals, new Set(await this.memoryStore.list(projectId).then((memories) => memories.map((memory) => memory.id))));
       return;
@@ -417,8 +457,7 @@ export class GitHubTeamService {
   }
 
   private async retryProjectPublications(projectId: string): Promise<void> {
-    const config = await this.collaborationStore.getProjectConfig(projectId);
-    if (config === undefined || config.mode !== "github_team") return;
+    if (await this.connectedProjectConfig(projectId) === undefined) return;
 
     const now = this.now();
     const proposals = await this.collaborationStore.listProposals(projectId);
@@ -612,8 +651,8 @@ export class GitHubTeamService {
       return { kind: "rejected", code: "GITHUB_MEMORY_INVALID", message: "The accepted memory cannot be published safely." };
     }
 
-    const config = await this.collaborationStore.getProjectConfig(projectId);
-    if (config === undefined || config.mode !== "github_team") {
+    const config = await this.connectedProjectConfig(projectId);
+    if (config === undefined) {
       return { kind: "rejected", code: "GITHUB_TEAM_NOT_CONFIGURED", message: "GitHub Team mode is not configured for this project." };
     }
 
@@ -750,6 +789,7 @@ export class GitHubTeamService {
   ): Promise<void> {
     const defaultMemories = await this.defaultBranchMemories(config, memory.id);
     const removedIds = new Set(operation === "remove" ? [memory.id] : removalMemoryIds);
+    if (![...removedIds].every(isSafeMemoryId)) throw new Error("A removed memory has an unsafe ID.");
     const manifestFile = createManifestFile({
       projectId: memory.projectId,
       defaultBranch: config.repository.defaultBranch,
@@ -758,16 +798,18 @@ export class GitHubTeamService {
         : [...defaultMemories.filter((entry) => entry.id !== memory.id && !removedIds.has(entry.id)), memory],
       generatedAt: this.now(),
     });
-    await mkdir(resolve(config.checkoutPath, ".openmembrane", "memories"), { recursive: true });
-    const memoryPath = join(config.checkoutPath, ".openmembrane", "memories", `${memory.id}.json`);
+    await mkdir(dirname(config.checkoutPath), { recursive: true });
+    await ensureRealDirectory(config.checkoutPath);
+    await ensureRealDirectory(join(config.checkoutPath, ".openmembrane"));
+    await ensureRealDirectory(join(config.checkoutPath, ".openmembrane", "memories"));
     if (operation !== "remove") {
       const memoryFile = createMemoryFile(memory);
-      await writeFile(join(config.checkoutPath, memoryFile.path), memoryFile.content, "utf8");
+      await replaceFile(join(config.checkoutPath, memoryFile.path), memoryFile.content);
     }
     for (const id of removedIds) {
       await rm(join(config.checkoutPath, ".openmembrane", "memories", `${id}.json`), { force: true });
     }
-    await writeFile(join(config.checkoutPath, manifestFile.path), manifestFile.content, "utf8");
+    await replaceFile(join(config.checkoutPath, manifestFile.path), manifestFile.content);
   }
 
   private async ensureDefaultBranch(config: CollaborationProjectConfig): Promise<void> {
@@ -783,8 +825,10 @@ export class GitHubTeamService {
 
     await this.runPublicationCommand(this.github.checkoutOrphanBranch(config.checkoutPath, config.repository.defaultBranch));
     const metadata = createProjectFile({ projectId: config.projectId, defaultBranch: config.repository.defaultBranch });
-    await mkdir(resolve(config.checkoutPath, ".openmembrane"), { recursive: true });
-    await writeFile(join(config.checkoutPath, metadata.path), metadata.content, "utf8");
+    await mkdir(dirname(config.checkoutPath), { recursive: true });
+    await ensureRealDirectory(config.checkoutPath);
+    await ensureRealDirectory(join(config.checkoutPath, ".openmembrane"));
+    await replaceFile(join(config.checkoutPath, metadata.path), metadata.content);
     await this.runPublicationCommand(this.github.addOpenMembraneFiles(config.checkoutPath));
     await this.runPublicationCommand(this.github.commit(config.checkoutPath, "memory: initialize OpenMembrane"));
     await this.runPublicationCommand(this.github.pushBranch(config.checkoutPath, config.repository.defaultBranch));
@@ -887,6 +931,25 @@ export class GitHubTeamService {
       });
     } catch {
       // Diagnostic-storage failure must not discard durable retry state.
+    }
+  }
+
+  private async recordUntrustedCheckout(projectId: string): Promise<void> {
+    if (this.reportedUntrustedCheckouts.has(projectId)) return;
+    this.reportedUntrustedCheckouts.add(projectId);
+    try {
+      await this.diagnosticsLogStore.append({
+        id: createId("diag"),
+        projectId,
+        severity: "error",
+        code: "GITHUB_CHECKOUT_UNTRUSTED",
+        message: "The shared-memory checkout contains unexpected Git settings or files and was not used. Reconnect GitHub Team to create a new checkout.",
+        operation: "refresh_github_memory",
+        source: "adapter",
+        createdAt: this.now(),
+      });
+    } catch {
+      // Diagnostic-storage failure must not block retrieval of local memories.
     }
   }
 
@@ -1038,7 +1101,11 @@ function parsePullRequestView(result: CommandResult): PullRequestRefreshView | u
 
 function parseCommit(result: CommandResult): string | undefined {
   const commit = succeeded(result) ? result.stdout.trim() : "";
-  return /^[0-9a-f]{7,64}$/i.test(commit) ? commit : undefined;
+  return isCommit(commit) ? commit : undefined;
+}
+
+function isCommit(value: string | undefined): value is string {
+  return value !== undefined && /^[0-9a-f]{7,64}$/i.test(value);
 }
 
 function parseChangedFiles(result: CommandResult): { manifestChanged: boolean; memoryPaths: Set<string> } | undefined {
@@ -1108,7 +1175,7 @@ function pullRequestId(url: string): string {
 
 // Proposal records outlive repository replacement; a stored pull request number is meaningful only in its own repository.
 function reviewBelongsTo(review: CollaborationReview, repository: ConfigureGitHubTeamInput["repository"]): boolean {
-  return review.url.toLowerCase().startsWith(`${repositoryUrl(repository)}/pull/`.toLowerCase());
+  return /^\d+$/.test(review.id) && review.url.toLowerCase().startsWith(`${repositoryUrl(repository)}/pull/`.toLowerCase());
 }
 
 function withoutForeignReview(

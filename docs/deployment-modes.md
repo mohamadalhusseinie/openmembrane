@@ -67,7 +67,8 @@ creates repositories:
    replacement; later publications open new pull requests in the new
    repository. Reconnecting the same
    repository refreshes its initialization state
-   and default branch.
+   and default branch, and replaces a local checkout that is missing or refused
+   as untrusted. Git hooks, including global ones, do not run in this checkout.
 5. Status: the flow reports **Connected** only after a fresh status read
    confirms GitHub Team mode with the selected repository; otherwise it
    reports the connection as unverified and asks you to check
