@@ -21,6 +21,8 @@ export class AnthropicInvariantReviewer implements InvariantReviewer {
   }
 
   async review(request: InvariantReviewRequest, options: { signal: AbortSignal }): Promise<string> {
+    // The SDK then prints complete requests and responses, and offers no way to turn that off per client.
+    if (process.env.DEBUG === "true") throw new Error("Advisory review is unavailable while DEBUG=true makes the Anthropic SDK log requests.");
     const response = await this.client.messages.create({
       model: this.config.model,
       max_tokens: 4096,

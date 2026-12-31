@@ -14,7 +14,8 @@ export interface PreparedAdvisoryReview {
   omittedPaths: string[];
 }
 
-const sensitivePath = /(?:^|\/)(?:\.env[^/]*|\.npmrc|\.netrc|\.pypirc|id_(?:rsa|dsa|ecdsa|ed25519)[^/]*|[^/]*\.(?:pem|key|p12|pfx|jks|keystore)|[^/]*(?:credential|secret|private[-_]?key)[^/]*)$/i;
+/** Matches any part of a path, so files inside a folder such as `secrets/` are covered too. */
+const sensitivePath = /(?:^|\/)(?:\.env[^/]*|\.npmrc|\.netrc|\.pypirc|id_(?:rsa|dsa|ecdsa|ed25519)[^/]*|[^/]*\.(?:pem|key|p12|pfx|jks|keystore)|[^/]*(?:credential|secret|private[-_]?key)[^/]*)(?:\/|$)/i;
 const keyBegin = /-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----/i;
 const keyEnd = /-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----/i;
 /** Key material whose delimiters may lie outside the hunk. */

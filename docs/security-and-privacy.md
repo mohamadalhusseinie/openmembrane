@@ -170,7 +170,7 @@ available only as an internal API; no CLI command or setting enables it. The
 its own explicit opt-in, reviewer, and API key. A configured extraction provider
 does not enable it. When enabled, approved advisory rule text and redacted diffs
 of the files it applies to leave the machine. Credential-bearing rules and files
-with sensitive names are never sent, and confidential rules are excluded by
+with a sensitive file or folder name are never sent, and confidential rules are excluded by
 default. Redaction is pattern-based and cannot recognize every secret. Prompts,
 raw responses, and provider error text are not stored, and suggestions cannot
 affect enforcement. See

@@ -482,9 +482,9 @@ and:
 Before sending, credentials the secret detector recognizes are replaced with
 `[REDACTED:...]`, including private keys that span lines or are cut off by the
 hunk, and long encoded lines. Detection is pattern-based, so an unrecognized
-secret in the diff can still be sent. Not sent: files with sensitive
-names (such as `.env*`, `*.pem`, or names containing `secret` or `credential`),
-other files and rules, source memory IDs, path patterns, approval history, and
+secret in the diff can still be sent. Not sent: files whose
+current or previous path has a sensitive part (such as `.env*`, `*.pem`, or a
+file or folder name containing `secret` or `credential`), other files and rules, source memory IDs, path patterns, approval history, and
 commit revisions. Rules that contain a credential are never sent. Rules the
 memory classifier considers confidential (for example security rules, or text
 mentioning customers or tokens) are withheld unless `includeConfidentialRules`
@@ -501,8 +501,9 @@ suggestions become `warning` findings from the `advisory_model_review`
 evaluator; a removed-line citation is attached to the file, because findings
 address only added lines. `onReview` receives the exact citation, confidence,
 rule revision, and counts of discarded suggestions. A rationale that repeats
-source, resembles a credential, or contains a link or hidden characters is
-replaced. Treat remaining rationale text as untrusted and escape it when
+a line, a longer fragment, or an expression such as `input.amount` from the diff,
+resembles a credential, or contains a link or hidden characters is replaced.
+Single identifiers can remain. Treat remaining rationale text as untrusted and escape it when
 rendering.
 
 Diff text can try to manipulate the model. It is passed as JSON data separate
@@ -515,6 +516,7 @@ suggestions is `unable_to_evaluate`, never `compliant`:
 | `review_no_suggestions` | The model reported no concern. This is not verification. |
 | `review_low_confidence`, `review_invalid_citation` | Every suggestion was discarded. |
 | `review_invalid_output` | The response did not match the schema. |
+| `review_not_enabled` | The evaluator was called without consent, or for an enforceable rule or typed assertion. |
 | `review_provider_unavailable` | Review is enabled without a reviewer. |
 | `review_timeout`, `review_rate_limited`, `review_unsupported_capability`, `review_provider_error` | The request failed. |
 | `review_rule_withheld`, `review_files_withheld` | Privacy rules prevented the request. |
@@ -525,7 +527,10 @@ Defaults are a 30-second timeout, 60,000 serialized diff characters per
 request, and 20 requests per evaluator instance; create one instance per
 evaluation. Files that do not fit are omitted whole and, like withheld files,
 listed in `unevaluatedPaths`. OpenMembrane does not store or log prompts, raw
-responses, or provider error text. The provider's own retention policy applies
+responses, or provider error text, and the reviewers keep the provider SDKs from
+logging them: OpenAI SDK logging is turned off, and the Anthropic reviewer
+refuses to send anything while `DEBUG=true` is set, which reports
+`review_provider_error`. The provider's own retention policy applies
 to what it receives.
 
 ## Migration

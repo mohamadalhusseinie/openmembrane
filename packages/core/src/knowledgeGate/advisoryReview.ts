@@ -17,6 +17,7 @@ export interface AdvisorySuggestion extends ParsedAdvisorySuggestion {
 }
 
 export type AdvisoryReviewReason =
+  | "review_not_enabled"
   | "review_provider_unavailable"
   | "review_rule_withheld"
   | "review_files_withheld"
@@ -40,7 +41,7 @@ export interface AdvisoryReviewRecord {
 export interface AdvisoryReviewOptions {
   /**
    * Explicit consent to send approved rule text and redacted diffs to the reviewer. Without it the
-   * evaluator supports no rule and never calls the reviewer; credentials alone never imply consent.
+   * evaluator supports no rule and never calls the reviewer, even when invoked directly; credentials alone never imply consent.
    */
   sendRulesAndDiffsToReviewer: boolean;
   reviewer?: InvariantReviewer | undefined;
@@ -58,6 +59,9 @@ export const defaultAdvisoryReviewLimits = { timeoutMs: 30_000, maxDiffCharacter
 
 const withheldRationale = "The reviewer flagged this line; its explanation was withheld because it could expose source or unsafe text.";
 const maxQuotedCharacters = 24;
+const minCodeWordLength = 8;
+/** Punctuation inside a word, as in `refund(input.amount)`; hyphens and apostrophes also occur in prose. */
+const codeWord = /[\w)\]][^\w\s'?-]+[\w([]/;
 const unsafeText = /https?:\/\/|[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/i;
 const secretDetector = new SecretDetector();
 const classifier = new MemoryClassifier(secretDetector);
@@ -69,14 +73,15 @@ const classifier = new MemoryClassifier(secretDetector);
 export function createAdvisoryReviewEvaluator(options: AdvisoryReviewOptions): KnowledgeGateRuleEvaluator {
   const timeoutMs = options.timeoutMs ?? defaultAdvisoryReviewLimits.timeoutMs;
   const maxDiffCharacters = options.maxDiffCharacters ?? defaultAdvisoryReviewLimits.maxDiffCharacters;
+  const mayReview = (rule: KnowledgeGateRule): boolean =>
+    options.sendRulesAndDiffsToReviewer === true && rule.level === "advisory" && rule.assertion === undefined;
   let remaining = options.maxReviews ?? defaultAdvisoryReviewLimits.maxReviews;
 
   return {
     id: ADVISORY_REVIEW_EVALUATOR_ID,
     deterministic: false,
-    supports: (rule) => options.sendRulesAndDiffsToReviewer === true && rule.level === "advisory" && rule.assertion === undefined,
+    supports: mayReview,
     async evaluate(rule, files): Promise<RuleEvaluatorOutcome> {
-      if (files.every((file) => file.hunks.length === 0)) return { outcome: "not_applicable", reason: "no_changed_lines" };
       const discarded = { invalidCitations: 0, lowConfidence: 0 };
       let unevaluatedPaths: string[] = [];
       const inconclusive = (reason: AdvisoryReviewReason): RuleEvaluatorOutcome => {
@@ -84,6 +89,8 @@ export function createAdvisoryReviewEvaluator(options: AdvisoryReviewOptions): K
         return { outcome: "unable_to_evaluate", reason, unevaluatedPaths };
       };
 
+      if (!mayReview(rule)) return inconclusive("review_not_enabled");
+      if (files.every((file) => file.hunks.length === 0)) return { outcome: "not_applicable", reason: "no_changed_lines" };
       if (!options.reviewer) return inconclusive("review_provider_unavailable");
       if (!mayLeaveMachine(rule, options.includeConfidentialRules === true)) return inconclusive("review_rule_withheld");
       const prepared = prepareAdvisoryReview(rule, files, maxDiffCharacters);
@@ -169,7 +176,11 @@ function rationaleFilter(files: readonly ChangedFile[]): (rationale: string) => 
     }
     return false;
   };
-  return (rationale) => unsafeText.test(rationale) || secretDetector.containsSecretInAnyCase(rationale) || quotesLine(rationale) || quotesFragment(rationale)
+  const quotesCodeWord = (text: string): boolean => text.split(" ")
+    .map((word) => word.replace(/^\W+|[^\w)\]]+$/g, ""))
+    .some((word) => word.length >= minCodeWordLength && codeWord.test(word) && source.includes(word));
+  return (rationale) => unsafeText.test(rationale) || secretDetector.containsSecretInAnyCase(rationale)
+    || quotesLine(rationale) || quotesFragment(rationale) || quotesCodeWord(rationale)
     ? withheldRationale
     : rationale;
 }

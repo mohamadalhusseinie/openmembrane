@@ -67,6 +67,17 @@ describe("advisory review opt-in", () => {
     expect(result.rules[0]).toMatchObject({ outcome: "unable_to_evaluate", reason: "no_evaluator" });
   });
 
+  it.each([
+    ["without consent", false, rule()],
+    ["for an enforceable rule", true, rule({ level: "enforceable" })],
+    ["for a rule with an assertion", true, rule({ assertion: { kind: "forbidden_regex", pattern: "x" } })]
+  ])("never calls the reviewer %s when evaluated directly", async (_name, consent, target) => {
+    const reviewer = new MockInvariantReviewer(response([suggestion()]));
+    const evaluator = createAdvisoryReviewEvaluator({ sendRulesAndDiffsToReviewer: consent, reviewer });
+    expect(await evaluator.evaluate(target, defaultFiles, defaultFiles)).toMatchObject({ outcome: "unable_to_evaluate", reason: "review_not_enabled" });
+    expect(reviewer.requests).toHaveLength(0);
+  });
+
   it("sends only the documented rule and diff fields", async () => {
     const reviewer = new MockInvariantReviewer(response([]));
     await review({ reviewer });
@@ -235,6 +246,22 @@ describe("advisory review data boundaries", () => {
     expect(reviewer.requests).toHaveLength(1);
   });
 
+  it("withholds files below a sensitive folder, also when they were moved out of it", async () => {
+    const reviewer = new MockInvariantReviewer(response([suggestion()]));
+    const moved: ChangedFile = { ...addedFile("deploy/prod.yml", ["HOST=internal.example"]), status: "renamed", previousPath: "deploy/secrets/prod.yml" };
+    const { result } = await review({ reviewer }, { files: [addedFile("config/credentials/db.yml", ["HOST=internal.example"]), moved, ...defaultFiles] });
+    expect(reviewer.requests[0]?.userPrompt).not.toContain("internal.example");
+    expect(result.rules[0]?.unevaluatedPaths).toEqual(["config/credentials/db.yml", "deploy/prod.yml"]);
+  });
+
+  it("redacts a private key completely when it directly follows a secret name", async () => {
+    const reviewer = new MockInvariantReviewer(response([]));
+    await review({ reviewer }, { files: [addedFile("src/keys.ts", ["password=-----BEGIN PRIVATE KEY-----", "bmV3LWtleQ==", "-----END PRIVATE KEY-----", "sign();"])] });
+    const sent = reviewer.requests[0]?.userPrompt ?? "";
+    expect(sent).not.toContain("bmV3LWtleQ==");
+    expect(sent).toContain(`["added",4,"sign();"]`);
+  });
+
   it("withholds confidential rules unless explicitly included, and secret rules always", async () => {
     const reviewer = new MockInvariantReviewer(response([]));
     const confidential = rule({ content: "Customer refunds need two approvals." });
@@ -269,6 +296,7 @@ describe("advisory review data boundaries", () => {
   it.each([
     ["a full diff line", "See await gateway.refund(requested); here."],
     ["part of a diff line", "It runs gateway.refund(requested) unchecked."],
+    ["a short expression", "It uses `input.amount`, unchecked."],
     ["a link", "Details at https://evil.example/x"],
     ["a credential", `Uses AKIA${"C".repeat(16)}`]
   ])("withholds a rationale containing %s but keeps the citation", async (_name, rationale) => {
@@ -290,6 +318,34 @@ describe("invariant reviewer adapters", () => {
     expect(create).toHaveBeenCalledWith({
       model: "m", messages: [{ role: "system", content: "system" }, { role: "user", content: "data" }], response_format: { type: "json_object" }
     }, { signal });
+  });
+
+  it("keeps the OpenAI SDK from logging review data", async () => {
+    vi.stubEnv("OPENAI_LOG", "debug");
+    const output = [vi.spyOn(console, "debug"), vi.spyOn(console, "log"), vi.spyOn(console, "info")].map((spy) => spy.mockImplementation(() => undefined));
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ choices: [{ message: { content: "answer" } }] }), { headers: { "content-type": "application/json" } }));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      expect(await new LlmInvariantReviewer({ apiKey: "k", model: "m" }).review(request, { signal })).toBe("answer");
+      expect(fetchMock).toHaveBeenCalledOnce();
+      for (const spy of output) expect(spy).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("sends nothing to Anthropic while its SDK would log requests", async () => {
+    vi.stubEnv("DEBUG", "true");
+    try {
+      const create = vi.fn();
+      const reviewer = new AnthropicInvariantReviewer({ apiKey: "k", model: "m" }, { client: { messages: { create } } as AnthropicClient });
+      await expect(reviewer.review(request, { signal })).rejects.toThrow("DEBUG=true");
+      expect(create).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("forwards only the prepared request and abort signal to Anthropic", async () => {
