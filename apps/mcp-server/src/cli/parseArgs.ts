@@ -69,8 +69,17 @@ export interface GateValidateCommand {
   readonly output: OutputFormat;
 }
 
+export interface CheckPrCommand {
+  readonly command: "check-pr";
+  readonly base?: string | undefined;
+  readonly head?: string | undefined;
+  readonly diff?: string | undefined;
+  readonly snapshot?: string | undefined;
+  readonly output: OutputFormat;
+}
+
 export type CliCommand = ServeCommand | McpCommand | DaemonCommand | IngestCommand | ContextCommand | HelpCommand | ManagementCommand
-  | TeamConnectCommand | GateValidateCommand;
+  | TeamConnectCommand | GateValidateCommand | CheckPrCommand;
 
 export interface ParseError {
   readonly ok: false;
@@ -198,6 +207,8 @@ function parseCommand(argv: readonly string[]): ParseResult {
     return parseGateValidate(args.slice(2));
   }
 
+  if (subcommand === "check-pr") return parseCheckPr(args.slice(1));
+
   if (subcommand && ["candidates", "memory", "export", "diagnostics", "audit", "team", "bootstrap", "gate"].includes(subcommand)) {
     return parseManagement(args);
   }
@@ -248,6 +259,42 @@ function parseGateValidate(args: readonly string[]): ParseResult {
     const output = values.output ?? "text";
     if (!isOutputFormat(output)) return { ok: false, error: "Invalid output format. Must be one of: text, json, markdown" };
     return { ok: true, value: { command: "gate-validate", ref: values.ref, file: values.file, output } };
+  } catch (error) {
+    if (error instanceof TypeError) return { ok: false, error: error.message };
+    throw error;
+  }
+}
+
+function parseCheckPr(args: readonly string[]): ParseResult {
+  try {
+    const { values, positionals } = parseOptions({
+      args: [...args],
+      options: {
+        base: { type: "string" }, head: { type: "string" }, diff: { type: "string" }, snapshot: { type: "string" }, output: { type: "string" },
+      },
+      allowPositionals: true,
+    });
+    if (positionals.length > 0) return { ok: false, error: "check-pr does not accept positional arguments." };
+    for (const flag of ["base", "head"] as const) {
+      const value = values[flag];
+      if (value !== undefined && (value.trim() === "" || value.startsWith("-"))) {
+        return { ok: false, error: `--${flag} requires a git revision that does not start with "-".` };
+      }
+    }
+    for (const flag of ["diff", "snapshot"] as const) {
+      if (values[flag]?.trim() === "") return { ok: false, error: `--${flag} requires a non-empty path.` };
+    }
+    if (values.diff === undefined && values.base === undefined) return { ok: false, error: "check-pr requires --base <git-rev>, or --diff <path>." };
+    if (values.diff !== undefined && values.head !== undefined) return { ok: false, error: "check-pr accepts --head or --diff, not both." };
+    if (values.diff !== undefined && values.base === undefined && values.snapshot === undefined) {
+      return { ok: false, error: "check-pr --diff requires --base <git-rev> or --snapshot <path> to locate the approved snapshot." };
+    }
+    const output = values.output ?? "text";
+    if (!isOutputFormat(output)) return { ok: false, error: "Invalid output format. Must be one of: text, json, markdown" };
+    return {
+      ok: true,
+      value: { command: "check-pr", base: values.base, head: values.head, diff: values.diff, snapshot: values.snapshot, output },
+    };
   } catch (error) {
     if (error instanceof TypeError) return { ok: false, error: error.message };
     throw error;
@@ -411,6 +458,7 @@ Commands:
   gate approve <memoryId> | revoke <ruleId> | supersede <ruleId>
                             Explicitly manage openmembrane/knowledge-gate.json
   gate validate             Validate the knowledge-gate snapshot locally (no daemon)
+  check-pr                  Check a change against the approved snapshot locally (no daemon)
 
 Ingest options:
   --file <path>             Path to session transcript file
@@ -471,7 +519,15 @@ Knowledge gate options:
   --ref <git-rev>           gate validate: read the snapshot at a git revision (e.g. PR base)
   --file <path>             gate validate: read a snapshot file instead of the working tree
 
-Start the daemon with "openmembrane start" before using client commands.
+Check-pr options:
+  --base <git-rev>          Target branch or commit; the approved snapshot is read from it
+  --head <git-rev>          Change to check, compared from its merge base (default: HEAD)
+  --diff <path>             Check a saved "git diff" file instead of --head
+  --snapshot <path>         Read the approved snapshot from a file instead of --base
+  --output <format>         text, json, markdown (default: text)
+
+Start the daemon with "openmembrane start" before using client commands
+(gate validate and check-pr do not need it).
 Commands never prompt; consent and expanded budgets require explicit flags.
 
 Exit codes:
@@ -480,8 +536,10 @@ Exit codes:
   2  Invalid usage, invalid request, or request refused by policy
   3  Consent or confirmation required (missing/stale token, unconfirmed expanded budget)
   4  Prerequisite unavailable (daemon not running, no Git snapshot, no extractor)
-  5  Partial completion (scan hit a limit or skipped files, or approve-all skipped candidates)
+  5  Partial completion (scan hit a limit or skipped files, or approve-all skipped candidates),
+     or check-pr could not evaluate the change
   6  Repository scan cancelled
+  7  check-pr found a violation of an enforceable rule (advisory findings exit 0)
 With --output json, errors are written to stderr as {"error":{code,message,diagnosticId,exitCode}}.
 
 Environment:

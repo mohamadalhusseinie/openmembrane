@@ -7,8 +7,10 @@ memories never enter the snapshot unless a person explicitly approves them.
 
 This document defines snapshot schema version 1, the commands that read and
 change it, and the core evaluation contract that judges a change against it.
-The evaluation contract is a library API in `@openmembrane/core`; no CLI
-command or GitHub check runs it yet (see [Evaluating Changes](#evaluating-changes)).
+The evaluation contract is a library API in `@openmembrane/core` (see
+[Evaluating Changes](#evaluating-changes)), and `openmembrane check-pr` runs it
+locally (see [Checking A Pull Request](#checking-a-pull-request)). No GitHub
+check runs it yet.
 
 ## Source Of Truth
 
@@ -24,7 +26,7 @@ command or GitHub check runs it yet (see [Evaluating Changes](#evaluating-change
   `gate approve` first refreshes shared memory from the team repository (the
   same pre-read refresh as retrieval) so it approves the current memory; it
   never writes the snapshot to that repository. `revoke`, `supersede`, and
-  `gate validate` never contact a provider.
+  `gate validate` never contact a provider, and neither does `check-pr`.
 - A gate must load the snapshot from the pull request's **base revision**, not
   from the pull request head, so a change cannot approve the rules that judge
   it. Snapshot edits take effect only after they merge into the base branch.
@@ -213,10 +215,10 @@ resolved from the repository root whatever the current subdirectory, and
 ignores working-tree and pull-request-head edits. In CI, pass the pull request
 base SHA and make sure that commit is fetched.
 
-This release provides the base-revision loader only. No OpenMembrane CI
-workflow or GitHub check calls it yet: pull-request evaluation and the
-opt-in GitHub Actions integration are later stories of the PR knowledge gate
-epic. Until then, a repository can run the command above in its own workflow.
+This command only validates the snapshot. To evaluate a change against it, use
+[`check-pr`](#checking-a-pull-request). The opt-in GitHub Actions integration
+is a later story of the PR knowledge gate epic; until then, a repository can
+run either command in its own workflow.
 
 | Exit code | Status | Meaning |
 | --- | --- | --- |
@@ -228,14 +230,79 @@ Invalid and absent are distinct non-passing outcomes: a gate must never treat
 either as "no violations". Whether an absent snapshot skips or fails the gate
 is the caller's decision.
 
+## Checking A Pull Request
+
+`openmembrane check-pr` evaluates a change against the approved snapshot. It
+needs only git and the repository: no daemon, memory store, GitHub account, or
+external model. It never writes files and never runs code from the change.
+
+```sh
+openmembrane check-pr --base origin/main                         # current branch
+openmembrane check-pr --base "$BASE_SHA" --head "$HEAD_SHA" --output json
+openmembrane check-pr --base origin/release/2.x --diff change.diff
+openmembrane check-pr --diff change.diff --snapshot approved-gate.json
+```
+
+| Option | Meaning |
+| --- | --- |
+| `--base <git-rev>` | The target branch or commit. The snapshot is read from it. Required unless both `--diff` and `--snapshot` are given. |
+| `--head <git-rev>` | The change to check (default `HEAD`). Not allowed with `--diff`. |
+| `--diff <path>` | Check a saved `git diff` instead of computing one. |
+| `--snapshot <path>` | Read the approved snapshot from this file instead of from `--base`. You vouch that it is the approved one: never pass a file from the change being checked. |
+| `--output <format>` | `text` (default), `json`, or `markdown`. |
+
+- The snapshot comes from the **tip** of `--base`, so a branch started from an
+  old commit is still judged by the current rules. The change itself is
+  compared from the merge base, so commits that only the base has are ignored.
+- Only committed changes are checked. Uncommitted edits are not included.
+- Both revisions and their merge base must be available locally. In CI, fetch
+  the full history (for example `fetch-depth: 0` with `actions/checkout`).
+- Create a `--diff` file with
+  `git diff --unified=50 --output=change.diff <base>...<head>`. The wide context
+  helps [`forbidden_import`](#forbidden_import). Avoid `>` in Windows
+  PowerShell, which writes UTF-16 that cannot be parsed. An empty file is an
+  error, because it usually means that `git diff` failed. A file cut off
+  exactly between two files cannot be detected.
+- Diffs are limited to 64 MiB and snapshots to 16 MiB, in addition to the
+  evaluation limits below. Exceeding a limit is reported as
+  `unable_to_evaluate`, with the limit in the report.
+
+| Exit code | `status` | Meaning |
+| --- | --- | --- |
+| `0` | `clean` | Every applicable rule was evaluated without a finding. |
+| `0` | `advisory` | Only advisory findings, which never fail the check. |
+| `0` | `advisory_incomplete` | No findings, but some advisory rules could not be evaluated, for example because they have no assertion. |
+| `1` | none | Unexpected failure; nothing was evaluated. |
+| `2` | none | Invalid usage or input: an unknown revision, no common ancestor, an unreadable file, or an empty diff file. |
+| `5` | `unable_to_evaluate` | The snapshot is missing, invalid, or too large, the diff is malformed or too large, or an enforceable rule could not be evaluated. Never treat this as a pass. |
+| `7` | `violation` | A deterministic check found a violation of an enforceable rule. |
+
+The text report names each finding's rule, revision, location, evidence, and
+remediation, with at most 50 entries per list, and lists the rules that were
+not fully evaluated. The JSON report on stdout is complete:
+
+| Field | Meaning |
+| --- | --- |
+| `schemaVersion` | `1`. Changes to existing fields raise it; new fields may be added without a new version. |
+| `status`, `exitCode` | As in the table above. |
+| `comparison` | `source` (`git` or `diff_file`), and when known `base` and `head` (`ref` and resolved `revision`) and `mergeBase`. |
+| `baseline` | The same report as `gate validate`: `status`, `source`, and rule counts or issues. |
+| `evaluation` | The evaluation [output](#output). Without `--base` or `--head`, its revisions are content digests such as `diff-sha256:<hex>`. |
+
+Exit codes `1` and `2` leave stdout empty and write the error to stderr, as
+`{"error":{"code","message","exitCode"}}` with `--output json`. Neither report
+contains changed source lines, and the text report replaces control characters
+so that a file name cannot forge log lines. Reports do contain file paths and
+approved rule text.
+
 ## Evaluating Changes
 
 `evaluateKnowledgeGate` in `@openmembrane/core` compares a change against a
 loaded baseline. It is provider-neutral (no GitHub types or API calls),
 read-only (it never touches the memory store, the snapshot file, or approved
 memory, and never treats the change as new knowledge), and works without an
-external model. The `check-pr` CLI and the GitHub check that will call it are
-later stories of the PR knowledge gate epic.
+external model. [`check-pr`](#checking-a-pull-request) runs it locally; the
+GitHub check is a later story of the PR knowledge gate epic.
 
 ### Input
 
