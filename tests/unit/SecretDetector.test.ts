@@ -258,6 +258,7 @@ describe("SecretDetector", () => {
       ['password="${DB_PASSWORD} synthetic-tail" x', '[REDACTED:env_secret]" x'],
       ['DB_PASSWORD="alpha-bravo\ncharlie-delta"\nNEXT=1', 'DB_[REDACTED:env_secret]"\nNEXT=1'],
       ['DB_PASSWORD="alpha-bravo charlie\nNEXT=1', "DB_[REDACTED:env_secret]\nNEXT=1"],
+      ['PASSWORD: "${NAME:?unexpected password=alpha-bravo-123}"', 'PASSWORD: "${NAME:?unexpected [REDACTED:env_secret]"'],
       ["password=$ecretvalue x", "[REDACTED:env_secret] x"],
       ["DB_PASSWORD=${PREFIX}hunter2hunter2 x", "DB_[REDACTED:env_secret] x"],
       ["DB_PASSWORD=${PASSWORD:-hunter2hunter2} x", "DB_[REDACTED:env_secret] x"],

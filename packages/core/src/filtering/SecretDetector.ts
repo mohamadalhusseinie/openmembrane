@@ -46,10 +46,16 @@ const secretPatterns: Array<{ type: string; pattern: RegExp }> = [
 
 function scanAssignments(text: string): SecretFinding[] {
   const findings: SecretFinding[] = [];
-  for (const match of text.matchAll(secretAssignment)) {
+  const assignment = new RegExp(secretAssignment);
+  for (let match = assignment.exec(text); match; match = assignment.exec(text)) {
     const end = match.index + match[0].length;
-    variableReference.lastIndex = end - (match[1]?.length ?? 0);
-    if (variableReference.test(text)) continue;
+    const valueStart = end - (match[1]?.length ?? 0);
+    variableReference.lastIndex = valueStart;
+    if (variableReference.test(text)) {
+      // An error message inside the reference can still contain an assignment of its own.
+      assignment.lastIndex = valueStart;
+      continue;
+    }
     findings.push({ type: "env_secret", match: match[0], start: match.index, end });
   }
   return findings;
