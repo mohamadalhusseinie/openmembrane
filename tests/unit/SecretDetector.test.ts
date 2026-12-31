@@ -189,6 +189,10 @@ describe("SecretDetector", () => {
       "Read DB_PASSWORD from the environment.",
       "A PEM file starts with -----BEGIN PRIVATE KEY----- and must never be committed.",
       "The npm_config_registry variable selects the registry.",
+      "POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}",
+      "Set `API_TOKEN=${API_TOKEN}`.",
+      "token: ${{ secrets.DEPLOY_TOKEN }}",
+      "const token = process.env.API_TOKEN;",
     ])("accepts %s", (text) => {
       expect(detector.scan(text)).toEqual([]);
     });
@@ -230,6 +234,34 @@ describe("SecretDetector", () => {
     it("removes the whole private key when another finding overlaps its start", () => {
       const text = "password=-----BEGIN PRIVATE KEY-----\nMIIEbody\n-----END PRIVATE KEY----- after";
       expect(detector.redact(text).redactedText).toBe("[REDACTED:env_secret] after");
+    });
+
+    const line = "MIIEabcd".repeat(8);
+    it.each([
+      ["a short last line", `-----BEGIN PRIVATE KEY-----\n${line}\nREVGRw==`, "[REDACTED:private_key]"],
+      ["a cut first line", "-----BEGIN PRIVATE KEY-----\nMIIEvQ", "[REDACTED:private_key]"],
+      ["PGP metadata", `-----BEGIN PGP PRIVATE KEY BLOCK-----\nVersion: GnuPG v2\n\n${line}\n=aB3d`, "[REDACTED:private_key]"],
+      ["escaped line breaks", `key: "-----BEGIN PRIVATE KEY-----\\n${line}\\nREVGRw==" next`, 'key: "[REDACTED:private_key]" next'],
+      ["line breaks replaced by spaces", `-----BEGIN PRIVATE KEY----- ${line} REVGRw== is the key`, "[REDACTED:private_key] is the key"],
+      ["an earlier mention of the header", `A -----BEGIN PRIVATE KEY----- line, then -----BEGIN PRIVATE KEY-----\n${line}`, "A -----BEGIN PRIVATE KEY----- line, then [REDACTED:private_key]"],
+    ])("removes a truncated private key with %s", (_name, text, expected) => {
+      expect(detector.redact(text).redactedText).toBe(expected);
+    });
+
+    it.each([
+      ['DB_PASSWORD="alpha-bravo charlie-delta" # note', 'DB_[REDACTED:env_secret]" # note'],
+      ["password: 'it-is-our \\'quoted\\' phrase', next", "[REDACTED:env_secret]', next"],
+      ["DB_PASSWORD=${PREFIX}hunter2hunter2 x", "DB_[REDACTED:env_secret] x"],
+      ["DB_PASSWORD=${PASSWORD:-hunter2hunter2} x", "DB_[REDACTED:env_secret] x"],
+    ])("removes the whole value in %s", (text, expected) => {
+      expect(detector.redact(text).redactedText).toBe(expected);
+    });
+
+    it.each(["-----BEGIN ENCRYPTED PRIVATE KEY-----\n", "eyJ-"])("scans repeated %j in linear time", (part) => {
+      const text = part.repeat(Math.ceil(1_000_000 / part.length));
+      const startedAt = performance.now();
+      detector.scan(text);
+      expect(performance.now() - startedAt).toBeLessThan(2_000);
     });
 
     it("preserves surrounding text", () => {

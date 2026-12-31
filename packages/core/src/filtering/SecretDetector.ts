@@ -10,17 +10,16 @@ export interface RedactionResult {
   findings: SecretFinding[];
 }
 
+const secretNames =
+  "api[_-]?key|secret|token|password|passwd|pwd|client[_-]?secret|access[_-]?token|(?:secret[_-]?)?access[_-]?key|(?:secret|private)[_-]?key";
+/** A value that only names where the secret comes from, such as `${DB_PASSWORD}`. Anything next to it makes it a literal. */
+const variableReference =
+  "[\"'`]?(?:\\$\\{[a-z_][a-z0-9_]*\\}|\\$\\{\\{\\s*[a-z_][a-z0-9_.]*\\s*\\}\\}|process\\.env\\.[a-z_][a-z0-9_]*)[\"'`]?[.,;:)\\]}]*(?=\\s|$)";
+/** Quoted values run to the closing quote, so a value with spaces is not cut in half. */
+const secretValue =
+  "(?:\"(?:\\\\.|[^\"\\s\\\\]){8,}(?:\\\\.|[^\"\\\\\\r\\n])*|'(?:\\\\.|[^'\\s\\\\]){8,}(?:\\\\.|[^'\\\\\\r\\n])*|[\"']?[^\"'\\s]{8,})";
+
 const secretPatterns: Array<{ type: string; pattern: RegExp }> = [
-  {
-    type: "private_key",
-    pattern:
-      /-----BEGIN (?:[A-Z]+ )?PRIVATE KEY(?: BLOCK)?-----[\s\S]*?-----END (?:[A-Z]+ )?PRIVATE KEY(?: BLOCK)?-----/gi
-  },
-  {
-    // A key cut off before its END line, for example at a chunk boundary.
-    type: "private_key",
-    pattern: /-----BEGIN (?:[A-Z]+ )?PRIVATE KEY(?: BLOCK)?-----(?:(?:\s|\\[nr])+[A-Za-z0-9+/]{32,}={0,2})+/gi
-  },
   { type: "aws_access_key", pattern: /\bA[KS]IA[0-9A-Z]{16}\b/g },
   { type: "github_token", pattern: /\bgh[pousr]_[A-Za-z0-9_]{20,}\b/g },
   { type: "github_token", pattern: /\bgithub_pat_[A-Za-z0-9_]{20,}/g },
@@ -30,24 +29,95 @@ const secretPatterns: Array<{ type: string; pattern: RegExp }> = [
   { type: "google_api_key", pattern: /\bAIza[A-Za-z0-9_-]{35}/g },
   { type: "openai_api_key", pattern: /\b(?:sk|sk-proj)-[A-Za-z0-9_-]{16,}\b/g },
   {
-    type: "jwt",
-    pattern: /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g
-  },
-  {
     type: "database_url",
     pattern: /\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis):\/\/[^\s"'`<>]+/gi
   },
   {
     type: "env_secret",
-    pattern:
-      // The name may follow a prefix, as in DB_PASSWORD or AWS_SECRET_ACCESS_KEY.
-      /(?<![A-Za-z0-9])(?:api[_-]?key|secret|token|password|passwd|pwd|client[_-]?secret|access[_-]?token|(?:secret[_-]?)?access[_-]?key|(?:secret|private)[_-]?key)\b["']?\s*[:=]\s*["']?[^"'\s]{8,}/gi
+    // The name may follow a prefix, as in DB_PASSWORD or AWS_SECRET_ACCESS_KEY.
+    pattern: new RegExp(`(?<![A-Za-z0-9])(?:${secretNames})\\b["']?\\s*[:=]\\s*(?!${variableReference})${secretValue}`, "gi")
   }
 ];
 
+/** Checks each run of token characters once; one combined pattern would rescan the run from every "eyJ" in it. */
+function scanJwts(text: string, anyCase = false): SecretFinding[] {
+  const findings: SecretFinding[] = [];
+  const header = /(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{13,}(?=(\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}))/g;
+  for (const run of text.matchAll(header)) {
+    const offset = run[0].search(anyCase ? /\beyJ[A-Za-z0-9_-]{10,}/i : /\beyJ[A-Za-z0-9_-]{10,}/);
+    if (offset < 0) continue;
+    const start = run.index + offset;
+    const end = run.index + run[0].length + (run[1]?.length ?? 0);
+    findings.push({ type: "jwt", match: text.slice(start, end), start, end });
+  }
+  return findings;
+}
+
+const privateKeyDelimiter = /-----(BEGIN|END) (?:[A-Z]+ )?PRIVATE KEY(?: BLOCK)?-----/gi;
+
+/** Finds private keys in one pass, including keys that were cut off before their END line. */
+function scanPrivateKeys(text: string): SecretFinding[] {
+  const findings: SecretFinding[] = [];
+  const add = (start: number, end: number): void => {
+    findings.push({ type: "private_key", match: text.slice(start, end), start, end });
+  };
+  let open: RegExpExecArray[] = [];
+  for (const delimiter of text.matchAll(privateKeyDelimiter)) {
+    if (delimiter[1]?.toUpperCase() === "BEGIN") {
+      open.push(delimiter);
+    } else if (open[0]) {
+      add(open[0].index, delimiter.index + delimiter[0].length);
+      open = [];
+    }
+  }
+  for (const begin of open) {
+    const bodyStart = begin.index + begin[0].length;
+    const end = keyBodyEnd(text, bodyStart);
+    if (end > bodyStart) add(begin.index, end);
+  }
+  return findings;
+}
+
+/** Returns where the armored body ends, or `start` when prose follows the BEGIN line. */
+function keyBodyEnd(text: string, start: number): number {
+  const separator = /(?:\s|\\[nr])+/y;
+  const metadata = /[A-Za-z][A-Za-z-]*: [^\r\n\\]*/y;
+  const encoded = /=?[A-Za-z0-9+/]+={0,2}/y;
+  const lineEnd = /[ \t]*(?:[\r\n"'`]|\\[nr]|$)/y;
+  const matchAt = (pattern: RegExp, position: number): string | undefined => {
+    pattern.lastIndex = position;
+    return pattern.exec(text)?.[0];
+  };
+
+  let end = start;
+  let position = start;
+  let sawFullLine = false;
+  for (;;) {
+    const gap = matchAt(separator, position);
+    if (gap === undefined) return end;
+    position += gap.length;
+    const startsLine = /[\r\n\\]/.test(gap);
+    const header = startsLine ? matchAt(metadata, position) : undefined;
+    if (header !== undefined) {
+      position += header.length;
+      continue;
+    }
+    const data = matchAt(encoded, position);
+    if (data === undefined) return end;
+    position += data.length;
+    const fullLine = data.length >= 32;
+    const aloneOnLine = startsLine && matchAt(lineEnd, position) !== undefined;
+    // Keys whose line breaks became spaces end in a short piece that must not be confused with prose.
+    const encodedTail = sawFullLine && /[0-9+/=]|[a-z][A-Z]|[A-Z]{2}/.test(data);
+    if (!fullLine && !aloneOnLine && !encodedTail) return end;
+    sawFullLine ||= fullLine;
+    end = position;
+  }
+}
+
 export class SecretDetector {
   scan(text: string): SecretFinding[] {
-    const findings: SecretFinding[] = [];
+    const findings = [...scanPrivateKeys(text), ...scanJwts(text)];
 
     for (const { type, pattern } of secretPatterns) {
       const regex = new RegExp(pattern.source, pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`);
@@ -78,6 +148,7 @@ export class SecretDetector {
       this.containsSecret(text) ||
       this.containsSecret(lowered) ||
       /\[redacted:[^\]]+\]/i.test(text) ||
+      scanJwts(text, true).length > 0 ||
       secretPatterns.some(({ pattern }) => {
         const flags = pattern.flags.replace("g", "");
         const insensitive = new RegExp(pattern.source, flags.includes("i") ? flags : `${flags}i`);

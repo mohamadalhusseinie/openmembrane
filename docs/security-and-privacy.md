@@ -94,11 +94,14 @@ Rule-based filters detect:
 - AWS access key IDs, long-term and temporary
 
 Detected secrets are redacted or blocked before memory extraction and before
-persistence. Overlapping findings are redacted as one span.
+persistence. Overlapping findings are redacted as one span. A value that is only
+a variable reference, such as `${DB_PASSWORD}`, is not treated as a secret.
 
 Detection is based on patterns and cannot recognize every secret. Known limits:
-values shorter than eight characters, camelCase names such as `dbPassword`, and
-secrets in prose without a recognizable name or format.
+values shorter than eight characters, quoted passphrases whose first word is
+shorter than that, camelCase names such as `dbPassword`, private keys assembled
+from several string literals, and secrets in prose without a recognizable name or
+format.
 
 Candidates classified as `secret` must be rejected. Secret candidates must not be approvable.
 
