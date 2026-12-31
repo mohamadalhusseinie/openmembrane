@@ -1,7 +1,7 @@
 import type { MemoryEntry } from "../types/MemoryEntry";
 import type { Confidence, MemoryType } from "../types/MemoryCandidate";
 import { ConflictDetector, type ConflictAnnotation } from "../deduplication/ConflictDetector";
-import { lexicalForms, matchesLexicalForms, tokenize, toLexicalTerm } from "./lexicalNormalization";
+import { lexicalForms, matchesLexicalForms, matchesWhole, tokenize, toLexicalTerm, type LexicalTerm } from "./lexicalNormalization";
 
 export const rankingStrategies = ["context", "search"] as const;
 export type RankingStrategy = (typeof rankingStrategies)[number];
@@ -89,16 +89,10 @@ const confidenceScore: Record<Confidence, number> = {
 /** Half-life for recency decay in milliseconds (~90 days). */
 const RECENCY_HALF_LIFE_MS = 90 * 24 * 60 * 60 * 1000;
 
-/**
- * Build bigrams (consecutive token pairs) from an ordered token array.
- * E.g. ["react", "hooks", "pattern"] => ["react hooks", "hooks pattern"]
- */
-export function bigrams(tokens: readonly string[]): string[] {
-  const result: string[] = [];
-  for (let i = 0; i < tokens.length - 1; i++) {
-    result.push(`${tokens[i]} ${tokens[i + 1]}`);
-  }
-  return result;
+/** Keys of each consecutive term pair, covering every whole-token key of both terms. */
+function termBigrams(terms: readonly LexicalTerm[]): string[][] {
+  return terms.slice(1).map((right, index) =>
+    terms[index]!.wholes.flatMap((left) => right.wholes.map((whole) => `${left} ${whole}`)));
 }
 
 /**
@@ -140,16 +134,16 @@ export function scoreEntry(
     const MIN_SUBSTRING_LEN = 3;
     let unigramScore = 0;
     for (const term of queryTerms) {
-      const token = term.canonical;
-      if (haystackForms.has(token)) {
+      if (matchesWhole(haystackForms, term)) {
         unigramScore += 1;
       } else if (matchesLexicalForms(haystackForms, term)) {
         unigramScore += PARTIAL_WEIGHT;
-      } else if (token.length >= MIN_SUBSTRING_LEN) {
+      } else {
         // Check substring: query token contained within a haystack token, or vice versa
         let foundPartial = false;
         for (const h of haystackForms) {
-          if (h.length >= MIN_SUBSTRING_LEN && (h.includes(token) || token.includes(h))) {
+          if (h.length >= MIN_SUBSTRING_LEN && term.wholes.some((token) =>
+            token.length >= MIN_SUBSTRING_LEN && (h.includes(token) || token.includes(h)))) {
             foundPartial = true;
             break;
           }
@@ -162,12 +156,12 @@ export function scoreEntry(
     const unigramFraction = unigramScore / queryTokens.length;
 
     // Bigram matching: blend for consecutive token pairs found in the haystack
-    const queryBigrams = bigrams(queryTerms.map((term) => term.canonical));
+    const queryBigrams = termBigrams(queryTerms);
     if (queryBigrams.length > 0) {
-      const haystackBigrams = new Set(bigrams(haystack.map((term) => term.canonical)));
+      const haystackBigrams = new Set(termBigrams(haystack).flat());
       let bigramMatched = 0;
       for (const bg of queryBigrams) {
-        if (haystackBigrams.has(bg)) {
+        if (bg.some((key) => haystackBigrams.has(key))) {
           bigramMatched++;
         }
       }

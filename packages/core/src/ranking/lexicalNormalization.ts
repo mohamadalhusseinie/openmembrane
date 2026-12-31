@@ -4,15 +4,21 @@
  */
 
 export interface LexicalTerm {
-  /** Folded whole token; compound parts are joined with `-`. */
-  readonly canonical: string;
-  /** Folded parts of a `-` / `_` compound; a single element for simple tokens. */
-  readonly parts: readonly string[];
+  /** Keys of the whole token; compound parts are joined with `-`. */
+  readonly wholes: readonly string[];
+  /** Keys of each `-` / `_` compound part; a single element for simple tokens. */
+  readonly parts: readonly (readonly string[])[];
 }
 
 /** Scripts written without spaces between words. */
-const unspacedRun =
-  /[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}\p{scx=Thai}\p{scx=Lao}\p{scx=Khmer}\p{scx=Myanmar}]+/gu;
+const unspaced =
+  "[\\p{scx=Han}\\p{scx=Hiragana}\\p{scx=Katakana}\\p{scx=Thai}\\p{scx=Lao}\\p{scx=Khmer}\\p{scx=Myanmar}]";
+const unspacedRun = new RegExp(`${unspaced}+`, "gu");
+/** A complete run that `-` or `_` does not join to a neighbouring word. */
+const standaloneUnspacedRun = new RegExp(
+  `(?<!${unspaced})(?<![\\p{L}\\p{M}\\p{N}][-_]+)${unspaced}+(?!${unspaced})(?![-_]+[\\p{L}\\p{N}])`,
+  "gu",
+);
 
 /**
  * Function words that carry no topic. "don", "s", and similar are what remains
@@ -34,26 +40,28 @@ const uninflectedWords: ReadonlySet<string> = new Set(["alias", "canvas", "embed
  * Tokenize a string into lowercase Unicode letter/number tokens.
  * `-` and `_` stay inside tokens; `toLexicalTerm` exposes the compound parts.
  * Runs in unspaced scripts become overlapping character pairs, since they have
- * no word boundaries to split on.
+ * no word boundaries to split on. A run inside a compound (`ci-テスト`) stays in
+ * its token, so the compound still has to match in full.
  */
 export function tokenize(value: string): string[] {
   return value
     .toLowerCase()
     .normalize("NFC")
     .replace(/[^\p{L}\p{M}\p{N}_-]/gu, " ")
-    .replace(unspacedRun, (run) => ` ${characterPairs(run).join(" ")} `)
+    .replace(standaloneUnspacedRun, spacedPairs)
     .split(/\s+/)
     .filter((token) => /[\p{L}\p{N}]/u.test(token));
 }
 
 export function toLexicalTerm(token: string): LexicalTerm {
-  const parts = splitCompound(token).map(foldInflection);
-  return { canonical: parts.join("-"), parts };
+  const parts = splitCompound(token).map(inflectionKeys);
+  const wholes = [parts.map((keys) => keys[0]), parts.map((keys) => keys.at(-1))].map((keys) => keys.join("-"));
+  return { wholes: [...new Set(wholes)], parts };
 }
 
 /** Collect every matchable form of the given terms: whole tokens and compound parts. */
 export function lexicalForms(terms: readonly LexicalTerm[]): Set<string> {
-  return new Set(terms.flatMap((term) => [term.canonical, ...term.parts]));
+  return new Set(terms.flatMap((term) => [...term.wholes, ...term.parts.flat()]));
 }
 
 /**
@@ -62,7 +70,12 @@ export function lexicalForms(terms: readonly LexicalTerm[]): Set<string> {
  * otherwise `project-b-exclusive` would match every `project_fact`.
  */
 export function matchesLexicalForms(forms: ReadonlySet<string>, term: LexicalTerm): boolean {
-  return forms.has(term.canonical) || term.parts.every((part) => forms.has(part));
+  return matchesWhole(forms, term) || term.parts.every((keys) => keys.some((key) => forms.has(key)));
+}
+
+/** Match a query term as a whole, without combining separate compound parts. */
+export function matchesWhole(forms: ReadonlySet<string>, term: LexicalTerm): boolean {
+  return term.wholes.some((whole) => forms.has(whole));
 }
 
 /**
@@ -76,7 +89,11 @@ export function admissionTerms(query: string): LexicalTerm[] {
 }
 
 function splitCompound(token: string): string[] {
-  return token.split(/[-_]+/).filter(Boolean);
+  return token.replace(unspacedRun, spacedPairs).split(/[-_\s]+/).filter(Boolean);
+}
+
+function spacedPairs(run: string): string {
+  return ` ${characterPairs(run).join(" ")} `;
 }
 
 function characterPairs(run: string): string[] {
@@ -86,30 +103,26 @@ function characterPairs(run: string): string[] {
 }
 
 /**
- * Fold English plural, `-ing`, and `-ed` forms onto a shared key. The key is for
- * comparison only and is not always a word (`cache` and `caching` give `cach`).
+ * Possible base forms of an English word. Plural, `-ing`, and `-ed` endings do
+ * not reveal whether the base had a silent `e` or a doubled consonant, so an
+ * inflected word may give several keys (`caching`: `cach`, `cache`). A word
+ * without such an ending keeps its spelling, so `stripe` never equals `strip`.
  */
-function foldInflection(word: string): string {
-  if (!/^[a-z]{4,}$/.test(word)) return word;
+function inflectionKeys(word: string): readonly string[] {
+  if (!/^[a-z]{4,}$/.test(word) || uninflectedWords.has(word)) return [word];
 
-  const singular = foldPlural(word);
-  if (uninflectedWords.has(singular)) return singular;
+  const sibilantBase = /^(.{2,}(?:[sxz]|ch|sh))es$/.exec(word)?.[1];
+  if (sibilantBase !== undefined) return [sibilantBase, `${sibilantBase}e`];
 
-  let stem = singular.replace(/ied?$/, "y");
-  const base = /^(.+)(?:ing|ed)$/.exec(stem)?.[1];
-  if (base !== undefined && base.length >= 3 && /[aeiouy]/.test(base) && !stem.endsWith("eed")) {
-    // English doubles the final consonant of short words ("running"), so an
-    // undoubled one ("coding") means a silent "e" was dropped.
-    stem = /^[^aeiou][aeiouy][^aeiouwxy]$/.test(base) ? `${base}e` : base;
-  }
+  const singular = /(?:ss|us|[sx]is)$/.test(word) ? word : word.replace(/s$/, "");
+  if (uninflectedWords.has(singular)) return [singular];
+  if (/ied?$/.test(singular)) return [singular.replace(/ied?$/, "y")];
 
-  if (uninflectedWords.has(stem)) return stem;
-  if (stem.length > 4) stem = stem.replace(/e$/, "");
-  return stem.length > 3 ? stem.replace(/([b-df-hj-np-tv-z])\1$/, "$1") : stem;
-}
-
-function foldPlural(word: string): string {
-  if (uninflectedWords.has(word) || /(?:ss|us|[sx]is)$/.test(word)) return word;
-  if (/(?:ss|x|sh|ch)es$/.test(word)) return word.slice(0, -2);
-  return word.replace(/s$/, "");
+  const base = /^(.{3,})(?:ing|ed)$/.exec(singular)?.[1];
+  if (base === undefined || !/[aeiouy]/.test(base) || singular.endsWith("eed")) return [singular];
+  if (base.length > 3 && /([b-df-hj-np-tv-z])\1$/.test(base)) return [base, base.slice(0, -1)];
+  // One-syllable words double their final consonant ("stripped"), so an
+  // undoubled one ("striped", "coding") means a silent "e" was dropped.
+  if (/^[^aeiou]*[aeiouy][^aeiouwxy]$/.test(base)) return [`${base}e`];
+  return [base, `${base}e`];
 }

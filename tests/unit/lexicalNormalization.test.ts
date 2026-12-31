@@ -16,6 +16,8 @@ describe("lexical normalization", () => {
     ["api", "apis"], ["test", "testing"], ["cache", "caching"], ["code", "coding"],
     ["run", "running"], ["add", "adding"], ["install", "installed"], ["commit", "committed"],
     ["retry", "retried"], ["type", "typed"], ["embed", "embedding"], ["embed", "embedded"],
+    ["stripe", "striped"], ["strip", "stripping"], ["release", "releases"], ["release", "releasing"],
+    ["database", "databases"], ["use", "uses"],
   ])("matches %s and %s in both directions", (left, right) => {
     expect(admits(left, right)).toBe(true);
     expect(admits(right, left)).toBe(true);
@@ -23,7 +25,8 @@ describe("lexical normalization", () => {
 
   it.each([
     ["note", "not"], ["string", "str"], ["npm", "pnpm"], ["speed", "spe"], ["redis", "redi"],
-    ["done", "don't"], ["v1", "v2"],
+    ["done", "don't"], ["v1", "v2"], ["Stripe", "strip"], ["stripe", "stripped"], ["striped", "strip"],
+    ["plane", "plan"], ["locale", "local"],
   ])("keeps %s and %s distinct", (left, right) => {
     expect(admits(left, right)).toBe(false);
   });
@@ -52,6 +55,15 @@ describe("lexical normalization", () => {
     expect(admits("部署", "使用标签工作流")).toBe(false);
   });
 
+  it("requires every part of a compound that joins spaced and unspaced scripts", () => {
+    expect(admits("ci-テスト", "Use CI for releases")).toBe(false);
+    expect(admits("テスト_ci", "Use CI for releases")).toBe(false);
+    expect(admits("ci-テスト", "CIでテストを実行する")).toBe(true);
+    expect(admits("テスト", "Run ci-テスト")).toBe(true);
+    expect(admits("- テスト方法", "テストを実行する")).toBe(true);
+    expect(admits("-テスト方法", "テストを実行する")).toBe(true);
+  });
+
   it("ignores stop words for admission unless the query has nothing else", () => {
     expect(admits("how do we run the tests", "Keep the changelog short, as we do")).toBe(false);
     expect(admits("the", "Keep the changelog short")).toBe(true);
@@ -64,6 +76,14 @@ describe("lexical normalization", () => {
     const normalized = entry({ content: "Run the hooks.", tags: ["pre-commits"] });
     const query = tokenize("hook commit");
     expect(scoreEntry(normalized, query, "search", at)).toBeCloseTo(scoreEntry(exact, query, "search", at));
+  });
+
+  it("gives silent-e inflections the same overlap as the base word, including word pairs", () => {
+    const at = Date.parse("2026-05-08T12:00:00.000Z");
+    const query = tokenize("cache release");
+    const base = scoreEntry(entry({ content: "Cache release." }), query, "search", at);
+    expect(scoreEntry(entry({ content: "Caching releases." }), query, "search", at)).toBeCloseTo(base);
+    expect(scoreEntry(entry({ content: "Cache-control release." }), query, "search", at)).toBeLessThan(base);
   });
 
   it("ranks a whole compound above its scattered parts", () => {

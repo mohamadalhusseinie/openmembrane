@@ -491,9 +491,11 @@ both the JSON and SQLite stores:
 - Text is lowercased, NFC-normalized, and split into Unicode letter/number
   tokens. Runs in scripts written without spaces (Chinese, Japanese, Thai, and
   similar) become overlapping character pairs, so a single-character query in
-  those scripts only matches a standalone character.
+  those scripts only matches a standalone character. A run joined to another
+  word by `-` or `_` (`ci-テスト`) follows the compound rule below.
 - English plural, `-ing`, and `-ed` endings are folded (`secrets` matches
-  `secret`). Other languages and tokens containing digits are matched unfolded.
+  `secret`). Words without such an ending keep their spelling, so `stripe` does
+  not match `strip`. Other languages and tokens containing digits are matched unfolded.
 - `-` and `_` compounds match as a whole and by part: `commit` finds
   `pre-commit`, and `deployment` finds the `deployment_rule` type. A compound in
   the query needs the whole compound or all of its parts, not just one.
