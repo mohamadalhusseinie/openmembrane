@@ -165,6 +165,34 @@ describe("SecretDetector", () => {
     });
   });
 
+  describe("scan: prefixed names and provider tokens", () => {
+    it.each([
+      ["DB_PASSWORD=hunter2hunter2", "env_secret"],
+      ["OPENAI_API_KEY: abcdefgh12345678", "env_secret"],
+      ["AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG", "env_secret"],
+      [`github_pat_${"a1B2".repeat(10)}`, "github_token"],
+      [`glpat-${"a1B2".repeat(6)}`, "gitlab_token"],
+      [`npm_${"a1B2".repeat(9)}`, "npm_token"],
+      [`xoxb-${"1234567890"}-abcdef`, "slack_token"],
+      [`AIza${"a1B2c".repeat(7)}`, "google_api_key"],
+      ["-----BEGIN ENCRYPTED PRIVATE KEY-----\nMIIE\n-----END ENCRYPTED PRIVATE KEY-----", "private_key"],
+      ["-----BEGIN PGP PRIVATE KEY BLOCK-----\nlQOY\n-----END PGP PRIVATE KEY BLOCK-----", "private_key"],
+      [`-----BEGIN PRIVATE KEY-----\n${"MIIE".repeat(16)}\n${"abcd".repeat(16)}`, "private_key"],
+    ])("detects %s", (text, type) => {
+      expect(detector.scan(text).map((finding) => finding.type)).toContain(type);
+    });
+
+    it.each([
+      "Store passwords in the vault and rotate access tokens monthly.",
+      "Set max_tokens: 200000000 for long answers.",
+      "Read DB_PASSWORD from the environment.",
+      "A PEM file starts with -----BEGIN PRIVATE KEY----- and must never be committed.",
+      "The npm_config_registry variable selects the registry.",
+    ])("accepts %s", (text) => {
+      expect(detector.scan(text)).toEqual([]);
+    });
+  });
+
   describe("containsSecret", () => {
     it("returns true when text contains a secret", () => {
       expect(detector.containsSecret("key: AKIAIOSFODNN7EXAMPLE")).toBe(true);
@@ -196,6 +224,11 @@ describe("SecretDetector", () => {
       const result = detector.redact(text);
       expect(result.redactedText).toBe("Key is [REDACTED:aws_access_key] here.");
       expect(result.findings).toHaveLength(1);
+    });
+
+    it("removes the whole private key when another finding overlaps its start", () => {
+      const text = "password=-----BEGIN PRIVATE KEY-----\nMIIEbody\n-----END PRIVATE KEY----- after";
+      expect(detector.redact(text).redactedText).toBe("[REDACTED:env_secret] after");
     });
 
     it("preserves surrounding text", () => {

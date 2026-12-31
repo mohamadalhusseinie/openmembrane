@@ -14,10 +14,20 @@ const secretPatterns: Array<{ type: string; pattern: RegExp }> = [
   {
     type: "private_key",
     pattern:
-      /-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----/gi
+      /-----BEGIN (?:[A-Z]+ )?PRIVATE KEY(?: BLOCK)?-----[\s\S]*?-----END (?:[A-Z]+ )?PRIVATE KEY(?: BLOCK)?-----/gi
+  },
+  {
+    // A key cut off before its END line, for example at a chunk boundary.
+    type: "private_key",
+    pattern: /-----BEGIN (?:[A-Z]+ )?PRIVATE KEY(?: BLOCK)?-----(?:(?:\s|\\[nr])+[A-Za-z0-9+/]{32,}={0,2})+/gi
   },
   { type: "aws_access_key", pattern: /\bAKIA[0-9A-Z]{16}\b/g },
   { type: "github_token", pattern: /\bgh[pousr]_[A-Za-z0-9_]{20,}\b/g },
+  { type: "github_token", pattern: /\bgithub_pat_[A-Za-z0-9_]{20,}/g },
+  { type: "gitlab_token", pattern: /\bglpat-[A-Za-z0-9_-]{20,}/g },
+  { type: "npm_token", pattern: /\bnpm_[A-Za-z0-9]{36}\b/g },
+  { type: "slack_token", pattern: /\bxox[abeoprs]-[A-Za-z0-9-]{10,}/g },
+  { type: "google_api_key", pattern: /\bAIza[A-Za-z0-9_-]{35}/g },
   { type: "openai_api_key", pattern: /\b(?:sk|sk-proj)-[A-Za-z0-9_-]{16,}\b/g },
   {
     type: "jwt",
@@ -30,7 +40,8 @@ const secretPatterns: Array<{ type: string; pattern: RegExp }> = [
   {
     type: "env_secret",
     pattern:
-      /\b(?:api[_-]?key|secret|token|password|passwd|pwd|client[_-]?secret|access[_-]?token)\b["']?\s*[:=]\s*["']?[^"'\s]{8,}/gi
+      // The name may follow a prefix, as in DB_PASSWORD or AWS_SECRET_ACCESS_KEY.
+      /(?<![A-Za-z0-9])(?:api[_-]?key|secret|token|password|passwd|pwd|client[_-]?secret|access[_-]?token|(?:secret[_-]?)?access[_-]?key|(?:secret|private)[_-]?key)\b["']?\s*[:=]\s*["']?[^"'\s]{8,}/gi
   }
 ];
 
@@ -86,6 +97,8 @@ export class SecretDetector {
 
     for (const finding of findings) {
       if (finding.start < cursor) {
+        // Overlapping findings are redacted as one span, or the rest of the longer one would remain.
+        cursor = Math.max(cursor, finding.end);
         continue;
       }
       parts.push(text.slice(cursor, finding.start));
