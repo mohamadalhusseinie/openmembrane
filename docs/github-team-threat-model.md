@@ -68,7 +68,10 @@ flowchart LR
 - The operating system account, the `gh` and `git` executables, and the user's
   Git configuration are not compromised.
 - The project directory is trusted. Its `.openmembrane/` directory is local
-  state that OpenMembrane believes; it should never come from someone else.
+  state that selects the repository and holds memories; it should never come
+  from someone else. OpenMembrane limits what that state can do (see
+  [Local state and checkout](#local-state-and-checkout)) but cannot tell who
+  wrote it.
 - Everyone with write access to the selected repository is trusted.
 - GitHub enforces repository access, branch protection, and pull request state.
 - The team protects the default branch and reviews memory pull requests.
@@ -125,8 +128,9 @@ Residual risk:
   control.
 - **Direct pushes.** OpenMembrane imports what is on the default branch and does
   not verify that it arrived through a pull request.
-- **Hostile writers.** Validation is not a sandbox. A writer who deliberately
-  attacks teammates' machines is outside the trust assumptions.
+- **Hostile writers.** Memory IDs, paths, and checkout contents are restricted
+  so that shared data stays inside OpenMembrane's storage. This reduces the harm
+  a hostile writer can do, but validation is not a sandbox.
 - **Resource use.** The number of memories is not capped, and `gh`/`git`
   synchronization commands have no timeout.
 
@@ -159,8 +163,38 @@ Controls:
 
 Residual risk: OpenMembrane cannot limit what the login can do or detect a
 replaced executable. `git` uses its own credential configuration and may act as
-a different account from `gh`. Malicious Git configuration, including hooks,
-runs with the user's permissions.
+a different account from `gh`. The user's own Git configuration still applies,
+except for the settings listed below. `gh` runs in the project directory.
+
+### Local state and checkout
+
+*Stored state or the memory checkout makes the client act outside its storage.*
+
+Controls:
+
+- The stored checkout path is not trusted. The checkout is always located inside
+  local storage, and only a directory name that OpenMembrane generates is
+  accepted from the configuration.
+- Before each Git command in the checkout, its configuration must contain only
+  known, harmless settings. Before each command that does more than read
+  committed files, the checkout must also not contain another repository. An
+  unexpected checkout is not used: refresh records a
+  `GITHUB_CHECKOUT_UNTRUSTED` diagnostic and keeps existing memories, and
+  publication fails.
+- Git commands in the checkout run without hooks, file-system monitors,
+  symlinks, or submodules. **This includes the user's global hooks**, so a
+  machine-wide commit or push scanner does not check memory publications.
+- Files are never written through a symlink in the checkout. A committed symlink
+  at a path OpenMembrane writes is published as a regular file.
+- Identifiers read from local state are validated before they are used in a file
+  path or as a command argument.
+
+Reconnecting the same repository replaces an unusable checkout. A checkout that
+was customized by hand or by a Git template can be refused for the same reason;
+reconnecting also resolves that.
+
+Residual risk: local state still chooses which repository receives and supplies
+memory. The controls cover the checkout, not every file under `.openmembrane/`.
 
 ## Validation and Safe Failure
 
@@ -168,7 +202,7 @@ runs with the user's permissions.
 |---|---|---|
 | `project.json` | Known keys only, schema version, project ID, default branch | Connection is refused |
 | `manifest.json` | Known keys only, schema version, project ID, default branch | Nothing is imported |
-| `memories/<id>.json` | Known keys only, valid field values, project ID, path matches ID, no `secret` sensitivity, no detected secret | That record is quarantined |
+| `memories/<id>.json` | Known keys only, valid field values, project ID, ID usable as a plain file name, path matches ID, no `secret` sensitivity, no detected secret | That record is quarantined |
 | Content hash | SHA-256 must equal the manifest entry | That record is quarantined |
 | Duplicate manifest IDs | Each ID must be unique | All records with that ID are quarantined |
 
@@ -210,9 +244,9 @@ Imported records receive the validation above. The noise, safety, and size
 policies are *not* applied again.
 
 Secret detection is pattern-based and can miss secrets. The import scan examines
-the stored JSON text, so quoted or escaped values can be missed. Reviewers must
-check proposals for secrets: a secret pushed to a proposal branch is exposed
-even if the pull request is never merged, and must be rotated.
+both the stored JSON text and the decoded values. Reviewers must check proposals
+for secrets: a secret pushed to a proposal branch is exposed even if the pull
+request is never merged, and must be rotated.
 
 `confidential` memories always need explicit local approval, but approval
 publishes them like any other memory. This differs from static exports, which
@@ -224,6 +258,8 @@ The collaboration configuration is stored under `.openmembrane/`, which must
 stay out of the project's version control. It contains the repository address,
 checkout path, and initialization state, and no credential. Its only protection
 is the project directory's own file permissions; there is no integrity check.
+The checkout path is therefore not relied on; see
+[Local state and checkout](#local-state-and-checkout).
 
 ## Retrieval Eligibility
 
@@ -301,12 +337,12 @@ These are limitations of the current implementation, not planned guarantees.
 | Default branch changes are not detected | Reconnect clients manually |
 | Direct pushes are imported like merged pull requests | Branch protection |
 | Policy filters are not applied to imported content | Pull request review |
-| Secret scanning on import can miss quoted or escaped values | Pull request review |
 | Approved `confidential` memories are published | User declines approval |
 | One invalid record delays removals for the whole snapshot | Fix the record on the default branch |
 | Offline clients keep serving removed memories | Restore connectivity |
 | Commands have no timeout, and memory count is not capped | None |
-| Repository writers and local project state are trusted | Restrict access; use trusted project directories |
+| Local project state selects the repository without an integrity check | Use trusted project directories |
+| Global Git hooks do not run on memory publications | Pull request review |
 
 ## Verification
 
@@ -317,6 +353,9 @@ Automated tests cover the main controls:
 | Format validation, publication, import, quarantine, conflicts, retries | `tests/unit/GitHubTeamService.test.ts` |
 | Repository eligibility and replacement | `tests/unit/GitHubTeamOnboarding.test.ts` |
 | Local configuration and proposal persistence | `tests/unit/CollaborationStore.test.ts` |
+| Checkout trust and Git hardening | `tests/unit/GitHubCheckoutSafety.test.ts`, `tests/unit/GitHubTeamService.test.ts` |
+| Memory ID and secret validation | `tests/unit/GitHubRepository.test.ts` |
+| Storage path containment | `tests/unit/directoryStore.test.ts`, `tests/unit/CollaborationStore.test.ts` |
 | Daemon credential filtering | `tests/integration/daemon/github.test.ts` |
 
 Update this document when a change affects repository validation, publication,

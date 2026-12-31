@@ -45,6 +45,35 @@ function remoteMemory(entry: SharedMemoryEntry): string {
 }
 
 describe("GitHubRepository", () => {
+  it.each(["../../../escape", "..\\..\\escape", "C:stream", "nul", "COM1.x", "-option"])("quarantines the unsafe memory ID %j", (id) => {
+    const path = `.openmembrane/memories/${id}.json`;
+
+    expect(validateMemoryFiles([{ path, content: remoteMemory(sharedMemory({ id })) }], "project-a")).toEqual({
+      valid: [],
+      quarantined: [{ path, reason: "Remote record has an unsafe memory ID." }],
+    });
+  });
+
+  it("quarantines an unsafe superseding memory ID", () => {
+    const content = remoteMemory(sharedMemory({ supersededBy: "../escape" }));
+
+    expect(validateMemoryFiles([{ path: ".openmembrane/memories/mem_1.json", content }], "project-a").quarantined).toEqual([
+      { path: ".openmembrane/memories/mem_1.json", reason: "Remote record has an unsafe memory ID." },
+    ]);
+  });
+
+  it.each([
+    ["quoted", remoteMemory(sharedMemory({ content: 'Set password="correct-horse-battery-staple" first.' }))],
+    ["escaped", remoteMemory(sharedMemory({ content: "Use PREFIX for deploys." })).replace("PREFIX", `\\u0067hp_${"a1B2".repeat(9)}`)],
+  ])("quarantines a secret hidden from the serialized text by a %s value", (_case, content) => {
+    const path = ".openmembrane/memories/mem_1.json";
+
+    expect(validateMemoryFiles([{ path, content }], "project-a")).toEqual({
+      valid: [],
+      quarantined: [{ path, reason: "Remote record contains secret material." }],
+    });
+  });
+
   it("serializes only approved retrieval fields into the authoritative memory file", () => {
     const file = createMemoryFile(memory());
 

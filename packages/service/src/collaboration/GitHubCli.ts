@@ -1,7 +1,12 @@
 import { execFile } from "node:child_process";
+import { join, resolve } from "node:path";
 import { promisify } from "node:util";
+import { hardenedGitOptions, hasNoNestedRepository, hasOnlySafeGitSettings, hasSafeCheckoutLayout } from "./checkoutSafety";
 
 const execFileAsync = promisify(execFile);
+
+/** Reported instead of running Git when a memory checkout contains settings or files OpenMembrane does not trust. */
+export const untrustedCheckoutErrorCode = "UNTRUSTED_CHECKOUT";
 
 export interface Command {
   executable: string;
@@ -11,6 +16,14 @@ export interface Command {
   maxBufferBytes?: number;
   /** Variables merged over the runner's base environment for this command only. */
   env?: Readonly<Record<string, string>>;
+  /** Marks Git commands for a memory checkout. The runner hardens them and verifies an existing checkout first. */
+  memoryCheckout?: {
+    path?: string;
+    /** The command reads committed objects by name, so files in the working tree cannot affect it. */
+    objectsOnly?: true;
+    /** Git keeps the mode of a committed symlink when it stages the regular file that replaced it, unless told otherwise. */
+    recordFileTypes?: true;
+  };
 }
 
 export interface CommandResult {
@@ -112,66 +125,79 @@ export class GitHubCli {
   }
 
   clone(repositoryUrl: string, checkoutPath: string): Promise<CommandResult> {
-    return this.runGit(["clone", "--origin", "origin", "--no-recurse-submodules", repositoryUrl, checkoutPath]);
+    return this.runGit(["clone", "--origin", "origin", "--no-recurse-submodules", repositoryUrl, checkoutPath], {});
   }
 
   remoteUrl(checkoutPath: string): Promise<CommandResult> {
-    return this.runGit(["-C", checkoutPath, "remote", "get-url", "origin"]);
+    return this.runCheckoutGit(checkoutPath, ["remote", "get-url", "origin"]);
   }
 
   remoteRefs(checkoutPath: string): Promise<CommandResult> {
-    return this.runGit(["-C", checkoutPath, "ls-remote", "--refs", "origin"]);
+    return this.runCheckoutGit(checkoutPath, ["ls-remote", "--refs", "origin"]);
   }
 
   showRemoteFile(checkoutPath: string, branch: string, path: string): Promise<CommandResult> {
-    return this.runGit(["-C", checkoutPath, "show", `origin/${branch}:${path}`]);
+    return this.runCheckoutGit(checkoutPath, ["show", `origin/${branch}:${path}`], { objectsOnly: true });
   }
 
   checkoutBranch(checkoutPath: string, branch: string, startPoint: string): Promise<CommandResult> {
-    return this.runGit(["-C", checkoutPath, "checkout", "-B", branch, startPoint]);
+    return this.runCheckoutGit(checkoutPath, ["checkout", "-B", branch, startPoint]);
   }
 
   checkoutOrphanBranch(checkoutPath: string, branch: string): Promise<CommandResult> {
-    return this.runGit(["-C", checkoutPath, "checkout", "--orphan", branch]);
+    return this.runCheckoutGit(checkoutPath, ["checkout", "--orphan", branch]);
   }
 
   fetchBranch(checkoutPath: string, branch: string): Promise<CommandResult> {
-    return this.runGit(["-C", checkoutPath, "fetch", "origin", `refs/heads/${branch}:refs/remotes/origin/${branch}`]);
+    return this.runCheckoutGit(checkoutPath, ["fetch", "origin", `refs/heads/${branch}:refs/remotes/origin/${branch}`]);
   }
 
   fetchDefaultBranch(checkoutPath: string, branch: string): Promise<CommandResult> {
-    return this.runGit(["-C", checkoutPath, "fetch", "origin", `refs/heads/${branch}:refs/remotes/origin/${branch}`]);
+    return this.runCheckoutGit(checkoutPath, ["fetch", "origin", `refs/heads/${branch}:refs/remotes/origin/${branch}`]);
   }
 
   defaultBranchCommit(checkoutPath: string, branch: string): Promise<CommandResult> {
-    return this.runGit(["-C", checkoutPath, "rev-parse", `origin/${branch}`]);
+    return this.runCheckoutGit(checkoutPath, ["rev-parse", `origin/${branch}`], { objectsOnly: true });
   }
 
   changedFiles(checkoutPath: string, fromCommit: string, toCommit: string): Promise<CommandResult> {
-    return this.runGit([
-      "-C", checkoutPath, "diff", "--name-status", fromCommit, toCommit, "--",
+    return this.runCheckoutGit(checkoutPath, [
+      "diff", "--name-status", fromCommit, toCommit, "--",
       ".openmembrane/manifest.json", ".openmembrane/memories",
-    ]);
+    ], { objectsOnly: true });
   }
 
   addOpenMembraneFiles(checkoutPath: string): Promise<CommandResult> {
-    return this.runGit(["-C", checkoutPath, "add", "--", ".openmembrane"]);
+    return this.runCheckoutGit(checkoutPath, ["add", "--", ".openmembrane"], { recordFileTypes: true });
   }
 
   commit(checkoutPath: string, message: string): Promise<CommandResult> {
-    return this.runGit(["-C", checkoutPath, "commit", "-m", message]);
+    return this.runCheckoutGit(checkoutPath, ["commit", "-m", message]);
   }
 
   pushBranch(checkoutPath: string, branch: string): Promise<CommandResult> {
-    return this.runGit(["-C", checkoutPath, "push", "origin", `HEAD:refs/heads/${branch}`]);
+    return this.runCheckoutGit(checkoutPath, ["push", "origin", `HEAD:refs/heads/${branch}`]);
   }
 
   private runGh(args: readonly string[]): Promise<CommandResult> {
     return this.runner.run({ executable: "gh", args, ...(this.projectRoot === undefined ? {} : { cwd: this.projectRoot }) });
   }
 
-  private runGit(args: readonly string[]): Promise<CommandResult> {
-    return this.runner.run({ executable: "git", args, ...(this.projectRoot === undefined ? {} : { cwd: this.projectRoot }) });
+  private runCheckoutGit(
+    checkoutPath: string,
+    args: readonly string[],
+    options: Omit<NonNullable<Command["memoryCheckout"]>, "path"> = {},
+  ): Promise<CommandResult> {
+    return this.runGit(["-C", checkoutPath, ...args], { path: checkoutPath, ...options });
+  }
+
+  private runGit(args: readonly string[], memoryCheckout?: Command["memoryCheckout"]): Promise<CommandResult> {
+    return this.runner.run({
+      executable: "git",
+      args,
+      ...(this.projectRoot === undefined ? {} : { cwd: this.projectRoot }),
+      ...(memoryCheckout === undefined ? {} : { memoryCheckout }),
+    });
   }
 }
 
@@ -179,6 +205,34 @@ export class ExecFileCommandRunner implements CommandRunner {
   constructor(private readonly environment?: () => NodeJS.ProcessEnv) {}
 
   async run(command: Command): Promise<CommandResult> {
+    if (command.memoryCheckout === undefined) return this.execute(command);
+    const { path, objectsOnly, recordFileTypes } = command.memoryCheckout;
+    if (path === undefined) return this.execute({ ...command, args: [...hardenedGitOptions, ...command.args] });
+
+    const checkoutPath = resolve(path);
+    const gitDirectory = join(checkoutPath, ".git");
+    if (!await hasSafeCheckoutLayout(checkoutPath)) return untrustedCheckout();
+    if (objectsOnly !== true && !await hasNoNestedRepository(checkoutPath)) return untrustedCheckout();
+    // Reading one named file does not follow its includes or apply its settings.
+    const settings = await this.execute({
+      executable: "git",
+      args: ["config", "--file", join(gitDirectory, "config"), "--list", "-z"],
+      ...(command.cwd === undefined ? {} : { cwd: command.cwd }),
+    });
+    if (settings.exitCode !== 0 || !hasOnlySafeGitSettings(settings.stdout)) return untrustedCheckout();
+    return this.execute({
+      ...command,
+      args: [
+        `--git-dir=${gitDirectory}`,
+        `--work-tree=${checkoutPath}`,
+        ...hardenedGitOptions,
+        ...(recordFileTypes === true ? ["-c", "core.symlinks=true"] : []),
+        ...command.args,
+      ],
+    });
+  }
+
+  private async execute(command: Command): Promise<CommandResult> {
     try {
       const { stdout, stderr } = await execFileAsync(command.executable, [...command.args], {
         ...(command.cwd === undefined ? {} : { cwd: command.cwd }),
@@ -205,4 +259,8 @@ export class ExecFileCommandRunner implements CommandRunner {
       };
     }
   }
+}
+
+function untrustedCheckout(): CommandResult {
+  return { exitCode: -1, stdout: "", stderr: "", errorCode: untrustedCheckoutErrorCode };
 }

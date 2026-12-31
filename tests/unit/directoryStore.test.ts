@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, describe, expect, it } from "vitest";
@@ -29,6 +29,19 @@ async function tempDir(): Promise<string> {
   tempDirs.push(dir);
   return dir;
 }
+
+describe("entry paths", () => {
+  it.each([
+    ["ID", { id: "../../../escape" }],
+    ["scope", { scope: "../../escape" as MemoryEntry["scope"] }],
+    ["type", { type: "..\\escape" as MemoryEntry["type"] }],
+  ])("refuses to write an entry whose %s leaves the store", async (_field, overrides) => {
+    const dir = await tempDir();
+
+    await expect(writeEntry(join(dir, "store"), entry(overrides))).rejects.toMatchObject({ code: "STORAGE_ERROR" });
+    await expect(readdir(dir, { recursive: true })).resolves.not.toContainEqual(expect.stringMatching(/\.json$/));
+  });
+});
 
 describe("readJsonObject", () => {
   it("returns undefined when file does not exist", async () => {

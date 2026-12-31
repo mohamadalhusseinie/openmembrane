@@ -274,6 +274,23 @@ describe("GitHub Team guided connect", () => {
     expect(await service.inspectOnboarding("project-a")).toMatchObject({ connection: { repositoryInitialized: true } });
   });
 
+  it("replaces an unusable checkout on reconnect without touching a stored path outside local storage", async () => {
+    const { runner, service, collaborationStore, storageDir } = await setup();
+    runner.add({ nameWithOwner: "team/memory" });
+    const first = await service.connect({ projectId: "project-a", repository: repo("team", "memory") });
+    if (first.kind !== "connected") throw new Error("expected connected");
+    const outside = await mkdtemp(join(tmpdir(), "openmembrane-outside-"));
+    tempDirs.push(outside);
+    await collaborationStore.saveProjectConfig({ ...first.config, checkoutPath: outside });
+    runner.clones.clear();
+
+    const repaired = await service.connect({ projectId: "project-a", repository: repo("team", "memory") });
+    if (repaired.kind !== "unchanged") throw new Error("expected unchanged");
+    expect(repaired.config.checkoutPath.startsWith(join(storageDir, "collaboration", "repos", "project-a."))).toBe(true);
+    await expect(stat(first.config.checkoutPath)).rejects.toMatchObject({ code: "ENOENT" });
+    expect((await stat(outside)).isDirectory()).toBe(true);
+  });
+
   it("revalidates before saving and keeps prior state on rejection", async () => {
     const { runner, service, collaborationStore, diagnostics } = await setup();
     runner.add({ nameWithOwner: "team/memory", isPrivate: false });

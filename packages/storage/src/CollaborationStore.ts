@@ -1,5 +1,5 @@
 import { readdir, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve, sep } from "node:path";
 import type {
   CollaborationCheckpoint,
   CollaborationEvent,
@@ -7,6 +7,7 @@ import type {
   CollaborationStore,
   CollaborationProposal,
 } from "@openmembrane/core";
+import { pathSegment, unsafeIdentifier } from "./pathSegment";
 import { readJsonArray, readJsonObject, writeJsonArray, writeJsonObject } from "./jsonFile";
 
 export class JsonCollaborationStore implements CollaborationStore {
@@ -16,8 +17,16 @@ export class JsonCollaborationStore implements CollaborationStore {
     this.baseDir = join(baseDir, "collaboration");
   }
 
+  // Project IDs may contain "/" (for example "org/repo"), so they are checked for containment rather than syntax.
+  private path(kind: string, ...segments: string[]): string {
+    const directory = resolve(this.baseDir, kind);
+    const path = resolve(directory, ...segments.map((segment) => `./${segment}`));
+    if (!path.startsWith(`${directory}${sep}`)) throw unsafeIdentifier();
+    return path;
+  }
+
   async getProjectConfig(projectId: string): Promise<CollaborationProjectConfig | undefined> {
-    return readJsonObject<CollaborationProjectConfig>(join(this.baseDir, "projects", `${projectId}.json`));
+    return readJsonObject<CollaborationProjectConfig>(this.path("projects", `${projectId}.json`));
   }
 
   async saveProjectConfig(config: CollaborationProjectConfig): Promise<CollaborationProjectConfig> {
@@ -35,16 +44,16 @@ export class JsonCollaborationStore implements CollaborationStore {
       createdAt: config.createdAt,
       updatedAt: config.updatedAt,
     };
-    await writeJsonObject(join(this.baseDir, "projects", `${config.projectId}.json`), persistedConfig);
+    await writeJsonObject(this.path("projects", `${config.projectId}.json`), persistedConfig);
     return config;
   }
 
   async getProposal(projectId: string, memoryId: string): Promise<CollaborationProposal | undefined> {
-    return readJsonObject<CollaborationProposal>(join(this.baseDir, "proposals", projectId, `${memoryId}.json`));
+    return readJsonObject<CollaborationProposal>(this.path("proposals", projectId, `${pathSegment(memoryId)}.json`));
   }
 
   async listProposals(projectId: string): Promise<CollaborationProposal[]> {
-    const proposalDir = join(this.baseDir, "proposals", projectId);
+    const proposalDir = this.path("proposals", projectId);
     let fileNames: string[];
     try {
       fileNames = await readdir(proposalDir);
@@ -63,30 +72,30 @@ export class JsonCollaborationStore implements CollaborationStore {
   }
 
   async saveProposal(proposal: CollaborationProposal): Promise<CollaborationProposal> {
-    await writeJsonObject(join(this.baseDir, "proposals", proposal.projectId, `${proposal.memory.id}.json`), proposal);
+    await writeJsonObject(this.path("proposals", proposal.projectId, `${pathSegment(proposal.memory.id)}.json`), proposal);
     return proposal;
   }
 
   async listEvents(projectId: string): Promise<CollaborationEvent[]> {
-    return readJsonArray<CollaborationEvent>(join(this.baseDir, "events", `${projectId}.json`));
+    return readJsonArray<CollaborationEvent>(this.path("events", `${projectId}.json`));
   }
 
   async appendEvent(event: CollaborationEvent): Promise<void> {
     const events = await this.listEvents(event.projectId);
-    await writeJsonArray(join(this.baseDir, "events", `${event.projectId}.json`), [...events, event]);
+    await writeJsonArray(this.path("events", `${event.projectId}.json`), [...events, event]);
   }
 
   async getCheckpoint(projectId: string): Promise<CollaborationCheckpoint | undefined> {
-    return readJsonObject<CollaborationCheckpoint>(join(this.baseDir, "checkpoints", `${projectId}.json`));
+    return readJsonObject<CollaborationCheckpoint>(this.path("checkpoints", `${projectId}.json`));
   }
 
   async saveCheckpoint(checkpoint: CollaborationCheckpoint): Promise<CollaborationCheckpoint> {
-    await writeJsonObject(join(this.baseDir, "checkpoints", `${checkpoint.projectId}.json`), checkpoint);
+    await writeJsonObject(this.path("checkpoints", `${checkpoint.projectId}.json`), checkpoint);
     return checkpoint;
   }
 
   async deleteCheckpoint(projectId: string): Promise<void> {
-    await rm(join(this.baseDir, "checkpoints", `${projectId}.json`), { force: true });
+    await rm(this.path("checkpoints", `${projectId}.json`), { force: true });
   }
 }
 
