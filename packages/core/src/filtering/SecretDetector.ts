@@ -14,10 +14,11 @@ const secretNames =
   "api[_-]?key|secret|token|password|passwd|pwd|client[_-]?secret|access[_-]?token|(?:secret[_-]?)?access[_-]?key|(?:secret|private)[_-]?key";
 /**
  * A value that only names where the secret comes from, such as `${DB_PASSWORD}`. Anything next to it makes it a literal.
+ * An empty default (`${NAME:-}`) or an error message (`${NAME:?message}`) is not a value either.
  * Without braces only the usual upper-case spelling counts, because a password may itself start with "$".
  */
 const reference =
-  "(?:\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}|\\$\\{\\{\\s*[A-Za-z_][A-Za-z0-9_.]*\\s*\\}\\}|process\\.env\\.[A-Za-z_][A-Za-z0-9_]*|\\$(?:[A-Z]+|[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+))";
+  "(?:\\$\\{[A-Za-z_][A-Za-z0-9_]*(?::?-|:?\\?[^}\\r\\n]{0,200})?\\}|\\$\\{\\{\\s*[A-Za-z_][A-Za-z0-9_.]*\\s*\\}\\}|process\\.env\\.[A-Za-z_][A-Za-z0-9_]*|\\$(?:[A-Z]+|[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+))";
 const variableReference = new RegExp(`(?:(["'\`])${reference}\\1|${reference}["'\`]?)[.,;:)\\]}]*(?=\\s|$)`, "y");
 /** Quoted values run to the closing quote, even on a later line, or to the end of the line when it is missing. */
 const quotedValue = (quote: string): string =>

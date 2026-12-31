@@ -100,7 +100,8 @@ as a secret.
 
 Detection is based on patterns and cannot recognize every secret. Known limits:
 values shorter than eight characters, quoted passphrases whose first word is
-shorter than that, camelCase names such as `dbPassword`, private keys assembled
+shorter than that, everything after the first space in an unquoted value,
+camelCase names such as `dbPassword`, private keys assembled
 from several string literals, and secrets in prose without a recognizable name or
 format.
 

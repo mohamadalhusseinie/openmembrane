@@ -191,6 +191,8 @@ describe("SecretDetector", () => {
       "The npm_config_registry variable selects the registry.",
       "POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}",
       "Set `API_TOKEN=${API_TOKEN}`.",
+      "POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}",
+      "POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?must be set}",
       "In Docker Compose, set POSTGRES_PASSWORD: $POSTGRES_PASSWORD.",
       'DB_PASSWORD="$DB_PASSWORD" npm start',
       "token: ${{ secrets.DEPLOY_TOKEN }}",
