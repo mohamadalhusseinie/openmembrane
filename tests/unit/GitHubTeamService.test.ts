@@ -2,13 +2,13 @@ import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { OpenMembraneError } from "@openmembrane/core";
 import type { CollaborationProposal, CollaborationStore, DiagnosticEvent, DiagnosticsLogStore } from "@openmembrane/core";
 import type { CollaborationProjectConfig, MemoryEntry } from "@openmembrane/core";
 import { JsonCollaborationStore, JsonMemoryStore } from "@openmembrane/storage";
 import { GitHubCli, type CommandRunner } from "../../packages/service/src/collaboration/GitHubCli";
-import { GitHubTeamService, maxSharedMemories } from "../../packages/service/src/collaboration/GitHubTeamService";
+import { GitHubTeamService, maxSharedMemories, sharedFilesTimeoutMs } from "../../packages/service/src/collaboration/GitHubTeamService";
 import { entry } from "./helpers";
 
 const tempDirs: string[] = [];
@@ -1359,6 +1359,90 @@ describe("GitHubTeamService synchronization limits", () => {
     await expect(collaborationStore.getCheckpoint("project-a")).resolves.toBeUndefined();
     expect(runner.commands.some((command) => command.args[3]?.includes("/memories/"))).toBe(false);
     expect(diagnostics.events.map((event) => event.code)).toEqual(["GITHUB_MEMORY_LIMIT_EXCEEDED"]);
+  });
+
+  describe("when reading the memories takes too long", () => {
+    const memories = Array.from({ length: 100 }, (_, index) => sharedMemory({ id: `mem_${index}` }));
+    const isMemoryRead = (command: Command): boolean => command.args[3]?.includes("/memories/") ?? false;
+    const slowReads: [string, () => CommandResult | undefined][] = [
+      ["one read times out", () => ({ exitCode: -1, stdout: "", stderr: "", errorCode: "ETIMEDOUT" })],
+      ["every read is slow but succeeds", () => {
+        elapsedMs += sharedFilesTimeoutMs / 10;
+        return undefined;
+      }],
+    ];
+    let elapsedMs = 0;
+
+    beforeEach(() => {
+      elapsedMs = 0;
+      vi.spyOn(performance, "now").mockImplementation(() => elapsedMs);
+    });
+    afterEach(() => vi.restoreAllMocks());
+
+    it.each(slowReads)("keeps the previous snapshot and checkpoint when %s", async (_, respond) => {
+      const storageDir = await createStorageDir();
+      const runner = new ExpectedCommandRunner();
+      addFullRefreshCommands(runner, storageDir, memories);
+      const reads: Command[] = [];
+      const { service, collaborationStore, memoryStore, diagnostics } = createService(storageDir, withResponses(runner, (command) => {
+        if (command.args[2] === "diff") return { exitCode: 0, stdout: "M\t.openmembrane/manifest.json\n", stderr: "" };
+        if (!isMemoryRead(command)) return undefined;
+        reads.push(command);
+        return respond();
+      }));
+      const checkpoint = { projectId: "project-a", defaultBranchCommit: "1234567", syncedAt: configuredAt };
+      await collaborationStore.saveProjectConfig(githubProjectConfig(storageDir));
+      await collaborationStore.saveCheckpoint(checkpoint);
+      await memoryStore.save({ ...acceptedMemory({ id: "mem_kept" }), source: { kind: "import", tool: "github" } });
+
+      await service.refreshBeforeRetrieval("project-a");
+
+      expect(reads.length).toBeLessThan(20);
+      expect(reads.every((command) => command.timeoutMs !== undefined && command.timeoutMs <= sharedFilesTimeoutMs)).toBe(true);
+      await expect(memoryStore.list("project-a")).resolves.toEqual([expect.objectContaining({ id: "mem_kept", status: "active" })]);
+      await expect(collaborationStore.getCheckpoint("project-a")).resolves.toEqual(checkpoint);
+      await expect(collaborationStore.listEvents("project-a")).resolves.toEqual([]);
+      expect(diagnostics.events.map((event) => event.code)).toEqual(["GITHUB_SYNC_TIMED_OUT"]);
+    });
+
+    it.each(slowReads)("publishes nothing when %s", async (_, respond) => {
+      const storageDir = await createStorageDir();
+      const config = githubProjectConfig(storageDir);
+      const publication = new PublicationRunner(config.checkoutPath, memories);
+      let reads = 0;
+      const { service, collaborationStore, diagnostics } = createService(storageDir, withResponses(publication, (command) => {
+        if (!isMemoryRead(command)) return undefined;
+        reads += 1;
+        return respond();
+      }));
+      await collaborationStore.saveProjectConfig(config);
+
+      await expect(service.publishAcceptedMemory(acceptedMemory({ id: "mem_new" }))).resolves.toMatchObject({ kind: "retry_scheduled" });
+
+      expect(reads).toBeLessThan(20);
+      expect(publication.commands.some((command) => command.args[2] === "push")).toBe(false);
+      expect(diagnostics.events.map((event) => event.code)).toEqual(["GITHUB_SYNC_TIMED_OUT"]);
+    });
+  });
+
+  it("stops checking proposal reviews after one times out", async () => {
+    const storageDir = await createStorageDir();
+    const runner = new ExpectedCommandRunner();
+    addFullRefreshCommands(runner, storageDir, []);
+    let checks = 0;
+    const { service, collaborationStore } = createService(storageDir, withResponses(runner, (command) => {
+      if (command.args[0] !== "pr") return undefined;
+      checks += 1;
+      return { exitCode: -1, stdout: "", stderr: "", errorCode: "ETIMEDOUT" };
+    }));
+    await collaborationStore.saveProjectConfig(githubProjectConfig(storageDir));
+    for (const id of ["mem_1", "mem_2", "mem_3"]) {
+      await collaborationStore.saveProposal({ ...existingOpenProposal(), memory: sharedMemory({ id }) });
+    }
+
+    await service.refreshBeforeRetrieval("project-a");
+
+    expect(checks).toBe(1);
   });
 
   it("reads the memories of a repository a few at a time", async () => {

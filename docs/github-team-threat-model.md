@@ -241,6 +241,7 @@ Failure behavior:
 | `gh` command, or local `git` command | 30 seconds | The command is stopped and treated as failed |
 | `git` fetch, push, or remote listing | 60 seconds | The command is stopped and treated as failed |
 | `git` clone | 2 minutes | Connection fails |
+| Reading all memories for one refresh or publication | 60 seconds in total | Nothing is imported or published |
 | Memories in one repository | 1,000 | Nothing is imported or added |
 | Size of `manifest.json` | 1 MiB | Nothing is imported or published |
 
@@ -248,6 +249,12 @@ Exceeding the memory or manifest limit records `GITHUB_MEMORY_LIMIT_EXCEEDED`.
 Existing memories stay in use, and removals are not processed. At exactly 1,000
 memories, existing ones can still be updated or removed. Above the limit, remove
 memories on the default branch directly. The limits cannot be configured.
+
+Reading also stops as soon as one memory read times out. A stopped read records
+`GITHUB_SYNC_TIMED_OUT`. Retrieval continues with the existing memories, and the
+next refresh or publication retry reads the memories again. After a pull request
+check times out, the remaining checks wait for the next refresh, except for
+memories that this refresh removed.
 
 A push that reaches its time limit may already have been accepted by GitHub. The
 retry looks for an existing pull request before it creates one. Diagnostics for

@@ -24,7 +24,15 @@ import {
   validateMemoryFiles,
   validateProjectFile,
 } from "./GitHubRepository";
-import { GitHubCli, untrustedCheckoutErrorCode, type CommandResult, type GitHubPullRequestView, type GitHubRepositoryView } from "./GitHubCli";
+import {
+  commandTimedOutErrorCode,
+  GitHubCli,
+  githubCommandTimeoutsMs,
+  untrustedCheckoutErrorCode,
+  type CommandResult,
+  type GitHubPullRequestView,
+  type GitHubRepositoryView,
+} from "./GitHubCli";
 import {
   githubTeamHost,
   inspectGitHubTeamOnboarding,
@@ -85,6 +93,8 @@ export type PublishAcceptedMemoryResult =
 /** The most memories one repository can share. Each one is read with separate Git processes. */
 export const maxSharedMemories = 1_000;
 const maxConcurrentFileReads = 8;
+/** The most time spent reading the memories of one repository, because retrieval waits for it. */
+export const sharedFilesTimeoutMs = 60_000;
 const outputTooLargeErrorCode = "ERR_CHILD_PROCESS_STDIO_MAXBUFFER";
 
 interface SyncProblem {
@@ -108,6 +118,12 @@ const memoryLimitExceeded: SyncProblem = {
   code: "GITHUB_MEMORY_LIMIT_EXCEEDED",
   message: `The shared repository has more than ${maxSharedMemories} memories, so synchronization stopped and existing memories stay in use. ` +
     "Remove memories from the default branch to resume synchronization.",
+};
+
+const sharedFilesTimedOut: SyncProblem = {
+  code: "GITHUB_SYNC_TIMED_OUT",
+  message: "Reading the shared memories took too long, so synchronization stopped and existing memories stay in use. " +
+    "OpenMembrane will try again.",
 };
 
 const checkoutUntrusted: SyncProblem = {
@@ -526,10 +542,15 @@ export class GitHubTeamService {
     importedIds: ReadonlySet<string>,
     removedIds = new Set<string>(),
   ): Promise<void> {
+    let timedOut = false;
     for (const proposal of proposals) {
+      // After a timeout the rest waits for the next refresh, except removals: only this refresh knows they were applied.
+      if (timedOut && !removedIds.has(proposal.memory.id)) continue;
       if (proposal.review === undefined || proposal.state === "active" || proposal.state === "rejected" || proposal.state === "conflict") continue;
       if (!reviewBelongsTo(proposal.review, config.repository)) continue;
-      const view = parsePullRequestView(await this.github.inspectPullRequest(repositoryAddress(config.repository), proposal.review.id));
+      const result = await this.github.inspectPullRequest(repositoryAddress(config.repository), proposal.review.id);
+      if (result.errorCode === commandTimedOutErrorCode) timedOut = true;
+      const view = parsePullRequestView(result);
       if (view === undefined) continue;
       const timestamp = this.now();
       if (view.state === "MERGED") {
@@ -594,10 +615,11 @@ export class GitHubTeamService {
     const filesToRead = changedFiles === undefined
       ? manifest.value.memories.filter((memory) => !duplicateIds.has(memory.id)).map((memory) => `.openmembrane/memories/${memory.id}.json`)
       : [...changedFiles].filter((path) => authoritativeIds.has(memoryIdFromPath(path)) && !duplicateIds.has(memoryIdFromPath(path)));
-    const remoteFiles = await mapWithConcurrency(filesToRead, maxConcurrentFileReads, async (path) => {
-      const result = await this.github.showRemoteFile(config.checkoutPath, config.repository.defaultBranch, path);
-      return succeeded(result) ? { path, content: result.stdout } : { path, content: "" };
-    });
+    const remoteFiles = await this.readSharedFiles(config, filesToRead);
+    if (remoteFiles === undefined) {
+      await this.recordRefreshProblem(config.projectId, sharedFilesTimedOut);
+      return incompleteSnapshot();
+    }
     const validation = validateMemoryFiles(remoteFiles, config.projectId);
     for (const quarantined of validation.quarantined) {
       await this.appendEvent(config.projectId, memoryIdFromPath(quarantined.path), "memory_quarantined");
@@ -950,12 +972,9 @@ export class GitHubTeamService {
     if (manifest.value.memories.length > maxSharedMemories) throw new PublicationBlockedError(memoryLimitExceeded);
     const ids = manifest.value.memories.map((item) => item.id);
     if (duplicateManifestIds(ids).size > 0) throw new Error("Default branch manifest contains duplicate memories.");
-    const files = await mapWithConcurrency(ids, maxConcurrentFileReads, async (id) => {
-      const path = `.openmembrane/memories/${id}.json`;
-      const result = await this.github.showRemoteFile(config.checkoutPath, config.repository.defaultBranch, path);
-      return { id, path, content: succeeded(result) ? result.stdout : "" };
-    });
-    const snapshotFiles = files.filter((file) => file.id !== proposedMemoryId);
+    const files = await this.readSharedFiles(config, ids.map((id) => `.openmembrane/memories/${id}.json`));
+    if (files === undefined) throw new PublicationBlockedError(sharedFilesTimedOut);
+    const snapshotFiles = files.filter((file) => memoryIdFromPath(file.path) !== proposedMemoryId);
     const validation = validateMemoryFiles(snapshotFiles, config.projectId);
     if (validation.quarantined.length > 0 || validation.valid.length !== snapshotFiles.length) {
       throw new Error("Default branch memory snapshot is invalid.");
@@ -965,6 +984,35 @@ export class GitHubTeamService {
       throw new Error("Default branch memory snapshot hash mismatch.");
     }
     return validation.valid;
+  }
+
+  /** Returns undefined when a read times out or all reads together take too long, so a partial snapshot is never used. */
+  private async readSharedFiles(
+    config: CollaborationProjectConfig,
+    paths: readonly string[],
+  ): Promise<{ path: string; content: string }[] | undefined> {
+    const deadline = performance.now() + sharedFilesTimeoutMs;
+    const files: { path: string; content: string }[] = [];
+    const remaining = paths.entries();
+    let stopped = false;
+    await Promise.all(Array.from({ length: Math.min(maxConcurrentFileReads, paths.length) }, async () => {
+      for (const [index, path] of remaining) {
+        const remainingMs = deadline - performance.now();
+        if (stopped || remainingMs <= 0) {
+          stopped = true;
+          return;
+        }
+        const result = await this.github.showRemoteFile(
+          config.checkoutPath,
+          config.repository.defaultBranch,
+          path,
+          Math.min(remainingMs, githubCommandTimeoutsMs.default),
+        );
+        if (result.errorCode === commandTimedOutErrorCode) stopped = true;
+        files[index] = { path, content: succeeded(result) ? result.stdout : "" };
+      }
+    }));
+    return stopped ? undefined : files;
   }
 
   private async runProjectOperation<T>(projectId: string, operation: () => Promise<T>): Promise<T> {
@@ -1321,15 +1369,6 @@ function defaultBranchProblem(view: GitHubRepositoryView, repository: Collaborat
     message: "The default branch of the shared repository changed, so synchronization stopped and existing memories stay in use. " +
       "Update the OpenMembrane metadata on the new default branch if needed, then reconnect GitHub Team.",
   };
-}
-
-async function mapWithConcurrency<T, R>(items: readonly T[], limit: number, map: (item: T) => Promise<R>): Promise<R[]> {
-  const results: R[] = [];
-  const remaining = items.entries();
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
-    for (const [index, item] of remaining) results[index] = await map(item);
-  }));
-  return results;
 }
 
 function parseRepositoryView(result: CommandResult, expectedNameWithOwner: string): GitHubRepositoryView | undefined {

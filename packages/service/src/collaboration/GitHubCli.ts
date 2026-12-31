@@ -139,8 +139,8 @@ export class GitHubCli {
     return this.runCheckoutGit(checkoutPath, ["ls-remote", "--refs", "origin"], {}, githubCommandTimeoutsMs.transfer);
   }
 
-  showRemoteFile(checkoutPath: string, branch: string, path: string): Promise<CommandResult> {
-    return this.runCheckoutGit(checkoutPath, ["show", `origin/${branch}:${path}`], { objectsOnly: true });
+  showRemoteFile(checkoutPath: string, branch: string, path: string, timeoutMs?: number): Promise<CommandResult> {
+    return this.runCheckoutGit(checkoutPath, ["show", `origin/${branch}:${path}`], { objectsOnly: true }, timeoutMs);
   }
 
   checkoutBranch(checkoutPath: string, branch: string, startPoint: string): Promise<CommandResult> {
@@ -228,6 +228,7 @@ export class ExecFileCommandRunner implements CommandRunner {
     const { path, objectsOnly, recordFileTypes } = command.memoryCheckout;
     if (path === undefined) return this.execute({ ...command, args: [...hardenedGitOptions, ...command.args] });
 
+    const startedAt = performance.now();
     const checkoutPath = resolve(path);
     const gitDirectory = join(checkoutPath, ".git");
     if (!await hasSafeCheckoutLayout(checkoutPath)) return untrustedCheckout();
@@ -241,8 +242,12 @@ export class ExecFileCommandRunner implements CommandRunner {
     });
     if (settings.errorCode === commandTimedOutErrorCode) return settings;
     if (settings.exitCode !== 0 || !hasOnlySafeGitSettings(settings.stdout)) return untrustedCheckout();
+    // The time limit covers the settings check and the command together.
+    const remainingMs = command.timeoutMs === undefined ? undefined : command.timeoutMs - (performance.now() - startedAt);
+    if (remainingMs !== undefined && remainingMs <= 0) return { exitCode: -1, stdout: "", stderr: "", errorCode: commandTimedOutErrorCode };
     return this.execute({
       ...command,
+      ...(remainingMs === undefined ? {} : { timeoutMs: remainingMs }),
       args: [
         `--git-dir=${gitDirectory}`,
         `--work-tree=${checkoutPath}`,
