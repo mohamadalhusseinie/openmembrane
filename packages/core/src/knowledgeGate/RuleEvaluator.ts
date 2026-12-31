@@ -1,5 +1,7 @@
 import { Script } from "node:vm";
 import type { ChangedFile } from "./ChangeSet";
+import { companionChangeEvaluator } from "./companionChange";
+import { forbiddenImportEvaluator } from "./forbiddenImport";
 import type { KnowledgeGateRule } from "./KnowledgeGate";
 
 /** Evidence an evaluator reports for a violation; `line` must be an added line in the head file. */
@@ -13,19 +15,30 @@ export interface RuleEvidence {
 export type RuleEvaluatorOutcome =
   | { outcome: "not_applicable"; reason: string }
   | { outcome: "compliant" }
-  | { outcome: "violations"; evidence: RuleEvidence[]; remediation?: string }
-  | { outcome: "unable_to_evaluate"; reason: string };
+  | { outcome: "violations"; evidence: RuleEvidence[]; remediation?: string; unevaluatedPaths?: string[] }
+  | { outcome: "unable_to_evaluate"; reason: string; unevaluatedPaths?: string[] };
 
 /**
- * Judges one approved rule against the readable changed files the rule applies to. Evaluators are
- * read-only: they receive frozen inputs and must not persist anything.
+ * Judges one approved rule against the changed files the rule applies to. Evaluators are read-only:
+ * they receive frozen inputs and must not persist anything.
  */
 export interface KnowledgeGateRuleEvaluator {
   readonly id: string;
   /** Only deterministic evaluators can produce error-severity findings for enforceable rules. */
   readonly deterministic: boolean;
+  /**
+   * What the verdict depends on. `content` (default) evaluators receive only readable files, and the
+   * rule cannot pass while an applicable file is unreadable. `paths` evaluators also receive binary,
+   * oversized, and omitted files, and must report ambiguity themselves.
+   */
+  readonly basis?: "content" | "paths";
   supports(rule: KnowledgeGateRule): boolean;
-  evaluate(rule: KnowledgeGateRule, files: readonly ChangedFile[]): RuleEvaluatorOutcome | Promise<RuleEvaluatorOutcome>;
+  /** `changedFiles` is every changed file for `paths` evaluators and equals `files` otherwise. */
+  evaluate(
+    rule: KnowledgeGateRule,
+    files: readonly ChangedFile[],
+    changedFiles: readonly ChangedFile[]
+  ): RuleEvaluatorOutcome | Promise<RuleEvaluatorOutcome>;
 }
 
 /** Schema v1 `forbidden_regex` assertion: a violation is an added line that matches the pattern. */
@@ -35,7 +48,7 @@ export const forbiddenRegexEvaluator: KnowledgeGateRuleEvaluator = {
   supports: (rule) => rule.assertion?.kind === "forbidden_regex",
   evaluate(rule, files) {
     const assertion = rule.assertion;
-    if (!assertion) return { outcome: "unable_to_evaluate", reason: "missing_assertion" };
+    if (assertion?.kind !== "forbidden_regex") return { outcome: "unable_to_evaluate", reason: "missing_assertion" };
     const added: { path: string; line: number; content: string }[] = [];
     for (const file of files) {
       for (const hunk of file.hunks) {
@@ -80,4 +93,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
-export const defaultKnowledgeGateEvaluators: readonly KnowledgeGateRuleEvaluator[] = [forbiddenRegexEvaluator];
+export const defaultKnowledgeGateEvaluators: readonly KnowledgeGateRuleEvaluator[] = [
+  forbiddenRegexEvaluator, companionChangeEvaluator, forbiddenImportEvaluator
+];

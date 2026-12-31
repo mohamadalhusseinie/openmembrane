@@ -9,6 +9,9 @@ import { defaultKnowledgeGateEvaluators, type KnowledgeGateRuleEvaluator, type R
 export const knowledgeGateEvaluationStates = ["passed", "findings", "unable_to_evaluate"] as const;
 export type KnowledgeGateEvaluationState = (typeof knowledgeGateEvaluationStates)[number];
 
+export const knowledgeGateEnforcements = ["passed", "failed", "unable_to_evaluate"] as const;
+export type KnowledgeGateEnforcement = (typeof knowledgeGateEnforcements)[number];
+
 export const fileCoverages = ["text", "no_text_changes", "unavailable", "binary", "generated", "oversized"] as const;
 export type FileCoverage = (typeof fileCoverages)[number];
 
@@ -79,7 +82,8 @@ export interface KnowledgeGateRuleResult {
   evaluator?: string;
   /**
    * Applicable files whose relevant content is not in the evaluated diff: binary, oversized or
-   * omitted patches, and renamed or copied files that moved into the rule's paths.
+   * omitted patches, renamed or copied files that moved into the rule's paths, and files the
+   * evaluator could not judge.
    */
   unevaluatedPaths?: string[];
 }
@@ -93,6 +97,11 @@ export interface KnowledgeGateFileCoverage {
 
 export interface KnowledgeGateEvaluation {
   state: KnowledgeGateEvaluationState;
+  /**
+   * Verdict for a required check, from enforceable rules only: advisory rules never affect it, and it
+   * is `passed` only when every applicable enforceable rule was evaluated without a violation.
+   */
+  enforcement: KnowledgeGateEnforcement;
   /** Set when the whole change set could not be evaluated. */
   reason?: "baseline_absent" | "baseline_invalid" | "baseline_revision_mismatch" | "unsupported_input" | "too_many_files" | "too_many_lines";
   issues?: ChangeSetIssue[];
@@ -116,7 +125,7 @@ const secretDetector = new SecretDetector();
  * never mutates its inputs, and never treats the change itself as approved knowledge.
  */
 export async function evaluateKnowledgeGate(input: EvaluateKnowledgeGateInput): Promise<KnowledgeGateEvaluation> {
-  const empty = { baselineRevision: input.baselineRevision, findings: [], rules: [], files: [] };
+  const empty = { enforcement: "unable_to_evaluate" as const, baselineRevision: input.baselineRevision, findings: [], rules: [], files: [] };
   if (input.baseline.status === "absent") return { state: "unable_to_evaluate", reason: "baseline_absent", ...empty };
   if (input.baseline.status === "invalid") return { state: "unable_to_evaluate", reason: "baseline_invalid", ...empty };
 
@@ -149,7 +158,15 @@ export async function evaluateKnowledgeGate(input: EvaluateKnowledgeGateInput): 
   const state: KnowledgeGateEvaluationState = findings.length > 0
     ? "findings"
     : rules.some((rule) => rule.outcome === "unable_to_evaluate") ? "unable_to_evaluate" : "passed";
-  return { state, baselineRevision: input.baselineRevision, ...revisions, findings, rules, files };
+  return { state, enforcement: enforcementOf(rules, findings), baselineRevision: input.baselineRevision, ...revisions, findings, rules, files };
+}
+
+function enforcementOf(rules: readonly KnowledgeGateRuleResult[], findings: readonly KnowledgeGateFinding[]): KnowledgeGateEnforcement {
+  if (findings.some((finding) => finding.severity === "error")) return "failed";
+  // Violations without an error come from a non-deterministic evaluator, which cannot settle an enforceable rule.
+  return rules.some((rule) => rule.level === "enforceable" && (rule.outcome === "unable_to_evaluate" || rule.outcome === "violations"))
+    ? "unable_to_evaluate"
+    : "passed";
 }
 
 async function evaluateRule(
@@ -177,46 +194,53 @@ async function evaluateRule(
     .map((file) => file.path);
   const applicable = {
     ...base,
-    applicability: { status: "applicable", paths: relevant.map((file) => file.path) } as RuleApplicability,
-    ...(unreadable.length > 0 ? { unevaluatedPaths: unreadable } : {})
+    applicability: { status: "applicable", paths: relevant.map((file) => file.path) } as RuleApplicability
+  };
+  const listUnevaluated = (paths: readonly string[]) => {
+    const known = files.filter((file) => paths.includes(file.path)).map((file) => file.path);
+    return known.length > 0 ? { unevaluatedPaths: known } : {};
   };
   // Evaluators are untrusted callbacks; they must never be able to alter the approved rule.
   const isolatedRule = deepFreeze(structuredClone(rule));
   let evaluator: KnowledgeGateRuleEvaluator | undefined;
-  let identity: { id: string; deterministic: boolean } | undefined;
+  let identity: { id: string; deterministic: boolean; pathBased: boolean } | undefined;
   try {
     evaluator = evaluators.find((candidate) => candidate.supports(isolatedRule));
-    if (evaluator) identity = { id: String(evaluator.id), deterministic: evaluator.deterministic === true };
+    if (evaluator) identity = { id: String(evaluator.id), deterministic: evaluator.deterministic === true, pathBased: evaluator.basis === "paths" };
   } catch {
-    return { ...applicable, outcome: "unable_to_evaluate", reason: "evaluator_error" };
+    return { ...applicable, ...listUnevaluated(unreadable), outcome: "unable_to_evaluate", reason: "evaluator_error" };
   }
-  if (!evaluator || !identity) return { ...applicable, outcome: "unable_to_evaluate", reason: "no_evaluator" };
+  if (!evaluator || !identity) return { ...applicable, ...listUnevaluated(unreadable), outcome: "unable_to_evaluate", reason: "no_evaluator" };
 
-  const withEvaluator = { ...applicable, evaluator: identity.id };
-  if (readable.length === 0) return { ...withEvaluator, outcome: "unable_to_evaluate", reason: "unreadable_files" };
+  const evaluated = identity.pathBased ? Object.freeze(relevant) : readable;
+  const visible = identity.pathBased ? files : readable;
+  const skippedPaths = identity.pathBased ? [] : unreadable;
+  const withEvaluator = { ...applicable, ...listUnevaluated(skippedPaths), evaluator: identity.id };
+  if (evaluated.length === 0) return { ...withEvaluator, outcome: "unable_to_evaluate", reason: "unreadable_files" };
   let outcome: RuleEvaluatorOutcome | undefined;
   try {
-    outcome = normalizeOutcome(await evaluator.evaluate(isolatedRule, readable));
+    outcome = normalizeOutcome(await evaluator.evaluate(isolatedRule, evaluated, visible));
   } catch {
     outcome = undefined;
   }
   if (!outcome) return { ...withEvaluator, outcome: "unable_to_evaluate", reason: "evaluator_error" };
+  const reportedPaths = "unevaluatedPaths" in outcome ? listUnevaluated([...skippedPaths, ...(outcome.unevaluatedPaths ?? [])]) : {};
 
   switch (outcome.outcome) {
     case "violations": {
       if (outcome.evidence.length === 0) return { ...withEvaluator, outcome: "unable_to_evaluate", reason: "violation_without_evidence" };
-      const safe = safeOutput(readable);
+      const safe = safeOutput(visible);
       const remediation = safe(outcome.remediation, defaultRemediation);
       for (const evidence of outcome.evidence) {
-        findings.push(toFinding(rule, identity, locate(evidence.path, evidence.line, readable), safe(evidence.detail, defaultEvidence), remediation));
+        findings.push(toFinding(rule, identity, locate(evidence.path, evidence.line, evaluated), safe(evidence.detail, defaultEvidence), remediation));
       }
-      return { ...withEvaluator, outcome: "violations" };
+      return { ...withEvaluator, ...reportedPaths, outcome: "violations" };
     }
     case "unable_to_evaluate":
-      return { ...withEvaluator, outcome: "unable_to_evaluate", reason: reasonCode(outcome.reason) };
+      return { ...withEvaluator, ...reportedPaths, outcome: "unable_to_evaluate", reason: reasonCode(outcome.reason) };
     case "compliant":
     case "not_applicable":
-      if (unreadable.length > 0) return { ...withEvaluator, outcome: "unable_to_evaluate", reason: "unreadable_files" };
+      if (skippedPaths.length > 0) return { ...withEvaluator, outcome: "unable_to_evaluate", reason: "unreadable_files" };
       return outcome.outcome === "compliant"
         ? { ...withEvaluator, outcome: "compliant" }
         : { ...withEvaluator, outcome: "skipped", reason: reasonCode(outcome.reason) };
@@ -238,8 +262,9 @@ function normalizeOutcome(raw: unknown): RuleEvaluatorOutcome | undefined {
     case "compliant":
       return { outcome: "compliant" };
     case "not_applicable":
+      return { outcome: "not_applicable", reason: reasonCode(raw.reason) };
     case "unable_to_evaluate":
-      return { outcome: raw.outcome, reason: reasonCode(raw.reason) };
+      return { outcome: "unable_to_evaluate", reason: reasonCode(raw.reason), ...unevaluatedPathsOf(raw) };
     case "violations": {
       if (!Array.isArray(raw.evidence)) return undefined;
       const evidence: RuleEvidence[] = [];
@@ -253,11 +278,16 @@ function normalizeOutcome(raw: unknown): RuleEvaluatorOutcome | undefined {
         });
       }
       const remediation = raw.remediation;
-      return { outcome: "violations", evidence, ...(typeof remediation === "string" ? { remediation } : {}) };
+      return { outcome: "violations", evidence, ...(typeof remediation === "string" ? { remediation } : {}), ...unevaluatedPathsOf(raw) };
     }
     default:
       return undefined;
   }
+}
+
+function unevaluatedPathsOf(raw: Record<string, unknown>): { unevaluatedPaths?: string[] } {
+  const paths = raw.unevaluatedPaths;
+  return Array.isArray(paths) ? { unevaluatedPaths: paths.filter((path): path is string => typeof path === "string") } : {};
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

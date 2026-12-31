@@ -68,7 +68,7 @@ command or GitHub check runs it yet (see [Evaluating Changes](#evaluating-change
 | `scope` | Memory scope (for example `global`, `frontend`). |
 | `paths` | Sorted, unique repository-relative glob patterns using `/`; no absolute paths or empty, `.` or `..` segments. Empty means the whole repository. |
 | `level` | `advisory` (default) or `enforceable`. |
-| `assertion` | Optional verifiable check. Version 1 supports `forbidden_regex` with a `pattern` (max 500 characters) and optional `flags` from `imsu`. Required for `enforceable` rules. |
+| `assertion` | Optional verifiable check, selected by `kind`: `forbidden_regex`, `companion_change`, or `forbidden_import` (see [Typed Assertions](#typed-assertions)). Required for `enforceable` rules. |
 | `approval` | `approvedAt`, plus `enforcementApprovedAt` only for enforceable rules. |
 | `supersededBy` | Replacement rule ID in the same snapshot; present only on superseded rules. Chains must not cycle. |
 | `history` | Ordered revision records: `revision`, `change` (`created`, `updated`, `superseded`, `revoked`), UTC `at`, optional `reason` (max 500 characters, required for revocation). |
@@ -76,6 +76,83 @@ command or GitHub check runs it yet (see [Evaluating Changes](#evaluating-change
 Unknown fields are rejected at every level. The file is written
 deterministically (rules sorted by ID, fixed key order, two-space indentation,
 trailing newline) so revisions produce small, reviewable diffs.
+
+## Typed Assertions
+
+An assertion is the only thing a deterministic evaluator judges. Rule text is
+never parsed into policy: a rule without an assertion stays advisory, cannot be
+approved as enforceable, and is reported as `unable_to_evaluate`
+(`no_evaluator`) rather than compliant. No evaluator runs project code or uses
+the network.
+
+| `kind` | Fields | Violation |
+| --- | --- | --- |
+| `forbidden_regex` | `pattern` (max 500 characters), optional `flags` from `imsu` | An added line matches the pattern. |
+| `companion_change` | `companionPaths`: glob patterns | A file in the rule's `paths` changed and no companion file did. |
+| `forbidden_import` | `modules`: module patterns | An added JavaScript or TypeScript import names a forbidden module. |
+
+`companionPaths` and `modules` hold 1 to 50 unique, secret-free entries. Both
+kinds require the rule to have non-empty `paths`. An unknown `kind`, or a field
+that belongs to another kind, makes the snapshot invalid.
+
+### `companion_change`
+
+```json
+{ "kind": "companion_change", "companionPaths": ["docs/**", "README.md"] }
+```
+
+The rule's `paths` select the files that need a companion; `companionPaths`
+uses the same glob syntax and must differ from `paths`. A file matching both is
+a companion, not a trigger.
+
+- **Trigger:** a file with changed content, or one added to, deleted from,
+  copied into, or renamed across the boundary of `paths`. Mode-only changes and
+  pure renames within `paths` do not count, and generated files are excluded.
+- **Companion:** any one companion file with changed content satisfies the
+  rule, including a binary, oversized, or generated one. A deletion, mode-only
+  change, or pure rename within `companionPaths` does not.
+- **Finding:** one per triggering file, located at the file.
+- **Skipped:** `no_triggering_changes`.
+- **Unable to evaluate:** `ambiguous_companion_change` when the only candidate
+  is an omitted patch, an empty new file, a pure copy, or an unchanged file
+  moved into `companionPaths`; `ambiguous_triggering_change` when only an
+  omitted patch might be a trigger.
+
+The check proves that a companion file changed, not that the change is
+relevant or correct.
+
+### `forbidden_import`
+
+```json
+{ "kind": "forbidden_import", "modules": ["lodash", "./packages/storage"] }
+```
+
+The rule's `paths` select the importing files.
+
+- A bare pattern such as `lodash` matches that specifier and its subpaths
+  (`lodash/map`), not `lodash-es` or relative specifiers.
+- A pattern starting with `./` is a path from the repository root. It matches
+  relative specifiers that resolve to that path or below it. Omit the file
+  extension and a trailing `/index`.
+- Static imports (including type-only), `export … from`, `import x = require()`,
+  `require()`, and dynamic `import()` are recognized. Text inside strings and
+  comments is not an import.
+- Only a specifier on an *added* line counts, so existing and removed imports
+  never violate the rule. The line-level finding names the matched pattern.
+- **Skipped:** `no_added_lines`.
+- **Unable to evaluate:** `ambiguous_import` when an added import has a computed
+  or escaped name, or the hunk may begin inside a comment or template literal;
+  `unsupported_file_type` for files other than JavaScript and TypeScript; and
+  `unreadable_files`. Violations proven elsewhere in the change are still
+  reported, with the remaining files in `unevaluatedPaths`.
+
+Limitations: the check reads diff hunks, not whole files. It cannot see a
+comment or template literal that both opens and closes outside the hunk, so
+supply more diff context (for example `git diff -U50`) when a rule cannot be
+evaluated. JSX text is not parsed. Path aliases and the `node:` prefix are
+matched as written. `package.json`, `require.resolve`, `createRequire`, and an
+aliased `require` are not inspected. It catches ordinary mistakes and is not a
+defence against deliberate evasion.
 
 ## Privacy
 
@@ -90,6 +167,8 @@ carries data that local exports would exclude by default.
 ```sh
 openmembrane gate approve <memoryId> [--paths <a,b>] [--preview]
 openmembrane gate approve <memoryId> --enforceable --forbidden-regex <pattern> [--regex-flags <imsu>]
+openmembrane gate approve <memoryId> --paths "src/api/**" --companion-paths "docs/**,README.md" [--enforceable]
+openmembrane gate approve <memoryId> --paths "apps/**" --forbidden-imports "lodash,./packages/storage" [--enforceable]
 openmembrane gate revoke <ruleId> --reason "Obsolete after the migration"
 openmembrane gate supersede <ruleId> --replacement-id <ruleId> [--reason <text>]
 ```
@@ -97,7 +176,9 @@ openmembrane gate supersede <ruleId> --replacement-id <ruleId> [--reason <text>]
 - Rules are **advisory by default**. Advisory rules may carry an assertion but
   never block a pull request.
 - `--enforceable` is never inferred from memory type, content, or an assertion;
-  it requires the flag plus an explicit, valid `--forbidden-regex` assertion.
+  it requires the flag plus exactly one explicit, valid assertion:
+  `--forbidden-regex`, `--companion-paths`, or `--forbidden-imports`. The last
+  two take comma-separated lists and also require `--paths`.
 - Approving a memory that already has an active rule restates the whole rule
   and records an `updated` revision. Omitted options reset to defaults
   (advisory, unscoped, no assertion) instead of inheriting earlier values.
@@ -204,8 +285,12 @@ Only `active` rules are considered, in rule ID order. For each rule:
    rule against the readable applicable files' hunks: changed lines plus the
    bounded context the diff carries. Evaluators receive a deeply frozen copy
    of the rule and a frozen file list, so they cannot alter approved
-   knowledge or the evaluated input. The default evaluator handles the
-   schema v1 `forbidden_regex` assertion: an *added* line matching the pattern
+   knowledge or the evaluated input. The default evaluators handle the three
+   [typed assertions](#typed-assertions). An evaluator declares its `basis`:
+   `content` (the default) receives only readable files, and `paths` (used by
+   `companion_change`) also receives binary, oversized, and omitted files plus
+   every changed file, and must report ambiguity itself. For
+   `forbidden_regex`, an *added* line matching the pattern
    is a violation; removed lines never are, and a change with no added lines is
    skipped (`no_added_lines`). Matching runs in a separate V8 context with a
    one-second budget per rule; a pattern that exceeds it (for example through
@@ -217,12 +302,17 @@ Only `active` rules are considered, in rule ID order. For each rule:
    supports it (`no_evaluator`, for example an advisory rule without an
    assertion), the evaluator's `supports` or `evaluate` throws or `evaluate`
    returns a malformed result (`evaluator_error`), or an applicable file
-   could not be assessed (`unreadable_files`, listed in `unevaluatedPaths`):
+   could not be assessed (`unreadable_files` for content-based evaluators,
+   listed in `unevaluatedPaths`):
    binary, oversized, or omitted content, or a file renamed or copied into
    the rule's paths from outside them, whose unchanged content is not in the
    diff.
 
 ### File Handling
+
+This table describes content-based checks. `companion_change` judges which files
+changed, so it follows [its own rules](#companion_change) for deletions,
+renames, binaries, and omitted patches.
 
 | Case | Coverage | Behavior |
 | --- | --- | --- |
@@ -252,6 +342,15 @@ so nothing is silently dropped.
   `unsupported_input` with `issues`, `too_many_files`, or `too_many_lines`);
 - `passed` otherwise, including when no rule applies.
 
+`enforcement` is the verdict for a required check. It considers only
+`enforceable` rules, so an advisory rule can never fail or block it:
+
+- `failed` when an enforceable rule produced an `error` finding;
+- `unable_to_evaluate` when no such finding exists but an enforceable rule
+  could not be assessed, or the whole input could not be evaluated. A caller
+  must not treat this as a pass;
+- `passed` otherwise.
+
 Each finding carries a stable `finding_` ID (derived from the rule ID and
 revision, evaluator, location, and evidence), the rule ID, revision, source
 memory ID, type, and level, `severity`, `evaluator`, `location`, a short
@@ -264,8 +363,9 @@ diff line (8 or more characters), matches the secret detector, or exceeds
 500 characters is replaced with a generic message. Evaluator-provided
 `reason` values in rule results are kept only when they are short
 snake_case codes; anything else is reported as `unspecified`. `severity` is `error` only for an `enforceable` rule judged by a
-deterministic evaluator and `warning` otherwise; deciding whether a finding
-blocks a check, and formatting it for people, is left to callers.
+deterministic evaluator and `warning` otherwise; mapping
+`enforcement` to a check conclusion, and formatting findings for people, is
+left to callers.
 
 ## Migration
 

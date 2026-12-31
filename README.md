@@ -92,6 +92,7 @@ openmembrane team connect
 openmembrane team configure --owner my-team --repo private-memory
 openmembrane team status
 openmembrane gate approve <memory-id> --paths "src/**"
+openmembrane gate approve <memory-id> --enforceable --paths "src/**" --companion-paths "docs/**"
 openmembrane gate revoke <rule-id> --reason "Obsolete"
 openmembrane gate validate --ref <base-sha>
 ```
@@ -120,7 +121,8 @@ that an unmerged proposal is already active.
 `gate` commands manage the committed PR knowledge gate snapshot
 (`openmembrane/knowledge-gate.json`). Memories enter it only through explicit
 `gate approve`; rules are advisory unless approved with `--enforceable` and a
-verifiable assertion. `gate validate` reads the snapshot (optionally from a
+verifiable assertion (forbidden text, a required companion change, or a
+forbidden import). `gate validate` reads the snapshot (optionally from a
 pinned git revision) without the daemon and exits `0` when valid, `1` when
 invalid, and `2` when absent. See [Knowledge Gate](docs/knowledge-gate.md).
 

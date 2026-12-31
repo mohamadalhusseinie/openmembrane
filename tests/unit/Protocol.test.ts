@@ -26,6 +26,17 @@ describe("v1 protocol", () => {
     });
   }
 
+  it("carries every knowledge gate assertion kind and rejects unsupported ones", () => {
+    const { request } = endpoints.approveKnowledgeGateRule;
+    for (const assertion of [
+      { kind: "companion_change", companionPaths: ["docs/**"] }, { kind: "forbidden_import", modules: ["lodash"] },
+    ]) {
+      expect(request.parse({ projectRoot, memoryId: "mem_1", assertion })).toMatchObject({ assertion });
+    }
+    expect(request.safeParse({ projectRoot, memoryId: "mem_1", assertion: { kind: "companion_change", pattern: "x" } }).success).toBe(false);
+    expect(request.safeParse({ projectRoot, memoryId: "mem_1", assertion: { kind: "natural_language" } }).success).toBe(false);
+  });
+
   it("accepts relationship and candidate edit audit events", () => {
     const events = (["relationship_created", "relationship_removed", "candidate_updated"] as const).map((type) => ({
       id: `audit_${type}`, projectId: "project-a", type, entityId: "rel_1", createdAt: "2026-05-08T00:00:00.000Z",

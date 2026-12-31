@@ -85,7 +85,7 @@ audit before retrying a mutation.
 | `bootstrap decline` | `decideRepositoryBootstrap` |
 | `bootstrap cancel --run-id <id>` | `cancelRepositoryBootstrap` |
 | `bootstrap runs [--limit <n>] [--run-id <id>]` | `listRepositoryBootstrapRuns` |
-| `gate approve <memoryId> [--paths <a,b>] [--enforceable --forbidden-regex <pattern> [--regex-flags <imsu>]] [--preview]` | `approveKnowledgeGateRule` |
+| `gate approve <memoryId> [--paths <a,b>] [--forbidden-regex <pattern> [--regex-flags <imsu>] \| --companion-paths <a,b> \| --forbidden-imports <a,b>] [--enforceable] [--preview]` | `approveKnowledgeGateRule` |
 | `gate revoke <ruleId> --reason <text> [--preview]` | `revokeKnowledgeGateRule` |
 | `gate supersede <ruleId> --replacement-id <ruleId> [--reason <text>] [--preview]` | `supersedeKnowledgeGateRule` |
 
@@ -212,7 +212,10 @@ memory. See [Knowledge Gate](knowledge-gate.md).
 
 `POST /v1/knowledge-gate/rules`, `/v1/knowledge-gate/rules/revoke`, and
 `/v1/knowledge-gate/rules/supersede` mutate the project's
-`openmembrane/knowledge-gate.json`. Each accepts `preview` and returns the
+`openmembrane/knowledge-gate.json`. Approval takes an optional `assertion`
+discriminated by `kind` (`forbidden_regex`, `companion_change`, or
+`forbidden_import`; see [Typed Assertions](knowledge-gate.md#typed-assertions)).
+Each accepts `preview` and returns the
 repository-relative `path`, the `change` (`created`, `updated`, `superseded`,
 `revoked`, or `unchanged`), whether the file was `written`, the resulting
 `rule`, and the full serialized `content`. Approval reads the memory through
