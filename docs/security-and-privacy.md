@@ -80,6 +80,9 @@ that `gh` may store credentials in plain text without a system keyring, that
 OpenMembrane never reads or stores the token, and that cancelling does not
 revoke the login (`gh auth logout --hostname github.com`).
 
+The [GitHub Team Threat Model](github-team-threat-model.md) describes the
+repository trust boundary, how shared memory is validated, and known gaps.
+
 Rule-based filters should detect:
 
 - API keys

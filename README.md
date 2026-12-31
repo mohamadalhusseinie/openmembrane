@@ -615,6 +615,7 @@ npm run build
 - [Knowledge Gate](docs/knowledge-gate.md) — committed PR-gate snapshot schema, approval, base-revision loading, and the core change-evaluation contract
 - [Architecture](docs/architecture.md) — pipeline design, type schemas, MCP tool surface, package dependencies
 - [Security and Privacy](docs/security-and-privacy.md) — secret handling, data storage rules, LLM usage policy
+- [GitHub Team Threat Model](docs/github-team-threat-model.md) — trust boundaries, controls, known gaps, and deployment guidance
 - [Product Vision](docs/product-vision.md) — product thesis, UX workflow, memory quality criteria
 - [Deployment Modes](docs/deployment-modes.md) — current Local Private and GitHub Team modes, plus planned team modes
 - [Roadmap](docs/roadmap.md) — phased delivery plan for Local Private, GitHub Team, and planned team modes
