@@ -44,6 +44,11 @@ describe("knowledge gate snapshot", () => {
     expect(baseline.activeRules.map((rule) => rule.id)).toEqual(["rule_advisory", "rule_enforced"]);
   });
 
+  it.each(["${POSTGRES_PASSWORD}", "$POSTGRES_PASSWORD"])("loads a rule that refers to the variable %s", (reference) => {
+    const text = mutated((s) => { s.rules[0].content = `In Docker Compose, set POSTGRES_PASSWORD: ${reference}.`; });
+    expect(loadKnowledgeGateBaseline(text).status).toBe("loaded");
+  });
+
   it("distinguishes an absent snapshot from an invalid one", () => {
     expect(loadKnowledgeGateBaseline(undefined)).toEqual({ status: "absent" });
     expect(loadKnowledgeGateBaseline("{not json")).toMatchObject({ status: "invalid" });

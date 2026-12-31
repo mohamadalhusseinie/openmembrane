@@ -191,6 +191,8 @@ describe("SecretDetector", () => {
       "The npm_config_registry variable selects the registry.",
       "POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}",
       "Set `API_TOKEN=${API_TOKEN}`.",
+      "In Docker Compose, set POSTGRES_PASSWORD: $POSTGRES_PASSWORD.",
+      'DB_PASSWORD="$DB_PASSWORD" npm start',
       "token: ${{ secrets.DEPLOY_TOKEN }}",
       "const token = process.env.API_TOKEN;",
     ])("accepts %s", (text) => {
@@ -251,13 +253,23 @@ describe("SecretDetector", () => {
     it.each([
       ['DB_PASSWORD="alpha-bravo charlie-delta" # note', 'DB_[REDACTED:env_secret]" # note'],
       ["password: 'it-is-our \\'quoted\\' phrase', next", "[REDACTED:env_secret]', next"],
+      ['password="${DB_PASSWORD} synthetic-tail" x', '[REDACTED:env_secret]" x'],
+      ['DB_PASSWORD="alpha-bravo\ncharlie-delta"\nNEXT=1', 'DB_[REDACTED:env_secret]"\nNEXT=1'],
+      ['DB_PASSWORD="alpha-bravo charlie\nNEXT=1', "DB_[REDACTED:env_secret]\nNEXT=1"],
+      ["password=$ecretvalue x", "[REDACTED:env_secret] x"],
       ["DB_PASSWORD=${PREFIX}hunter2hunter2 x", "DB_[REDACTED:env_secret] x"],
       ["DB_PASSWORD=${PASSWORD:-hunter2hunter2} x", "DB_[REDACTED:env_secret] x"],
     ])("removes the whole value in %s", (text, expected) => {
       expect(detector.redact(text).redactedText).toBe(expected);
     });
 
-    it.each(["-----BEGIN ENCRYPTED PRIVATE KEY-----\n", "eyJ-"])("scans repeated %j in linear time", (part) => {
+    it.each([
+      "-----BEGIN ENCRYPTED PRIVATE KEY-----\n",
+      "Version: -----BEGIN PGP PRIVATE KEY BLOCK-----\n",
+      "eyJ-",
+      'password="abcdefgh\n',
+      "password='abcdefgh\\' \"",
+    ])("scans repeated %j in linear time", (part) => {
       const text = part.repeat(Math.ceil(1_000_000 / part.length));
       const startedAt = performance.now();
       detector.scan(text);

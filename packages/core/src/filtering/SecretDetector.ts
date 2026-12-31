@@ -12,12 +12,21 @@ export interface RedactionResult {
 
 const secretNames =
   "api[_-]?key|secret|token|password|passwd|pwd|client[_-]?secret|access[_-]?token|(?:secret[_-]?)?access[_-]?key|(?:secret|private)[_-]?key";
-/** A value that only names where the secret comes from, such as `${DB_PASSWORD}`. Anything next to it makes it a literal. */
-const variableReference =
-  "[\"'`]?(?:\\$\\{[a-z_][a-z0-9_]*\\}|\\$\\{\\{\\s*[a-z_][a-z0-9_.]*\\s*\\}\\}|process\\.env\\.[a-z_][a-z0-9_]*)[\"'`]?[.,;:)\\]}]*(?=\\s|$)";
-/** Quoted values run to the closing quote, so a value with spaces is not cut in half. */
-const secretValue =
-  "(?:\"(?:\\\\.|[^\"\\s\\\\]){8,}(?:\\\\.|[^\"\\\\\\r\\n])*|'(?:\\\\.|[^'\\s\\\\]){8,}(?:\\\\.|[^'\\\\\\r\\n])*|[\"']?[^\"'\\s]{8,})";
+/**
+ * A value that only names where the secret comes from, such as `${DB_PASSWORD}`. Anything next to it makes it a literal.
+ * Without braces only the usual upper-case spelling counts, because a password may itself start with "$".
+ */
+const reference =
+  "(?:\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}|\\$\\{\\{\\s*[A-Za-z_][A-Za-z0-9_.]*\\s*\\}\\}|process\\.env\\.[A-Za-z_][A-Za-z0-9_]*|\\$(?:[A-Z]+|[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+))";
+const variableReference = new RegExp(`(?:(["'\`])${reference}\\1|${reference}["'\`]?)[.,;:)\\]}]*(?=\\s|$)`, "y");
+/** Quoted values run to the closing quote, even on a later line, or to the end of the line when it is missing. */
+const quotedValue = (quote: string): string =>
+  `${quote}(?:\\\\.|[^${quote}\\s\\\\]){8,}(?:(?:\\\\[\\s\\S]|[^${quote}\\\\])*(?=${quote})|(?:\\\\.|[^${quote}\\\\\\r\\n])*)`;
+// The name may follow a prefix, as in DB_PASSWORD or AWS_SECRET_ACCESS_KEY.
+const secretAssignment = new RegExp(
+  `(?<![A-Za-z0-9])(?:${secretNames})\\b["']?\\s*[:=]\\s*(${quotedValue('"')}|${quotedValue("'")}|["']?[^"'\\s]{8,})`,
+  "gi"
+);
 
 const secretPatterns: Array<{ type: string; pattern: RegExp }> = [
   { type: "aws_access_key", pattern: /\bA[KS]IA[0-9A-Z]{16}\b/g },
@@ -31,13 +40,19 @@ const secretPatterns: Array<{ type: string; pattern: RegExp }> = [
   {
     type: "database_url",
     pattern: /\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis):\/\/[^\s"'`<>]+/gi
-  },
-  {
-    type: "env_secret",
-    // The name may follow a prefix, as in DB_PASSWORD or AWS_SECRET_ACCESS_KEY.
-    pattern: new RegExp(`(?<![A-Za-z0-9])(?:${secretNames})\\b["']?\\s*[:=]\\s*(?!${variableReference})${secretValue}`, "gi")
   }
 ];
+
+function scanAssignments(text: string): SecretFinding[] {
+  const findings: SecretFinding[] = [];
+  for (const match of text.matchAll(secretAssignment)) {
+    const end = match.index + match[0].length;
+    variableReference.lastIndex = end - (match[1]?.length ?? 0);
+    if (variableReference.test(text)) continue;
+    findings.push({ type: "env_secret", match: match[0], start: match.index, end });
+  }
+  return findings;
+}
 
 /** Checks each run of token characters once; one combined pattern would rescan the run from every "eyJ" in it. */
 function scanJwts(text: string, anyCase = false): SecretFinding[] {
@@ -70,16 +85,17 @@ function scanPrivateKeys(text: string): SecretFinding[] {
       open = [];
     }
   }
-  for (const begin of open) {
+  for (const [index, begin] of open.entries()) {
     const bodyStart = begin.index + begin[0].length;
-    const end = keyBodyEnd(text, bodyStart);
-    if (end > bodyStart) add(begin.index, end);
+    // Each body stops at the next header, so no part of the text is read twice.
+    const length = keyBodyLength(text.slice(bodyStart, open[index + 1]?.index));
+    if (length > 0) add(begin.index, bodyStart + length);
   }
   return findings;
 }
 
-/** Returns where the armored body ends, or `start` when prose follows the BEGIN line. */
-function keyBodyEnd(text: string, start: number): number {
+/** Returns the length of the armored body, or 0 when prose follows the BEGIN line. */
+function keyBodyLength(text: string): number {
   const separator = /(?:\s|\\[nr])+/y;
   const metadata = /[A-Za-z][A-Za-z-]*: [^\r\n\\]*/y;
   const encoded = /=?[A-Za-z0-9+/]+={0,2}/y;
@@ -89,8 +105,8 @@ function keyBodyEnd(text: string, start: number): number {
     return pattern.exec(text)?.[0];
   };
 
-  let end = start;
-  let position = start;
+  let end = 0;
+  let position = 0;
   let sawFullLine = false;
   for (;;) {
     const gap = matchAt(separator, position);
@@ -117,7 +133,7 @@ function keyBodyEnd(text: string, start: number): number {
 
 export class SecretDetector {
   scan(text: string): SecretFinding[] {
-    const findings = [...scanPrivateKeys(text), ...scanJwts(text)];
+    const findings = [...scanPrivateKeys(text), ...scanJwts(text), ...scanAssignments(text)];
 
     for (const { type, pattern } of secretPatterns) {
       const regex = new RegExp(pattern.source, pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`);
@@ -143,16 +159,14 @@ export class SecretDetector {
 
   /** For values that may have been case-folded, which hides case-sensitive patterns such as AWS keys. */
   containsSecretInAnyCase(text: string): boolean {
-    const lowered = text.toLowerCase();
     return (
       this.containsSecret(text) ||
-      this.containsSecret(lowered) ||
       /\[redacted:[^\]]+\]/i.test(text) ||
       scanJwts(text, true).length > 0 ||
       secretPatterns.some(({ pattern }) => {
         const flags = pattern.flags.replace("g", "");
         const insensitive = new RegExp(pattern.source, flags.includes("i") ? flags : `${flags}i`);
-        return insensitive.test(text) || insensitive.test(lowered);
+        return insensitive.test(text);
       })
     );
   }

@@ -95,7 +95,8 @@ Rule-based filters detect:
 
 Detected secrets are redacted or blocked before memory extraction and before
 persistence. Overlapping findings are redacted as one span. A value that is only
-a variable reference, such as `${DB_PASSWORD}`, is not treated as a secret.
+a variable reference, such as `${DB_PASSWORD}` or `$DB_PASSWORD`, is not treated
+as a secret.
 
 Detection is based on patterns and cannot recognize every secret. Known limits:
 values shorter than eight characters, quoted passphrases whose first word is
