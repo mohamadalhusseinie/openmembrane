@@ -439,7 +439,7 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
     const plan = await bootstrap.plan({ selectedPaths: ["rules.ts"] });
     await bootstrap.decide({ decision: "accept", consentToken: status.consentToken, selectionToken: plan.selectionToken, selectedPaths: ["rules.ts"] });
     const [pending] = await state.pendingCandidateStore.list("project-a");
-    expect(pending).toMatchObject({ reason: "Proposed from rules.ts:1-1 during repository bootstrap.", tags: ["orders", "limits"] });
+    expect(pending).toMatchObject({ reason: "Proposed from verified repository evidence during repository bootstrap.", tags: ["orders", "limits"] });
     expect(JSON.stringify(pending)).not.toContain("leaked");
   });
 
