@@ -82,6 +82,39 @@ export type PublishAcceptedMemoryResult =
   | { kind: "retry_deferred"; nextAttemptAt: string }
   | { kind: "rejected"; code: "GITHUB_TEAM_NOT_CONFIGURED" | "GITHUB_MEMORY_INVALID"; message: string };
 
+/** The most memories one repository can share. Each one is read with separate Git processes. */
+export const maxSharedMemories = 1_000;
+const maxConcurrentFileReads = 8;
+const outputTooLargeErrorCode = "ERR_CHILD_PROCESS_STDIO_MAXBUFFER";
+
+interface SyncProblem {
+  code: string;
+  message: string;
+}
+
+/** Stops a publication for a reason the user can act on. */
+class PublicationBlockedError extends Error {
+  constructor(readonly problem: SyncProblem) {
+    super(problem.message);
+  }
+}
+
+const publicationFailed: SyncProblem = {
+  code: "GITHUB_PUBLICATION_FAILED",
+  message: "OpenMembrane could not publish the memory proposal; a retry has been scheduled.",
+};
+
+const memoryLimitExceeded: SyncProblem = {
+  code: "GITHUB_MEMORY_LIMIT_EXCEEDED",
+  message: `The shared repository has more than ${maxSharedMemories} memories, so synchronization stopped and existing memories stay in use. ` +
+    "Remove memories from the default branch to resume synchronization.",
+};
+
+const checkoutUntrusted: SyncProblem = {
+  code: "GITHUB_CHECKOUT_UNTRUSTED",
+  message: "The shared-memory checkout contains unexpected Git settings or files and was not used. Reconnect GitHub Team to create a new checkout.",
+};
+
 const retryBaseDelayMs = 60_000;
 const retryMaxDelayMs = 3_600_000;
 
@@ -104,7 +137,8 @@ export class GitHubTeamService {
   private readonly refreshInferredRelationships: ((projectId: string) => Promise<Relationship[]>) | undefined;
   private readonly now: () => string;
   private readonly projectOperations = new Map<string, Promise<void>>();
-  private readonly reportedUntrustedCheckouts = new Set<string>();
+  /** Problem codes already reported per project, because refresh runs before every retrieval. */
+  private readonly reportedRefreshProblems = new Map<string, Set<string>>();
 
   constructor(options: GitHubTeamServiceOptions) {
     this.collaborationStore = options.collaborationStore;
@@ -174,7 +208,7 @@ export class GitHubTeamService {
         return refreshed;
       }
       const config = await this.collaborationStore.saveProjectConfig({ ...refreshed.config, createdAt: connected.createdAt });
-      this.reportedUntrustedCheckouts.delete(projectId);
+      this.reportedRefreshProblems.delete(projectId);
       if (connected.checkoutPath !== checkoutPath) await this.removeCheckout(projectId, connected.checkoutPath);
       return { kind: "unchanged", config };
     }
@@ -214,6 +248,7 @@ export class GitHubTeamService {
     // memories are detached (idempotent), and its checkout is removed only after the new configuration is saved.
     if (connected) await this.detachImportedMemories(projectId);
     const config = await this.collaborationStore.saveProjectConfig(result.config);
+    this.reportedRefreshProblems.delete(projectId);
     if (connected && connected.checkoutPath !== checkoutPath) {
       await this.removeCheckout(projectId, connected.checkoutPath);
     }
@@ -365,7 +400,10 @@ export class GitHubTeamService {
     operation = "configure_github_team",
   ): Promise<ConfigureGitHubTeamResult> {
     const result = await this.prepareProject(input, checkoutPath, operation);
-    if (result.kind === "configured") await this.collaborationStore.saveProjectConfig(result.config);
+    if (result.kind === "configured") {
+      await this.collaborationStore.saveProjectConfig(result.config);
+      this.reportedRefreshProblems.delete(input.projectId);
+    }
     return result;
   }
 
@@ -404,9 +442,18 @@ export class GitHubTeamService {
 
     const proposals = await this.collaborationStore.listProposals(projectId);
 
-    const fetched = await this.github.fetchDefaultBranch(config.checkoutPath, config.repository.defaultBranch);
+    const [view, fetched] = await Promise.all([
+      this.repositoryView(config.repository),
+      this.github.fetchDefaultBranch(config.checkoutPath, config.repository.defaultBranch),
+    ]);
+    // Without an answer from GitHub, refresh continues with the recorded branch so that an outage does not block it.
+    const branchProblem = view === undefined ? undefined : defaultBranchProblem(view, config.repository);
+    if (branchProblem !== undefined) {
+      await this.recordRefreshProblem(projectId, branchProblem);
+      return;
+    }
     if (!succeeded(fetched)) {
-      if (fetched.errorCode === untrustedCheckoutErrorCode) await this.recordUntrustedCheckout(projectId);
+      if (fetched.errorCode === untrustedCheckoutErrorCode) await this.recordRefreshProblem(projectId, checkoutUntrusted);
       return;
     }
     const commitResult = await this.github.defaultBranchCommit(config.checkoutPath, config.repository.defaultBranch);
@@ -525,10 +572,17 @@ export class GitHubTeamService {
     changedFiles: Set<string> | undefined,
   ): Promise<SnapshotImportResult> {
     const manifestResult = await this.github.showRemoteFile(config.checkoutPath, config.repository.defaultBranch, ".openmembrane/manifest.json");
-    if (!succeeded(manifestResult)) return incompleteSnapshot();
+    if (!succeeded(manifestResult)) {
+      if (manifestResult.errorCode === outputTooLargeErrorCode) await this.recordRefreshProblem(config.projectId, memoryLimitExceeded);
+      return incompleteSnapshot();
+    }
     const manifest = validateManifestFile(manifestResult.stdout, config.projectId);
     if (manifest.kind === "quarantined" || manifest.value.defaultBranch !== config.repository.defaultBranch) {
       await this.appendEvent(config.projectId, undefined, "memory_quarantined");
+      return incompleteSnapshot();
+    }
+    if (manifest.value.memories.length > maxSharedMemories) {
+      await this.recordRefreshProblem(config.projectId, memoryLimitExceeded);
       return incompleteSnapshot();
     }
 
@@ -540,10 +594,10 @@ export class GitHubTeamService {
     const filesToRead = changedFiles === undefined
       ? manifest.value.memories.filter((memory) => !duplicateIds.has(memory.id)).map((memory) => `.openmembrane/memories/${memory.id}.json`)
       : [...changedFiles].filter((path) => authoritativeIds.has(memoryIdFromPath(path)) && !duplicateIds.has(memoryIdFromPath(path)));
-    const remoteFiles = await Promise.all(filesToRead.map(async (path) => {
+    const remoteFiles = await mapWithConcurrency(filesToRead, maxConcurrentFileReads, async (path) => {
       const result = await this.github.showRemoteFile(config.checkoutPath, config.repository.defaultBranch, path);
       return succeeded(result) ? { path, content: result.stdout } : { path, content: "" };
-    }));
+    });
     const validation = validateMemoryFiles(remoteFiles, config.projectId);
     for (const quarantined of validation.quarantined) {
       await this.appendEvent(config.projectId, memoryIdFromPath(quarantined.path), "memory_quarantined");
@@ -662,6 +716,12 @@ export class GitHubTeamService {
       return { kind: "retry_deferred", nextAttemptAt: existing.retry.nextAttemptAt };
     }
 
+    const repositoryProblem = await this.repositoryProblem(config.repository);
+    if (repositoryProblem !== undefined) {
+      const attempt = this.proposalForAttempt(existing, memory, timestamp, existing?.state === "active", operation, removalMemoryIds);
+      return this.schedulePublicationRetry(attempt, timestamp, repositoryProblem);
+    }
+
     const reusable = existing?.review !== undefined && (existing.state === "proposed" || existing.state === "sync_failed");
     const reviewView = reusable
       ? parsePullRequestView(await this.github.inspectPullRequest(repositoryAddress(config.repository), existing.review!.id))
@@ -726,7 +786,8 @@ export class GitHubTeamService {
       await this.appendEvent(projectId, memoryId, prior === undefined ? "proposal_created" : "review_updated");
       if (existingReview === undefined) await this.appendEvent(projectId, memoryId, "review_created");
       return { kind: "published", proposal: published };
-    } catch {
+    } catch (error) {
+      if (error instanceof PublicationBlockedError) return this.schedulePublicationRetry(proposal, timestamp, error.problem);
       const review = await this.findExistingPullRequest(config, branch, memoryId);
       if (review !== undefined) {
         const recovered: CollaborationProposal = {
@@ -744,19 +805,49 @@ export class GitHubTeamService {
           // Retry state below remains the durable fallback if recovery cannot be persisted.
         }
       }
-      const failed = this.failedProposal({
+      return this.schedulePublicationRetry({
         ...proposal,
         ...(review === undefined ? {} : { review }),
-      }, timestamp);
-      await this.collaborationStore.saveProposal(failed);
-      await this.appendEvent(projectId, memoryId, "retry_scheduled");
-      await this.recordPublicationFailure(projectId);
+      }, timestamp, publicationFailed);
+    }
+  }
+
+  private async schedulePublicationRetry(
+    proposal: CollaborationProposal,
+    timestamp: string,
+    problem: SyncProblem,
+  ): Promise<PublishAcceptedMemoryResult> {
+    const failed = this.failedProposal(proposal, timestamp, problem.code);
+    await this.collaborationStore.saveProposal(failed);
+    await this.appendEvent(proposal.projectId, proposal.memory.id, "retry_scheduled");
+    await this.recordSyncProblem(proposal.projectId, problem, "publish_github_memory");
+    return {
+      kind: "retry_scheduled",
+      code: "GITHUB_PUBLICATION_FAILED",
+      nextAttemptAt: failed.retry.nextAttemptAt as string,
+    };
+  }
+
+  private async repositoryView(repository: CollaborationProjectConfig["repository"]): Promise<GitHubRepositoryView | undefined> {
+    return parseRepositoryView(await this.github.repositoryView(repositoryAddress(repository)), `${repository.owner}/${repository.name}`);
+  }
+
+  private async repositoryProblem(repository: CollaborationProjectConfig["repository"]): Promise<SyncProblem | undefined> {
+    const view = await this.repositoryView(repository);
+    if (view === undefined) {
       return {
-        kind: "retry_scheduled",
-        code: "GITHUB_PUBLICATION_FAILED",
-        nextAttemptAt: failed.retry.nextAttemptAt as string,
+        code: "GITHUB_REPOSITORY_UNAVAILABLE",
+        message: "OpenMembrane could not confirm that the shared repository is still private, so the memory was not published. " +
+          "It may have been moved, or this GitHub account may have lost access. A retry has been scheduled.",
       };
     }
+    if (!view.isPrivate) {
+      return {
+        code: "GITHUB_REPOSITORY_NOT_PRIVATE",
+        message: "The shared repository is no longer private, so the memory was not published. Make the repository private again to resume publishing.",
+      };
+    }
+    return defaultBranchProblem(view, repository);
   }
 
   private proposalForAttempt(
@@ -790,12 +881,20 @@ export class GitHubTeamService {
     const defaultMemories = await this.defaultBranchMemories(config, memory.id);
     const removedIds = new Set(operation === "remove" ? [memory.id] : removalMemoryIds);
     if (![...removedIds].every(isSafeMemoryId)) throw new Error("A removed memory has an unsafe ID.");
+    const memories = operation === "remove"
+      ? defaultMemories.filter((entry) => !removedIds.has(entry.id))
+      : [...defaultMemories.filter((entry) => entry.id !== memory.id && !removedIds.has(entry.id)), memory];
+    if (memories.length > maxSharedMemories) {
+      throw new PublicationBlockedError({
+        code: memoryLimitExceeded.code,
+        message: `The shared repository already has the maximum of ${maxSharedMemories} memories, so the memory was not published. ` +
+          "Remove a shared memory to resume publishing.",
+      });
+    }
     const manifestFile = createManifestFile({
       projectId: memory.projectId,
       defaultBranch: config.repository.defaultBranch,
-      memories: operation === "remove"
-        ? defaultMemories.filter((entry) => !removedIds.has(entry.id))
-        : [...defaultMemories.filter((entry) => entry.id !== memory.id && !removedIds.has(entry.id)), memory],
+      memories,
       generatedAt: this.now(),
     });
     await mkdir(dirname(config.checkoutPath), { recursive: true });
@@ -822,6 +921,7 @@ export class GitHubTeamService {
       }
       return;
     }
+    if (projectFile.errorCode !== undefined) throw new Error("Default branch OpenMembrane metadata could not be read.");
 
     await this.runPublicationCommand(this.github.checkoutOrphanBranch(config.checkoutPath, config.repository.defaultBranch));
     const metadata = createProjectFile({ projectId: config.projectId, defaultBranch: config.repository.defaultBranch });
@@ -837,18 +937,24 @@ export class GitHubTeamService {
 
   private async defaultBranchMemories(config: CollaborationProjectConfig, proposedMemoryId?: string): Promise<SharedMemoryEntry[]> {
     const manifestResult = await this.github.showRemoteFile(config.checkoutPath, config.repository.defaultBranch, ".openmembrane/manifest.json");
-    if (!succeeded(manifestResult)) return [];
+    if (!succeeded(manifestResult)) {
+      if (manifestResult.errorCode === outputTooLargeErrorCode) throw new PublicationBlockedError(memoryLimitExceeded);
+      // Only Git itself can report a missing manifest. Treating a timeout as one would propose removing every memory.
+      if (manifestResult.errorCode !== undefined) throw new Error("Default branch manifest could not be read.");
+      return [];
+    }
     const manifest = validateManifestFile(manifestResult.stdout, config.projectId);
     if (manifest.kind !== "valid" || manifest.value.defaultBranch !== config.repository.defaultBranch) {
       throw new Error("Default branch manifest is invalid.");
     }
+    if (manifest.value.memories.length > maxSharedMemories) throw new PublicationBlockedError(memoryLimitExceeded);
     const ids = manifest.value.memories.map((item) => item.id);
     if (duplicateManifestIds(ids).size > 0) throw new Error("Default branch manifest contains duplicate memories.");
-    const files = await Promise.all(ids.map(async (id) => {
+    const files = await mapWithConcurrency(ids, maxConcurrentFileReads, async (id) => {
       const path = `.openmembrane/memories/${id}.json`;
       const result = await this.github.showRemoteFile(config.checkoutPath, config.repository.defaultBranch, path);
       return { id, path, content: succeeded(result) ? result.stdout : "" };
-    }));
+    });
     const snapshotFiles = files.filter((file) => file.id !== proposedMemoryId);
     const validation = validateMemoryFiles(snapshotFiles, config.projectId);
     if (validation.quarantined.length > 0 || validation.valid.length !== snapshotFiles.length) {
@@ -901,7 +1007,7 @@ export class GitHubTeamService {
     if (!succeeded(await command)) throw new Error("GitHub publication command failed.");
   }
 
-  private failedProposal(proposal: CollaborationProposal, timestamp: string): CollaborationProposal {
+  private failedProposal(proposal: CollaborationProposal, timestamp: string, failureCode: string): CollaborationProposal {
     const attempts = proposal.retry.attempts + 1;
     return {
       ...proposal,
@@ -911,45 +1017,33 @@ export class GitHubTeamService {
         attempts,
         lastAttemptAt: timestamp,
         nextAttemptAt: new Date(Date.parse(timestamp) + retryDelayMs(attempts)).toISOString(),
-        failureCode: "GITHUB_PUBLICATION_FAILED",
+        failureCode,
       },
       updatedAt: timestamp,
     };
   }
 
-  private async recordPublicationFailure(projectId: string): Promise<void> {
-    try {
-      await this.diagnosticsLogStore.append({
-        id: createId("diag"),
-        projectId,
-        severity: "error",
-        code: "GITHUB_PUBLICATION_FAILED",
-        message: "OpenMembrane could not publish the memory proposal; a retry has been scheduled.",
-        operation: "publish_github_memory",
-        source: "adapter",
-        createdAt: this.now(),
-      });
-    } catch {
-      // Diagnostic-storage failure must not discard durable retry state.
-    }
+  private async recordRefreshProblem(projectId: string, problem: SyncProblem): Promise<void> {
+    const reported = this.reportedRefreshProblems.get(projectId) ?? new Set<string>();
+    if (reported.has(problem.code)) return;
+    this.reportedRefreshProblems.set(projectId, reported.add(problem.code));
+    await this.recordSyncProblem(projectId, problem, "refresh_github_memory");
   }
 
-  private async recordUntrustedCheckout(projectId: string): Promise<void> {
-    if (this.reportedUntrustedCheckouts.has(projectId)) return;
-    this.reportedUntrustedCheckouts.add(projectId);
+  private async recordSyncProblem(projectId: string, problem: SyncProblem, operation: string): Promise<void> {
     try {
       await this.diagnosticsLogStore.append({
         id: createId("diag"),
         projectId,
         severity: "error",
-        code: "GITHUB_CHECKOUT_UNTRUSTED",
-        message: "The shared-memory checkout contains unexpected Git settings or files and was not used. Reconnect GitHub Team to create a new checkout.",
-        operation: "refresh_github_memory",
+        code: problem.code,
+        message: problem.message,
+        operation,
         source: "adapter",
         createdAt: this.now(),
       });
     } catch {
-      // Diagnostic-storage failure must not block retrieval of local memories.
+      // Diagnostic-storage failure must not discard durable retry state or block retrieval of local memories.
     }
   }
 
@@ -1217,6 +1311,25 @@ async function pathExists(path: string): Promise<boolean> {
 
 function succeeded(result: CommandResult): boolean {
   return result.exitCode === 0;
+}
+
+/** An empty repository has no default branch yet, which is not a change. */
+function defaultBranchProblem(view: GitHubRepositoryView, repository: CollaborationProjectConfig["repository"]): SyncProblem | undefined {
+  if (view.defaultBranchRef === null || view.defaultBranchRef.name === repository.defaultBranch) return undefined;
+  return {
+    code: "GITHUB_DEFAULT_BRANCH_CHANGED",
+    message: "The default branch of the shared repository changed, so synchronization stopped and existing memories stay in use. " +
+      "Update the OpenMembrane metadata on the new default branch if needed, then reconnect GitHub Team.",
+  };
+}
+
+async function mapWithConcurrency<T, R>(items: readonly T[], limit: number, map: (item: T) => Promise<R>): Promise<R[]> {
+  const results: R[] = [];
+  const remaining = items.entries();
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
+    for (const [index, item] of remaining) results[index] = await map(item);
+  }));
+  return results;
 }
 
 function parseRepositoryView(result: CommandResult, expectedNameWithOwner: string): GitHubRepositoryView | undefined {

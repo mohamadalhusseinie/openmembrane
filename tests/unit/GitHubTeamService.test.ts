@@ -8,7 +8,7 @@ import type { CollaborationProposal, CollaborationStore, DiagnosticEvent, Diagno
 import type { CollaborationProjectConfig, MemoryEntry } from "@openmembrane/core";
 import { JsonCollaborationStore, JsonMemoryStore } from "@openmembrane/storage";
 import { GitHubCli, type CommandRunner } from "../../packages/service/src/collaboration/GitHubCli";
-import { GitHubTeamService } from "../../packages/service/src/collaboration/GitHubTeamService";
+import { GitHubTeamService, maxSharedMemories } from "../../packages/service/src/collaboration/GitHubTeamService";
 import { entry } from "./helpers";
 
 const tempDirs: string[] = [];
@@ -22,6 +22,7 @@ interface Command {
   executable: string;
   args: readonly string[];
   cwd?: string;
+  timeoutMs?: number;
 }
 
 interface CommandResult {
@@ -51,6 +52,7 @@ class ExpectedCommandRunner {
       if (command.executable === "gh" && command.args[0] === "pr" && command.args[1] === "view") {
         return pullRequestView({ state: "OPEN" });
       }
+      if (command.executable === "gh" && command.args[0] === "repo") return repositoryView({ isPrivate: true });
       if (command.executable === "git" && command.args[2] === "fetch" && command.args[4] === "refs/heads/main:refs/remotes/origin/main") {
         return success();
       }
@@ -75,6 +77,7 @@ class InitialPublishThenUpdateRunner implements CommandRunner {
     this.commands.push(command);
     const proposalBranch = "openmembrane/memory/mem_1";
 
+    if (command.executable === "gh" && command.args[0] === "repo") return repositoryView({ isPrivate: true });
     if (command.executable === "git" && command.args[2] === "fetch" && command.args[4] === "refs/heads/main:refs/remotes/origin/main") return success();
     if (command.executable === "gh" && command.args[0] === "pr" && command.args[1] === "list") {
       return noOpenPullRequest();
@@ -125,6 +128,7 @@ class PublicationRunner implements CommandRunner {
 
   async run(command: Command): Promise<CommandResult> {
     this.commands.push(command);
+    if (command.executable === "gh" && command.args[0] === "repo") return repositoryView({ isPrivate: true });
     if (command.executable === "git" && command.args[2] === "fetch" && command.args[4] === "refs/heads/main:refs/remotes/origin/main") return success();
     if (command.executable === "gh" && command.args[0] === "pr" && command.args[1] === "list") return noOpenPullRequest();
     if (command.executable === "gh" && command.args[0] === "pr" && command.args[1] === "create") {
@@ -733,7 +737,8 @@ describe("GitHubTeamService untrusted local state", () => {
     const { service, collaborationStore } = createService(storageDir, runner);
     await collaborationStore.saveProjectConfig({ ...config, checkoutPath: outside });
     await service.refreshBeforeRetrieval("project-a");
-    expect(runner.commands.map((command) => command.args[1])).toEqual([config.checkoutPath]);
+    expect(runner.commands.filter((command) => command.executable === "git").map((command) => command.args[1]))
+      .toEqual([config.checkoutPath]);
   });
 
   it("reports an untrusted checkout once and keeps local retrieval working", async () => {
@@ -1206,6 +1211,182 @@ describe("GitHubTeamService proposal publication", () => {
   });
 });
 
+/** Answers selected commands and passes the others on. */
+function withResponses(runner: CommandRunner, respond: (command: Command) => CommandResult | undefined): CommandRunner {
+  return { run: async (command) => respond(command) ?? runner.run(command) };
+}
+
+function isRepositoryView(command: Command): boolean {
+  return command.executable === "gh" && command.args[0] === "repo";
+}
+
+function isManifestRead(command: Command): boolean {
+  return command.args[2] === "show" && command.args[3] === "origin/main:.openmembrane/manifest.json";
+}
+
+function manifestOfSize(size: number): string {
+  return manifest(Array.from({ length: size }, (_, index) => ({ id: `mem_${index}`, contentHash: "a".repeat(64) })));
+}
+
+describe("GitHubTeamService repository recheck before publishing", () => {
+  it.each([
+    ["is public", repositoryView({ isPrivate: false }), "GITHUB_REPOSITORY_NOT_PRIVATE"],
+    ["is not accessible", { exitCode: 1, stdout: "", stderr: "not found" }, "GITHUB_REPOSITORY_UNAVAILABLE"],
+    ["has another default branch", repositoryView({ isPrivate: true, defaultBranch: "trunk" }), "GITHUB_DEFAULT_BRANCH_CHANGED"],
+  ])("publishes nothing while the repository %s, then resumes", async (_, view, code) => {
+    const storageDir = await createStorageDir();
+    const config = githubProjectConfig(storageDir);
+    const publication = new PublicationRunner(config.checkoutPath);
+    let current: CommandResult | undefined = view;
+    let timestamp = configuredAt;
+    const { service, collaborationStore, diagnostics } = createService(
+      storageDir,
+      withResponses(publication, (command) => isRepositoryView(command) ? current : undefined),
+      undefined,
+      () => timestamp,
+    );
+    await collaborationStore.saveProjectConfig(config);
+
+    await expect(service.publishAcceptedMemory(acceptedMemory())).resolves.toMatchObject({ kind: "retry_scheduled" });
+    expect(publication.commands).toEqual([]);
+    expect(diagnostics.events.map((event) => event.code)).toEqual([code]);
+    await expect(collaborationStore.getProposal("project-a", "mem_1")).resolves.toMatchObject({
+      state: "sync_failed",
+      retry: { status: "scheduled", failureCode: code },
+    });
+
+    current = undefined;
+    timestamp = "2026-09-12T12:01:00.000Z";
+    await expect(service.publishAcceptedMemory(acceptedMemory())).resolves.toMatchObject({ kind: "published" });
+  });
+
+  it("keeps the recorded pull request when a later publication is stopped", async () => {
+    const storageDir = await createStorageDir();
+    const config = githubProjectConfig(storageDir);
+    const publication = new PublicationRunner(config.checkoutPath);
+    const { service, collaborationStore } = createService(
+      storageDir,
+      withResponses(publication, (command) => isRepositoryView(command) ? repositoryView({ isPrivate: false }) : undefined),
+    );
+    await collaborationStore.saveProjectConfig(config);
+    await collaborationStore.saveProposal(existingOpenProposal());
+
+    await service.publishAcceptedMemory(acceptedMemory());
+
+    expect(publication.commands).toEqual([]);
+    await expect(collaborationStore.getProposal("project-a", "mem_1")).resolves.toMatchObject({ state: "sync_failed", review: { id: "42" } });
+  });
+});
+
+describe("GitHubTeamService synchronization limits", () => {
+  it("limits the time of every publication command", async () => {
+    const storageDir = await createStorageDir();
+    const config = githubProjectConfig(storageDir);
+    const runner = new PublicationRunner(config.checkoutPath);
+    const { service, collaborationStore } = createService(storageDir, runner);
+    await collaborationStore.saveProjectConfig(config);
+
+    await expect(service.publishAcceptedMemory(acceptedMemory())).resolves.toMatchObject({ kind: "published" });
+
+    expect(runner.commands.filter((command) => command.timeoutMs === undefined)).toEqual([]);
+  });
+
+  it.each(["ETIMEDOUT", "ERR_CHILD_PROCESS_STDIO_MAXBUFFER"])(
+    "does not publish a manifest without the team's memories when reading it fails with %s",
+    async (errorCode) => {
+      const storageDir = await createStorageDir();
+      const config = githubProjectConfig(storageDir);
+      const publication = new PublicationRunner(config.checkoutPath, [sharedMemory({ id: "mem_2" })]);
+      const { service, collaborationStore } = createService(
+        storageDir,
+        withResponses(publication, (command) => isManifestRead(command) ? { exitCode: -1, stdout: "", stderr: "", errorCode } : undefined),
+      );
+      await collaborationStore.saveProjectConfig(config);
+
+      await expect(service.publishAcceptedMemory(acceptedMemory())).resolves.toMatchObject({ kind: "retry_scheduled" });
+      expect(publication.commands.some((command) => command.args[2] === "push")).toBe(false);
+    },
+  );
+
+  it("does not initialize the default branch again when reading its metadata times out", async () => {
+    const storageDir = await createStorageDir();
+    const config = githubProjectConfig(storageDir);
+    const publication = new PublicationRunner(config.checkoutPath);
+    const { service, collaborationStore } = createService(storageDir, withResponses(publication, (command) =>
+      command.args[2] === "show" ? { exitCode: -1, stdout: "", stderr: "", errorCode: "ETIMEDOUT" } : undefined));
+    await collaborationStore.saveProjectConfig(config);
+
+    await expect(service.publishAcceptedMemory(acceptedMemory())).resolves.toMatchObject({ kind: "retry_scheduled" });
+    expect(publication.commands.some((command) => command.args[2] === "push")).toBe(false);
+  });
+
+  it("refuses to add a memory to a full repository but still updates one", async () => {
+    const storageDir = await createStorageDir();
+    const config = githubProjectConfig(storageDir);
+    const memories = Array.from({ length: maxSharedMemories }, (_, index) => sharedMemory({ id: `mem_${index}` }));
+    const publication = new PublicationRunner(config.checkoutPath, memories);
+    const { service, collaborationStore, diagnostics } = createService(storageDir, publication);
+    await collaborationStore.saveProjectConfig(config);
+
+    await expect(service.publishAcceptedMemory(acceptedMemory({ id: "mem_new" }))).resolves.toMatchObject({ kind: "retry_scheduled" });
+    expect(publication.commands.some((command) => command.args[2] === "push")).toBe(false);
+    expect(diagnostics.events.map((event) => event.code)).toEqual(["GITHUB_MEMORY_LIMIT_EXCEEDED"]);
+
+    await expect(service.publishAcceptedMemory(acceptedMemory({ content: "Use signals." }))).resolves.toMatchObject({ kind: "published" });
+  }, 30_000);
+
+  it.each([
+    ["lists too many memories", { exitCode: 0, stdout: manifestOfSize(maxSharedMemories + 1), stderr: "" }],
+    ["is too large to read", { exitCode: -1, stdout: "", stderr: "", errorCode: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" }],
+  ])("imports and removes nothing when the manifest %s", async (_, response) => {
+    const storageDir = await createStorageDir();
+    const runner = new ExpectedCommandRunner();
+    addFullRefreshCommands(runner, storageDir, []);
+    const { service, collaborationStore, memoryStore, diagnostics } = createService(
+      storageDir,
+      withResponses(runner, (command) => {
+        if (command.args[2] === "rev-parse") return { exitCode: 0, stdout: "abcdef0\n", stderr: "" };
+        return isManifestRead(command) ? response : undefined;
+      }),
+    );
+    await collaborationStore.saveProjectConfig(githubProjectConfig(storageDir));
+    await memoryStore.save({ ...acceptedMemory({ id: "mem_kept" }), source: { kind: "import", tool: "github" } });
+
+    await service.refreshBeforeRetrieval("project-a");
+    await service.refreshBeforeRetrieval("project-a");
+
+    await expect(memoryStore.findById("project-a", "mem_kept")).resolves.toMatchObject({ status: "active" });
+    await expect(collaborationStore.getCheckpoint("project-a")).resolves.toBeUndefined();
+    expect(runner.commands.some((command) => command.args[3]?.includes("/memories/"))).toBe(false);
+    expect(diagnostics.events.map((event) => event.code)).toEqual(["GITHUB_MEMORY_LIMIT_EXCEEDED"]);
+  });
+
+  it("reads the memories of a repository a few at a time", async () => {
+    const storageDir = await createStorageDir();
+    const memories = Array.from({ length: 40 }, (_, index) => sharedMemory({ id: `mem_${index}` }));
+    const runner = new ExpectedCommandRunner();
+    addFullRefreshCommands(runner, storageDir, memories);
+    let active = 0;
+    let mostActive = 0;
+    const { service, collaborationStore, diagnostics } = createService(storageDir, {
+      async run(command) {
+        active += 1;
+        mostActive = Math.max(mostActive, active);
+        await new Promise((resolve) => setImmediate(resolve));
+        active -= 1;
+        return runner.run(command);
+      },
+    });
+    await collaborationStore.saveProjectConfig(githubProjectConfig(storageDir));
+
+    await service.refreshBeforeRetrieval("project-a");
+
+    await expect(collaborationStore.getCheckpoint("project-a")).resolves.toMatchObject({ defaultBranchCommit: "abcdef0" });
+    expect(diagnostics.events).toEqual([]);
+    expect(mostActive).toBeLessThanOrEqual(8);
+  });
+});
+
 function mergedPullRequest(reviewDecision?: string | null): CommandResult {
   return pullRequestView({
     state: "MERGED",
@@ -1373,6 +1554,50 @@ function addPullRequestInspection(runner: ExpectedCommandRunner, result: Command
 }
 
 describe("GitHubTeamService refreshBeforeRetrieval", () => {
+  it.each([
+    ["the old branch still exists", success()],
+    ["the old branch is gone", { exitCode: 1, stdout: "", stderr: "couldn't find remote ref" }],
+  ])("asks to reconnect after a default branch change when %s", async (_, fetched) => {
+    const storageDir = await createStorageDir();
+    const runner = new ExpectedCommandRunner();
+    const { service, collaborationStore, memoryStore, diagnostics } = createService(storageDir, withResponses(runner, (command) => {
+      if (isRepositoryView(command)) return repositoryView({ isPrivate: true, defaultBranch: "trunk" });
+      return command.args[2] === "fetch" ? fetched : undefined;
+    }));
+    await collaborationStore.saveProjectConfig(githubProjectConfig(storageDir));
+    await memoryStore.save({ ...acceptedMemory(), source: { kind: "import", tool: "github" } });
+
+    await service.refreshBeforeRetrieval("project-a");
+    await service.refreshBeforeRetrieval("project-a");
+
+    expect(runner.commands).toEqual([]);
+    expect(diagnostics.events).toEqual([expect.objectContaining({
+      code: "GITHUB_DEFAULT_BRANCH_CHANGED",
+      message: expect.stringContaining("reconnect GitHub Team"),
+    })]);
+    await expect(memoryStore.findById("project-a", "mem_1")).resolves.toMatchObject({ status: "active" });
+    await expect(collaborationStore.getCheckpoint("project-a")).resolves.toBeUndefined();
+  });
+
+  it.each([
+    ["the repository check fails", { exitCode: 1, stdout: "", stderr: "offline" }],
+    ["GitHub reports no default branch", repositoryView({ isPrivate: true, defaultBranch: null })],
+  ])("still imports when %s", async (_, view) => {
+    const storageDir = await createStorageDir();
+    const runner = new ExpectedCommandRunner();
+    addFullRefreshCommands(runner, storageDir, [sharedMemory()]);
+    const { service, collaborationStore, memoryStore, diagnostics } = createService(
+      storageDir,
+      withResponses(runner, (command) => isRepositoryView(command) ? view : undefined),
+    );
+    await collaborationStore.saveProjectConfig(githubProjectConfig(storageDir));
+
+    await service.refreshBeforeRetrieval("project-a");
+
+    await expect(memoryStore.findById("project-a", "mem_1")).resolves.toMatchObject({ status: "active" });
+    expect(diagnostics.events).toEqual([]);
+  });
+
   it("retries a failed relationship refresh before saving the import checkpoint", async () => {
     const storageDir = await createStorageDir();
     const runner = new ExpectedCommandRunner();

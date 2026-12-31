@@ -39,6 +39,13 @@ branch and review memory pull requests. See the
 [GitHub Team Threat Model](github-team-threat-model.md) for trust assumptions,
 controls, known gaps, and deployment guidance.
 
+Before publishing, OpenMembrane confirms that the repository is still accessible
+and private. If its default branch changes, synchronization stops until you
+reconnect. A repository can hold up to 1,000 memories. When synchronization
+stops for one of these reasons, existing local memories stay available and a
+diagnostic explains what to do. See
+[Synchronization limits](github-team-threat-model.md#synchronization-limits).
+
 ### Connecting a repository
 
 The guided flow (`openmembrane team connect` in a terminal, or **Team
