@@ -108,10 +108,15 @@ Controls:
 - Both connection paths require a private repository.
 - Guided connection also requires write permission and a non-archived
   repository, and repeats its checks immediately before saving.
+- Before each publication, OpenMembrane confirms that the repository is still
+  accessible under the same owner and name, and still private. Otherwise it
+  pushes nothing, records `GITHUB_REPOSITORY_UNAVAILABLE` or
+  `GITHUB_REPOSITORY_NOT_PRIVATE`, and schedules a retry that repeats the check.
 
-Residual risk: checks happen only when connecting. A repository later made
-public, transferred, or opened to more collaborators continues to be used.
-"Private" also says nothing about how many people have access. The
+Residual risk: a repository made public between the check and the push still
+receives that memory, and memory published earlier is exposed regardless.
+Imports continue from a repository that became public. New collaborators, and
+changes to write permission or archived state, are not checked. "Private" also says nothing about how many people have access. The
 non-interactive `team configure` command does not check archived state or write
 permission.
 
@@ -131,8 +136,10 @@ Residual risk:
 - **Hostile writers.** Memory IDs, paths, and checkout contents are restricted
   so that shared data stays inside OpenMembrane's storage. This reduces the harm
   a hostile writer can do, but validation is not a sandbox.
-- **Resource use.** The number of memories is not capped, and `gh`/`git`
-  synchronization commands have no timeout.
+- **Resource use.** A repository with more than 1,000 memories, or a manifest
+  larger than 1 MiB, is not synchronized, and each `gh` and `git` command has a
+  time limit (see [Synchronization limits](#synchronization-limits)). The size
+  of the Git history that is downloaded is not limited.
 
 ### Changed default branch
 
@@ -142,12 +149,19 @@ Controls:
 
 - The default branch is recorded when connecting and must match both
   `project.json` and `manifest.json`.
+- Before each import and publication, the recorded branch is compared with the
+  default branch on GitHub. If they differ, nothing is imported or published, the
+  last imported memories stay in use, and a `GITHUB_DEFAULT_BRANCH_CHANGED`
+  diagnostic asks the user to reconnect.
 - If the recorded branch no longer exists, fetching fails and the last imported
   memories stay in use.
 
-Residual risk: a changed GitHub default branch is not detected. If the old branch
-still exists, clients keep treating it as authoritative. A force-push is
-processed like any other change.
+Reconnecting succeeds only when `project.json` and `manifest.json` name the new
+default branch, so update them first.
+
+Residual risk: if GitHub cannot be asked during an import, but the repository can
+still be fetched, the recorded branch is used. A branch replaced under the same
+name is not detected, and a force-push is processed like any other change.
 
 ### Compromised local `gh` context
 
@@ -219,6 +233,33 @@ Failure behavior:
 - A publication is refused if the current default-branch snapshot is invalid.
   Failures are stored as `sync_failed` with a safe diagnostic and retried with
   exponential backoff from one minute to one hour.
+
+### Synchronization limits
+
+| Limit | Value | When reached |
+|---|---|---|
+| `gh` command, or local `git` command | 30 seconds | The command is stopped and treated as failed |
+| `git` fetch, push, or remote listing | 60 seconds | The command is stopped and treated as failed |
+| `git` clone | 2 minutes | Connection fails |
+| Reading all memories for one refresh or publication | 60 seconds in total | Nothing is imported or published |
+| Memories in one repository | 1,000 | Nothing is imported or added |
+| Size of `manifest.json` | 1 MiB | Nothing is imported or published |
+
+Exceeding the memory or manifest limit records `GITHUB_MEMORY_LIMIT_EXCEEDED`.
+Existing memories stay in use, and removals are not processed. At exactly 1,000
+memories, existing ones can still be updated or removed. Above the limit, remove
+memories on the default branch directly. The limits cannot be configured.
+
+Reading also stops as soon as one memory read times out. A stopped read records
+`GITHUB_SYNC_TIMED_OUT`. Retrieval continues with the existing memories, and the
+next refresh or publication retry reads the memories again. After a pull request
+check times out, the remaining checks wait for the next refresh, except for
+memories that this refresh removed.
+
+A push that reaches its time limit may already have been accepted by GitHub. The
+retry looks for an existing pull request before it creates one. Diagnostics for
+stopped imports are recorded once until the daemon restarts or the repository is
+reconnected.
 
 The content hash detects inconsistency or corruption. It is not a signature: a
 writer who can change a memory can also change the manifest.
@@ -333,14 +374,13 @@ These are limitations of the current implementation, not planned guarantees.
 
 | Gap | Current mitigation |
 |---|---|
-| Visibility and access are checked only when connecting | Owner reviews repository settings |
-| Default branch changes are not detected | Reconnect clients manually |
+| Visibility is not rechecked before importing, and collaborator changes are not detected | Owner reviews repository settings |
 | Direct pushes are imported like merged pull requests | Branch protection |
 | Policy filters are not applied to imported content | Pull request review |
 | Approved `confidential` memories are published | User declines approval |
 | One invalid record delays removals for the whole snapshot | Fix the record on the default branch |
 | Offline clients keep serving removed memories | Restore connectivity |
-| Commands have no timeout, and memory count is not capped | None |
+| The size of downloaded Git history is not limited | Clone and fetch time limits |
 | Local project state selects the repository without an integrity check | Use trusted project directories |
 | Global Git hooks do not run on memory publications | Pull request review |
 
@@ -353,6 +393,8 @@ Automated tests cover the main controls:
 | Format validation, publication, import, quarantine, conflicts, retries | `tests/unit/GitHubTeamService.test.ts` |
 | Repository eligibility and replacement | `tests/unit/GitHubTeamOnboarding.test.ts` |
 | Local configuration and proposal persistence | `tests/unit/CollaborationStore.test.ts` |
+| Repository recheck, default branch changes, memory limit | `tests/unit/GitHubTeamService.test.ts` |
+| Command time limits | `tests/unit/GitHubCheckoutSafety.test.ts`, `tests/unit/GitHubTeamService.test.ts` |
 | Checkout trust and Git hardening | `tests/unit/GitHubCheckoutSafety.test.ts`, `tests/unit/GitHubTeamService.test.ts` |
 | Memory ID and secret validation | `tests/unit/GitHubRepository.test.ts` |
 | Storage path containment | `tests/unit/directoryStore.test.ts`, `tests/unit/CollaborationStore.test.ts` |
