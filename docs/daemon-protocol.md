@@ -205,10 +205,10 @@ Approving a repository proposal that conflicts with active memory fails with
 `REPOSITORY_CONFLICT` (HTTP 422) until the conflict is resolved. Whole-queue
 bulk approval skips those proposals and reports the reason.
 
-`gate validate [--ref <rev> | --file <path>]` is the only command that does
-not use the daemon: it reads and validates the snapshot locally (from git when
-`--ref` is given) so CI can load the base-revision baseline without project
-memory. See [Knowledge Gate](knowledge-gate.md).
+Two gate commands do not use the daemon, so CI can run them without project
+memory. `gate validate [--ref <rev> | --file <path>]` reads and validates the
+snapshot locally (from git when `--ref` is given), and `check-pr --base <rev>`
+evaluates a change against it. Each documents its own exit codes. See [Knowledge Gate](knowledge-gate.md).
 
 `POST /v1/knowledge-gate/rules`, `/v1/knowledge-gate/rules/revoke`, and
 `/v1/knowledge-gate/rules/supersede` mutate the project's

@@ -127,7 +127,8 @@ function applyHeaderLine(header: FileHeader, line: string): string | undefined {
   else if (line.startsWith("new mode ")) header.modeChanged.new = true;
   else if (line === "similarity index 100%") header.identical = true;
   else if (!/^(similarity index |dissimilarity index )/.test(line)) {
-    return `Unsupported diff header line: ${line.slice(0, 80)}`;
+    // The line may be source text from a malformed diff, so it is never quoted.
+    return "Unsupported diff header line.";
   }
   return undefined;
 }

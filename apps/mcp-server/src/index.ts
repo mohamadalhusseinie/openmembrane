@@ -79,6 +79,14 @@ if (!result.ok) {
         process.exitCode = await runGateValidate(cmd);
         break;
       }
+
+      case "check-pr": {
+        const { runCheckPr } = await import("./cli/checkPr");
+        const outcome = await runCheckPr(cmd);
+        if ("error" in outcome) writeError(outcome.error.code, outcome.error.message, outcome.exitCode, cmd.output === "json");
+        process.exitCode = outcome.exitCode;
+        break;
+      }
     }
   } catch (error) {
     const { OpenMembraneClientError } = await import("@openmembrane/client");

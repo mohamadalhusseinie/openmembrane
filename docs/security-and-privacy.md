@@ -109,9 +109,17 @@ credentials on approval and on every load.
 Evaluating a change against the snapshot is read-only and local: it reads the
 supplied diff in memory, writes nothing, never adds the change to approved
 memory, and calls no external model unless the caller explicitly opts in to
-[advisory model review](#advisory-model-review). Findings reference rule IDs, file paths,
-and changed line numbers, and use the approved rule text as rationale; they
-never quote changed source lines.
+[advisory model review](#advisory-model-review). Findings reference rule IDs,
+file paths, and changed line numbers, and use the approved rule text as
+rationale; they never quote changed source lines.
+
+`openmembrane check-pr` runs this evaluation on local git revisions or a saved
+diff and never calls a model. It treats the change as untrusted data: it runs no code from it, disables
+external diff and text-conversion programs, and reads the rules from the base
+revision so that a change cannot weaken the rules that judge it. Error messages
+never include diff content, and the text report replaces control characters in
+file names. Reports contain file paths and approved rule text, so treat CI logs
+as having the same audience as the repository.
 
 ## Noise Handling
 
