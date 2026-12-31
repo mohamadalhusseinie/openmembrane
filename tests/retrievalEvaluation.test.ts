@@ -8,7 +8,7 @@ import { createProjectState } from "../packages/service/src/factory";
 import { createProjectOperations } from "../packages/service/src/operations";
 import { candidate, entry } from "./unit/helpers";
 
-const FIXTURE_VERSION = 1;
+const FIXTURE_VERSION = 2;
 const PROJECT = "project-a";
 const OLD = "2025-01-01T00:00:00.000Z";
 const RECENT = "2026-05-08T00:00:00.000Z";
@@ -21,6 +21,8 @@ type Case = {
   scopes?: MemoryScope[];
   types?: MemorySearchOptions["types"];
   tags?: string[];
+  /** Require the returned IDs to equal `expected`, so over-admission fails too. */
+  exclusive?: boolean;
 };
 
 // Ground truth and minimum per-case recall were fixed before the retrieval change (#144).
@@ -34,6 +36,16 @@ const cases: readonly Case[] = [
   { name: "conflict", query: "dependency installs", expected: ["rule_npm", "rule_pnpm"] },
   { name: "superseded-negative", query: "mocha runner", expected: [] },
   { name: "project-negative", query: "project-b-exclusive", expected: [] },
+  // Added in fixture v2 with ground truth fixed before lexical normalization (#180).
+  { name: "morphology-plural", query: "secret", expected: ["rule_no_secrets"], exclusive: true },
+  { name: "morphology-inflection", query: "checking", expected: ["rule_no_secrets"], exclusive: true },
+  { name: "morphology-package", query: "package", expected: ["rule_workspace_protocol"], exclusive: true },
+  { name: "compound-content", query: "e2e", expected: ["rule_e2e"], exclusive: true },
+  { name: "compound-type", query: "deployment", expected: ["rule_release"], exclusive: true },
+  { name: "compound-query", query: "feature-flags", expected: ["rule_flags"], exclusive: true },
+  { name: "non-ascii-latin", query: "Größe", expected: ["rule_upload_size"], exclusive: true },
+  { name: "non-ascii-cyrillic", query: "миграции", expected: ["rule_migrations_ru"], exclusive: true },
+  { name: "stop-words", query: "how do we handle the secrets", expected: ["rule_no_secrets"], exclusive: true },
 ];
 
 function corpus(): MemoryEntry[] {
@@ -72,6 +84,15 @@ function corpus(): MemoryEntry[] {
     }),
     entry({ id: "rule_npm", content: "Use npm for dependency installs.", approvedAt: RECENT }),
     entry({ id: "rule_pnpm", content: "Use pnpm for dependency installs.", approvedAt: RECENT }),
+    entry({ id: "rule_e2e", content: "Keep e2e-tests green before the merge.", approvedAt: RECENT }),
+    entry({
+      id: "rule_release", content: "Publish through the tagged workflow.",
+      scope: "global", type: "deployment_rule", approvedAt: RECENT,
+    }),
+    entry({ id: "rule_flags", content: "Guard risky changes with a feature flag.", approvedAt: RECENT }),
+    entry({ id: "rule_upload_size", content: "Die Größe von Uploads begrenzen.", approvedAt: RECENT }),
+    entry({ id: "rule_greeting", content: "Grüße im Footer anzeigen.", approvedAt: RECENT }),
+    entry({ id: "rule_migrations_ru", content: "Проверяйте миграции перед релизом.", approvedAt: RECENT }),
     entry({
       id: "rule_mocha_retired", content: "Use mocha runner for unit tests.", status: "superseded",
       supersededBy: "rule_vitest", supersededAt: RECENT, approvedAt: OLD,
@@ -92,7 +113,7 @@ function round(value: number): number {
   return Number(value.toFixed(3));
 }
 
-describe("retrieval evaluation v1", { timeout: 15_000 }, () => {
+describe("retrieval evaluation v2", { timeout: 15_000 }, () => {
   for (const backend of ["json", "sqlite"] as const satisfies readonly StorageBackend[]) {
     it(`records ${backend} context/search metrics and eligibility`, async () => {
       // Keep scratch data inside the worktree; the test owns and removes it.
@@ -168,6 +189,7 @@ describe("retrieval evaluation v1", { timeout: 15_000 }, () => {
             if (["exact", "old-workspace", "scope", "type", "tag", "conflict"].includes(testCase.name)) {
               expect(relevant).toBe(testCase.expected.length);
             }
+            if (testCase.exclusive) expect(ids).toEqual(testCase.expected);
             if (testCase.name === "synonym") expect(relevant).toBe(0);
             if (testCase.name === "conflict" && operation === "context") {
               for (const result of results) {
@@ -182,7 +204,7 @@ describe("retrieval evaluation v1", { timeout: 15_000 }, () => {
             }
           }
           const positives = measurements.filter((m) => m.recallAt10 !== null);
-          console.info("RETRIEVAL_EVAL_V1 " + JSON.stringify({
+          console.info("RETRIEVAL_EVAL_V2 " + JSON.stringify({
             version: FIXTURE_VERSION, backend, operation, limit: LIMIT, repetitions: 5,
             macroRecallAt10: round(positives.reduce((sum, m) => sum + m.recallAt10!, 0) / positives.length),
             macroPrecisionAt10: round(positives.reduce((sum, m) => sum + m.precisionAt10, 0) / positives.length),
