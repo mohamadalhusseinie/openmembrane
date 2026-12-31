@@ -111,6 +111,29 @@ describe("memory checkout safety", () => {
     expect(await new GitHubCli(new ExecFileCommandRunner()).remoteUrl(inner)).toMatchObject({ errorCode: "UNTRUSTED_CHECKOUT" });
   });
 
+  it("stops a command at its time limit even when a descendant holds its output open", async () => {
+    const descendant = "setTimeout(() => {}, 60_000)";
+    const script = `const child = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(descendant)}], ` +
+      `{ stdio: "inherit" }); console.log(child.pid); setTimeout(() => {}, 60_000);`;
+    const result = await new ExecFileCommandRunner().run({ executable: process.execPath, args: ["-e", script], timeoutMs: 3_000 });
+    const pid = Number(result.stdout);
+    const isRunning = (): boolean => {
+      try {
+        return process.kill(pid, 0);
+      } catch {
+        return false;
+      }
+    };
+    try {
+      expect(result).toMatchObject({ exitCode: -1, errorCode: "ETIMEDOUT" });
+      expect(pid).toBeGreaterThan(0);
+      // Git stops its own helpers on other platforms when it receives the termination signal.
+      if (process.platform === "win32") await expect.poll(isRunning).toBe(false);
+    } finally {
+      if (pid > 0 && isRunning()) process.kill(pid);
+    }
+  }, 20_000);
+
   it.each([
     "core.sshcommand\nrun", "core.hookspath\nhooks", "core.worktree\n/elsewhere", "include.path\nother",
     "filter.x.clean\nrun", "credential.helper\n!run", "remote.origin.uploadpack\nrun", "remote.origin.url\next::run",
