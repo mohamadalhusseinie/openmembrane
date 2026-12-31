@@ -180,6 +180,10 @@ export class GitHubCli {
     ], { objectsOnly: true });
   }
 
+  isAncestor(checkoutPath: string, ancestor: string, commit: string): Promise<CommandResult> {
+    return this.runCheckoutGit(checkoutPath, ["merge-base", "--is-ancestor", ancestor, commit], { objectsOnly: true });
+  }
+
   addOpenMembraneFiles(checkoutPath: string): Promise<CommandResult> {
     return this.runCheckoutGit(checkoutPath, ["add", "--", ".openmembrane"], { recordFileTypes: true });
   }

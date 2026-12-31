@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -13,6 +14,7 @@ import { entry } from "./helpers";
 
 const tempDirs: string[] = [];
 const configuredAt = "2026-09-12T12:00:00.000Z";
+const mergeCommit = "c0ffee1";
 
 afterEach(async () => {
   await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
@@ -870,12 +872,12 @@ describe("GitHubTeamService proposal publication", () => {
     await collaborationStore.saveProposal({
       ...existingOpenProposal(),
       state: "active",
-      review: { ...existingOpenProposal().review!, mergedAt: "2026-09-12T12:05:00.000Z", mergedCommit: "merge-sha" },
+      review: { ...existingOpenProposal().review!, mergedAt: "2026-09-12T12:05:00.000Z", mergedCommit: mergeCommit },
     });
 
     await expect(service.updateProposal("mem_1", acceptedMemory({ content: "Use updated standalone components." }))).resolves.toMatchObject({
       kind: "published",
-      proposal: { review: { id: "1", branch: "openmembrane/memory/mem_1/2026-09-12T12-00-00-000Z" } },
+      proposal: { review: { id: "1", branch: "openmembrane/memory-update/mem_1/2026-09-12T12-00-00-000Z" } },
     });
 
     expect(runner.commands.map((command) => command.args.join(" "))).not.toContain(expect.stringContaining("pr edit 42"));
@@ -1065,6 +1067,25 @@ describe("GitHubTeamService proposal publication", () => {
     await expect(service.updateProposal("mem_1", acceptedMemory())).resolves.toMatchObject({
       kind: "published",
       proposal: { review: { id: "42", branch: "openmembrane/memory/mem_1" } },
+    });
+  });
+
+  it("keeps an update for retry when its push fails while the pull request is still open", async () => {
+    const storageDir = await createStorageDir();
+    const publication = new PublicationRunner(githubProjectConfig(storageDir).checkoutPath);
+    const runner = withResponses(publication, (command) => {
+      if (command.args.includes("push")) return { exitCode: 1, stdout: "", stderr: "connection reset" };
+      return command.executable === "gh" && command.args[1] === "list" ? openPullRequest() : undefined;
+    });
+    const { service, collaborationStore } = createService(storageDir, runner);
+    await collaborationStore.saveProjectConfig(githubProjectConfig(storageDir));
+    await collaborationStore.saveProposal(existingOpenProposal());
+
+    await expect(service.updateProposal("mem_1", acceptedMemory())).resolves.toMatchObject({ kind: "retry_scheduled" });
+    await expect(collaborationStore.getProposal("project-a", "mem_1")).resolves.toMatchObject({
+      state: "sync_failed",
+      memory: { content: acceptedMemory().content },
+      review: { id: "42" },
     });
   });
 
@@ -1475,7 +1496,7 @@ function mergedPullRequest(reviewDecision?: string | null): CommandResult {
   return pullRequestView({
     state: "MERGED",
     mergedAt: "2026-09-12T12:05:00.000Z",
-    mergeCommit: "merge-sha",
+    mergeCommit,
     ...(reviewDecision === undefined ? {} : { reviewDecision }),
   });
 }
@@ -1555,6 +1576,7 @@ function addFullRefreshCommands(
     stdout: manifest,
     stderr: "",
   }));
+  runner.respond("git", ["-C", config.checkoutPath, "merge-base", "--is-ancestor", mergeCommit, "abcdef0"], success());
   for (const file of files) {
     runner.respondSequence("git", ["-C", config.checkoutPath, "show", `origin/main:${file.path}`], repeat({
       exitCode: 0,
@@ -1800,7 +1822,7 @@ describe("GitHubTeamService refreshBeforeRetrieval", () => {
     expect(refreshInferredRelationships).toHaveBeenCalledWith("project-a");
     await expect(collaborationStore.getProposal("project-a", "mem_1")).resolves.toMatchObject({
       state: "active",
-      review: { mergedAt: "2026-09-12T12:05:00.000Z", mergedCommit: "merge-sha" },
+      review: { mergedAt: "2026-09-12T12:05:00.000Z", mergedCommit: mergeCommit },
     });
 
     await expect(memoryStore.findById("project-a", "mem_1")).resolves.toMatchObject({
@@ -1868,7 +1890,7 @@ describe("GitHubTeamService refreshBeforeRetrieval", () => {
 
     await expect(collaborationStore.getProposal("project-a", "mem_1")).resolves.toMatchObject({
       state: "active",
-      review: { mergedAt: "2026-09-12T12:05:00.000Z", mergedCommit: "merge-sha" },
+      review: { mergedAt: "2026-09-12T12:05:00.000Z", mergedCommit: mergeCommit },
     });
   });
 
@@ -1892,6 +1914,7 @@ describe("GitHubTeamService refreshBeforeRetrieval", () => {
     const runner = new ExpectedCommandRunner();
     const file = remoteFile(sharedMemory());
     addRefreshTransport(runner, storageDir, ["{", manifest([{ id: "mem_1", contentHash: file.contentHash }])]);
+    runner.respond("git", ["-C", githubProjectConfig(storageDir).checkoutPath, "merge-base", "--is-ancestor", mergeCommit, "abcdef0"], success());
     runner.respond("git", ["-C", githubProjectConfig(storageDir).checkoutPath, "show", `origin/main:${file.path}`], {
       exitCode: 0,
       stdout: file.content,
@@ -2099,6 +2122,80 @@ describe("GitHubTeamService refreshBeforeRetrieval", () => {
     await expect(memoryStore.findById("project-a", "mem_1")).resolves.toMatchObject({ status: "superseded" });
     await expect(collaborationStore.getProposal("project-a", "mem_1")).resolves.toMatchObject({ state: "active", operation: "remove" });
   });
+
+  it("activates a merged removal on a later refresh when its first check timed out", async () => {
+    const storageDir = await createStorageDir();
+    const runner = new ExpectedCommandRunner();
+    addFullRefreshCommands(runner, storageDir, [], 2);
+    const views = [{ exitCode: -1, stdout: "", stderr: "", errorCode: "ETIMEDOUT" }, mergedPullRequest()];
+    const { service, collaborationStore, memoryStore } = createService(storageDir, withResponses(runner, (command) =>
+      command.args[0] === "pr" && command.args[1] === "view" ? views.shift() : undefined));
+    await collaborationStore.saveProjectConfig(githubProjectConfig(storageDir));
+    await memoryStore.save({ ...acceptedMemory(), source: { kind: "import", tool: "github" } });
+    await collaborationStore.saveProposal({ ...existingOpenProposal(), operation: "remove" });
+
+    await service.refreshBeforeRetrieval("project-a");
+    await expect(collaborationStore.getProposal("project-a", "mem_1")).resolves.toMatchObject({ state: "proposed" });
+    await service.refreshBeforeRetrieval("project-a");
+    await expect(collaborationStore.getProposal("project-a", "mem_1")).resolves.toMatchObject({ state: "active" });
+  });
+
+  it("publishes and imports a second proposal for the same memory in a real Git repository", async () => {
+    const storageDir = await createStorageDir();
+    const { checkoutPath } = githubProjectConfig(storageDir);
+    const remote = join(storageDir, "remote");
+    const identity = ["-c", "user.name=Test", "-c", "user.email=test@example.test", "-c", "commit.gpgsign=false"];
+    const git = (...args: string[]): string =>
+      execFileSync("git", [...identity, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    git("init", "--quiet", remote);
+    const emptyTree = execFileSync("git", ["-C", remote, "mktree"], { encoding: "utf8", input: "" }).trim();
+    git("-C", remote, "update-ref", "refs/heads/main", git("-C", remote, "commit-tree", emptyTree, "-m", "initial").trim());
+    git("clone", "--quiet", "--branch", "main", remote, checkoutPath);
+
+    let mergedAs: string | undefined;
+    let pullRequests = 0;
+    const runner: CommandRunner = {
+      run: async ({ executable, args }) => {
+        if (executable === "git") {
+          try {
+            return { exitCode: 0, stdout: git(...args), stderr: "" };
+          } catch {
+            return { exitCode: 1, stdout: "", stderr: "" };
+          }
+        }
+        if (args[0] === "repo") return repositoryView({ isPrivate: true });
+        if (args[1] === "list") return noOpenPullRequest();
+        if (args[1] === "create") {
+          pullRequests += 1;
+          return { exitCode: 0, stdout: `https://github.example.test/team/project-memory/pull/${pullRequests}`, stderr: "" };
+        }
+        return pullRequestView(mergedAs === undefined ? { state: "OPEN" } : { state: "MERGED", mergeCommit: mergedAs });
+      },
+    };
+    const { service, collaborationStore, memoryStore } = createService(storageDir, runner);
+    await collaborationStore.saveProjectConfig(githubProjectConfig(storageDir));
+    const branchTip = async (): Promise<string> =>
+      git("-C", remote, "rev-parse", (await collaborationStore.getProposal("project-a", "mem_1"))!.review!.branch).trim();
+
+    await expect(service.publishAcceptedMemory(acceptedMemory())).resolves.toMatchObject({ kind: "published" });
+    mergedAs = await branchTip();
+    git("-C", remote, "update-ref", "refs/heads/main", mergedAs);
+    await service.refreshBeforeRetrieval("project-a");
+    await expect(collaborationStore.getProposal("project-a", "mem_1")).resolves.toMatchObject({ state: "active" });
+
+    mergedAs = undefined;
+    await expect(service.updateProposal("mem_1", acceptedMemory({ content: "Use signals." }))).resolves.toMatchObject({ kind: "published" });
+
+    // GitHub reports the merge, but it happened after the default branch was fetched.
+    mergedAs = await branchTip();
+    await service.refreshBeforeRetrieval("project-a");
+    await expect(collaborationStore.getProposal("project-a", "mem_1")).resolves.toMatchObject({ state: "proposed" });
+
+    git("-C", remote, "update-ref", "refs/heads/main", mergedAs);
+    await service.refreshBeforeRetrieval("project-a");
+    await expect(collaborationStore.getProposal("project-a", "mem_1")).resolves.toMatchObject({ state: "active" });
+    await expect(memoryStore.findById("project-a", "mem_1")).resolves.toMatchObject({ content: "Use signals." });
+  }, 60_000);
 
   it("records a conflict without overwriting a locally active last-known-good entry", async () => {
     const storageDir = await createStorageDir();

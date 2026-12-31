@@ -480,7 +480,7 @@ export class GitHubTeamService {
     // The stored commit becomes a Git argument, so anything else (such as an option) forces a full import instead.
     const checkpoint = isCommit(storedCheckpoint?.defaultBranchCommit) ? storedCheckpoint : undefined;
     if (checkpoint?.defaultBranchCommit === commit) {
-      await this.refreshProposalReviews(config, proposals, new Set(await this.memoryStore.list(projectId).then((memories) => memories.map((memory) => memory.id))));
+      await this.refreshProposalReviews(config, proposals, commit);
       return;
     }
 
@@ -511,7 +511,7 @@ export class GitHubTeamService {
       }
     }
     if (!snapshot.complete || !relationshipsRefreshed) return;
-    await this.refreshProposalReviews(config, proposals, snapshot.importedIds, snapshot.removedIds);
+    await this.refreshProposalReviews(config, proposals, commit);
     await this.collaborationStore.saveCheckpoint({ projectId, defaultBranchCommit: commit, syncedAt: this.now() });
   }
 
@@ -539,13 +539,12 @@ export class GitHubTeamService {
   private async refreshProposalReviews(
     config: CollaborationProjectConfig,
     proposals: readonly CollaborationProposal[],
-    importedIds: ReadonlySet<string>,
-    removedIds = new Set<string>(),
+    syncedCommit: string,
   ): Promise<void> {
     let timedOut = false;
     for (const proposal of proposals) {
-      // After a timeout the rest waits for the next refresh, except removals: only this refresh knows they were applied.
-      if (timedOut && !removedIds.has(proposal.memory.id)) continue;
+      // After a timeout the rest waits for the next refresh.
+      if (timedOut) break;
       if (proposal.review === undefined || proposal.state === "active" || proposal.state === "rejected" || proposal.state === "conflict") continue;
       if (!reviewBelongsTo(proposal.review, config.repository)) continue;
       const result = await this.github.inspectPullRequest(repositoryAddress(config.repository), proposal.review.id);
@@ -556,7 +555,7 @@ export class GitHubTeamService {
       if (view.state === "MERGED") {
         const current = await this.collaborationStore.getProposal(config.projectId, proposal.memory.id);
         if (current === undefined || current.state !== "proposed" || current.review === undefined) continue;
-        if (current.operation === "remove" ? !removedIds.has(current.memory.id) : !importedIds.has(current.memory.id)) continue;
+        if (!await this.isMergeApplied(config, current, view.mergeCommit, syncedCommit)) continue;
         await this.collaborationStore.saveProposal({
           ...current,
           state: "active",
@@ -572,7 +571,7 @@ export class GitHubTeamService {
         const current = await this.collaborationStore.getProposal(config.projectId, proposal.memory.id);
         if (current === undefined || current.state !== "proposed" || current.review === undefined) continue;
         // Optional detail: a failed lookup must not keep a closed proposal from being rejected.
-        const closer = timedOut || !/^\d+$/.test(current.review.id) ? undefined
+        const closer = !/^\d+$/.test(current.review.id) ? undefined
           : await this.github.pullRequestCloser(config.repository.host, `${config.repository.owner}/${config.repository.name}`, current.review.id);
         if (closer?.errorCode === commandTimedOutErrorCode) timedOut = true;
         const closedBy = parseLogin(closer);
@@ -591,6 +590,21 @@ export class GitHubTeamService {
         await this.appendEvent(config.projectId, proposal.memory.id, "review_changes_requested");
       }
     }
+  }
+
+  /** A pull request can merge after the default branch was fetched, so local memories must already reflect the merge. */
+  private async isMergeApplied(
+    config: CollaborationProjectConfig,
+    proposal: CollaborationProposal,
+    mergeCommit: string | undefined,
+    syncedCommit: string,
+  ): Promise<boolean> {
+    const stored = await this.memoryStore.findById(config.projectId, proposal.memory.id);
+    if (proposal.operation === "remove") return stored === undefined || stored.status !== "active";
+    if (stored === undefined) return false;
+    if (sameSharedMemory(stored, proposal.memory)) return true;
+    // Reviewers can edit a proposal before merging it, so its content alone does not decide.
+    return isCommit(mergeCommit) && succeeded(await this.github.isAncestor(config.checkoutPath, mergeCommit, syncedCommit));
   }
 
   private async importDefaultBranch(
@@ -638,10 +652,8 @@ export class GitHubTeamService {
         await this.appendEvent(config.projectId, memory.id, "memory_quarantined");
       }
     }
-    const importedIds = new Set<string>();
-    const removedIds = new Set<string>();
     for (const memory of valid) {
-      if (await this.importMemory(config.projectId, memory)) importedIds.add(memory.id);
+      await this.importMemory(config.projectId, memory);
     }
 
     const complete = duplicateIds.size === 0 && validation.quarantined.length === 0 && valid.length === remoteFiles.length;
@@ -650,15 +662,14 @@ export class GitHubTeamService {
       for (const memory of current) {
         if (memory.source.kind === "import" && memory.source.tool === "github" && !authoritativeIds.has(memory.id)) {
           await this.memoryStore.supersede(config.projectId, memory.id);
-          removedIds.add(memory.id);
           await this.appendEvent(config.projectId, memory.id, "memory_removed");
         }
       }
     }
-    return { complete, importedIds, removedIds };
+    return { complete };
   }
 
-  private async importMemory(projectId: string, memory: SharedMemoryEntry): Promise<boolean> {
+  private async importMemory(projectId: string, memory: SharedMemoryEntry): Promise<void> {
     const current = await this.memoryStore.findById(projectId, memory.id);
     if (current !== undefined && current.source.kind !== "import" && !sameSharedMemory(current, memory)) {
       const existing = await this.collaborationStore.getProposal(projectId, memory.id);
@@ -669,7 +680,7 @@ export class GitHubTeamService {
           source: { kind: "import", tool: "github", ...(current.source.repository ? { repository: current.source.repository } : {}) },
         });
         await this.appendEvent(projectId, memory.id, "memory_imported");
-        return true;
+        return;
       }
       const timestamp = this.now();
       await this.collaborationStore.saveProposal({
@@ -683,14 +694,13 @@ export class GitHubTeamService {
         updatedAt: timestamp,
       });
       await this.appendEvent(projectId, memory.id, "memory_conflicted");
-      return false;
+      return;
     }
-    if (current !== undefined && sameSharedMemory(current, memory)) return true;
+    if (current !== undefined && sameSharedMemory(current, memory)) return;
     // Keep local repository provenance only while the imported content still matches what the evidence supports.
     const repository = current?.content === memory.content ? current.source.repository : undefined;
     await this.memoryStore.save({ ...memory, source: { kind: "import", tool: "github", ...(repository ? { repository } : {}) } });
     await this.appendEvent(projectId, memory.id, "memory_imported");
-    return true;
   }
 
   private async appendEvent(
@@ -763,6 +773,7 @@ export class GitHubTeamService {
     const existingReview = prior?.review ?? discovered;
     const isUpdate = existingReview !== undefined;
     const proposal = this.proposalForAttempt(existing, memory, timestamp, freshLifecycle, operation, removalMemoryIds);
+    let pushed = false;
     try {
       const action = isUpdate ? "update" : "propose";
       await this.ensureDefaultBranch(config);
@@ -779,6 +790,7 @@ export class GitHubTeamService {
       await this.runPublicationCommand(this.github.addOpenMembraneFiles(config.checkoutPath));
       await this.runPublicationCommand(this.github.commit(config.checkoutPath, `memory: ${action} ${memoryId}`));
       await this.runPublicationCommand(this.github.pushBranch(config.checkoutPath, branch));
+      pushed = true;
 
       const pullRequest = {
         repository: repositoryAddress(config.repository),
@@ -815,8 +827,9 @@ export class GitHubTeamService {
       return { kind: "published", proposal: published };
     } catch (error) {
       if (error instanceof PublicationBlockedError) return this.schedulePublicationRetry(proposal, timestamp, error.problem);
-      const review = await this.findExistingPullRequest(config, branch, memoryId);
-      if (review !== undefined) {
+      const review = await this.findExistingPullRequest(config, branch, memoryId) ?? existingReview;
+      // Until the push succeeds, an open pull request still shows reviewers the previous content.
+      if (review !== undefined && pushed) {
         const recovered: CollaborationProposal = {
           ...proposal,
           state: "proposed",
@@ -826,7 +839,7 @@ export class GitHubTeamService {
         };
         try {
             await this.collaborationStore.saveProposal(recovered);
-            await this.appendEvent(projectId, memoryId, "review_created");
+            await this.appendEvent(projectId, memoryId, isUpdate ? "review_updated" : "review_created");
             return { kind: "published", proposal: recovered };
         } catch {
           // Retry state below remains the durable fallback if recovery cannot be persisted.
@@ -1208,12 +1221,10 @@ interface PullRequestRefreshView {
 
 interface SnapshotImportResult {
   complete: boolean;
-  importedIds: Set<string>;
-  removedIds: Set<string>;
 }
 
 function incompleteSnapshot(): SnapshotImportResult {
-  return { complete: false, importedIds: new Set(), removedIds: new Set() };
+  return { complete: false };
 }
 
 function parsePullRequestView(result: CommandResult): PullRequestRefreshView | undefined {
@@ -1332,7 +1343,8 @@ function withoutForeignReview(
 
 function proposalBranch(memoryId: string, timestamp: string, replacement: boolean): string {
   if (!replacement) return `openmembrane/memory/${memoryId}`;
-  return `openmembrane/memory/${memoryId}/${timestamp.replace(/[:.]/g, "-")}`;
+  // Git cannot store a branch below an existing branch, so this must not be nested under the first proposal's branch.
+  return `openmembrane/memory-update/${memoryId}/${timestamp.replace(/[:.]/g, "-")}`;
 }
 
 function retryDelayMs(attempts: number): number {
