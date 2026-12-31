@@ -482,11 +482,32 @@ the pending-candidate count, while `search_memory` returns a matching memory
 array. Pending and superseded entries are never part of the retrieval set.
 The connected AI client decides how to use this grounding when generating its
 answer; stored memories cannot override system or user instructions. Retrieval
-is local and deterministic without external model calls. Lexical misses are
-measured separately. Vector search is not implemented; the
-[vector search evaluation](design/vector-search-evaluation.md) recommends
-lexical normalization first and optional local embeddings only if a
-predefined, measurable adoption gate passes.
+is local and deterministic without external model calls.
+
+Candidate admission (`searchEntries()`) and reranking (`scoreEntry()`) share one
+normalization in `packages/core/src/ranking/lexicalNormalization.ts`, used by
+both the JSON and SQLite stores:
+
+- Text is lowercased, NFC-normalized, and split into Unicode letter/number
+  tokens. Runs in scripts written without spaces (Chinese, Japanese, Thai, and
+  similar) become overlapping character pairs, so a single-character query in
+  those scripts only matches a standalone character. A run joined to another
+  word by `-` or `_` (`ci-テスト`) follows the compound rule below.
+- English plural, `-ing`, and `-ed` endings are folded (`secrets` matches
+  `secret`). Words without such an ending keep their spelling, so `stripe` does
+  not match `strip`. Other languages and tokens containing digits are matched unfolded.
+- `-` and `_` compounds match as a whole and by part: `commit` finds
+  `pre-commit`, and `deployment` finds the `deployment_rule` type. A compound in
+  the query needs the whole compound or all of its parts, not just one.
+- Common English function words do not admit candidates unless the query
+  contains nothing else. They still count toward ranking.
+
+A query without any letters or digits matches every eligible memory. Exact
+scope, type, and tag filters are not normalized. Synonyms and paraphrases remain
+misses, measured in the [retrieval evaluation](retrieval-evaluation.md). Vector
+search is not implemented; the
+[vector search evaluation](design/vector-search-evaluation.md) allows optional
+local embeddings only if a predefined, measurable adoption gate passes.
 
 MCP is the main tool-facing access layer for the MVP, but it is not the entire product.
 

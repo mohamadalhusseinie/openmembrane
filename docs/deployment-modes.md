@@ -34,6 +34,11 @@ repository host, but GitHub Enterprise Server is not formally supported. The
 selected repository must be dedicated, private, and either empty or already
 initialized by OpenMembrane.
 
+OpenMembrane imports any valid memory on the default branch, so protect that
+branch and review memory pull requests. See the
+[GitHub Team Threat Model](github-team-threat-model.md) for trust assumptions,
+controls, known gaps, and deployment guidance.
+
 ### Connecting a repository
 
 The guided flow (`openmembrane team connect` in a terminal, or **Team

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { annotateConflicts, bigrams, rankMemories, scoreEntry, tokenize } from "@openmembrane/core";
+import { annotateConflicts, rankMemories, scoreEntry, tokenize } from "@openmembrane/core";
 import { entry } from "./helpers";
 
 const REF_TIME = "2026-05-08T12:00:00.000Z";
@@ -383,23 +383,6 @@ describe("annotateConflicts", () => {
   it("returns empty array for empty input", () => {
     const annotated = annotateConflicts([]);
     expect(annotated).toEqual([]);
-  });
-});
-
-describe("bigrams", () => {
-  it("builds consecutive token pairs", () => {
-    expect(bigrams(["react", "hooks", "pattern"])).toEqual([
-      "react hooks",
-      "hooks pattern",
-    ]);
-  });
-
-  it("returns empty array for single token", () => {
-    expect(bigrams(["react"])).toEqual([]);
-  });
-
-  it("returns empty array for empty input", () => {
-    expect(bigrams([])).toEqual([]);
   });
 });
 
