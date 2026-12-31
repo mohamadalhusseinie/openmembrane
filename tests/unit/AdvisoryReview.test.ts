@@ -211,6 +211,19 @@ describe("advisory review data boundaries", () => {
     expect(result.rules[0]).toMatchObject({ reason: "review_invalid_citation" });
   });
 
+  it("rejects citations of partly redacted lines but accepts readable lines beside them", async () => {
+    const files = [addedFile("src/refund.ts", [`refund("AKIA${"D".repeat(16)}", input.amount);`, "await gateway.refund(requested);"])];
+    const redacted = suggestion({ line: 1 });
+    const reviewer = new MockInvariantReviewer(response([redacted]));
+    const only = await review({ reviewer }, { files });
+    expect(reviewer.requests[0]?.userPrompt).toMatch(/\["added",1,"refund\(.*\[REDACTED:[^\]]+\].*input\.amount\);"\]/);
+    expect(only.result.rules[0]).toMatchObject({ outcome: "unable_to_evaluate", reason: "review_invalid_citation" });
+
+    const mixed = await review({ reviewer: new MockInvariantReviewer(response([redacted, suggestion()])) }, { files });
+    expect(mixed.result.findings.map((finding) => finding.location)).toEqual([{ kind: "line", path: "src/refund.ts", line: 2 }]);
+    expect(mixed.records[0]?.discarded).toEqual({ invalidCitations: 1, lowConfidence: 0 });
+  });
+
   it("withholds sensitive files and reports them as unevaluated", async () => {
     const reviewer = new MockInvariantReviewer(response([suggestion()]));
     const { result } = await review({ reviewer }, { files: [addedFile(".env.production", ["HOST=internal.example"]), ...defaultFiles] });

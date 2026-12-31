@@ -6,7 +6,7 @@ import type { KnowledgeGateRule } from "./KnowledgeGate";
 export interface PreparedAdvisoryReview {
   /** Absent when no file content may be sent. */
   request?: InvariantReviewRequest;
-  /** Changed lines the reviewer saw, as `citationKey` values. */
+  /** Changed lines the reviewer saw without any redaction, as `citationKey` values. */
   citable: ReadonlySet<string>;
   /** Files withheld because their path is sensitive. */
   withheldPaths: string[];
@@ -34,7 +34,7 @@ Return ONLY a JSON object with exactly these keys:
 {"ruleId": string, "ruleRevision": number, "suggestions": [{"path": string, "side": "added" | "removed", "line": number, "rationale": string, "confidence": "low" | "medium" | "high"}]}
 
 - Copy ruleId and ruleRevision from the rule.
-- Cite the exact path, side and line number of one added or removed line from "files". Never cite context lines.
+- Cite the exact path, side and line number of one added or removed line from "files". Never cite context lines or lines containing [REDACTED:...].
 - Explain the concern in your own words in at most 300 characters. Do not quote code, secrets or URLs.
 - Use "low" confidence when the diff does not show enough context to judge.
 - Return at most 20 suggestions, or an empty array when you see no likely violation.`;
@@ -78,9 +78,9 @@ export function prepareAdvisoryReview(
     }
     used += size;
     payload.push(entry);
-    for (const line of lines) {
+    for (const [index, line] of lines.entries()) {
       const number = line.newLine ?? line.oldLine;
-      if (line.kind !== "context" && number !== undefined && !hidden.has(line)) citable.add(citationKey(file.path, line.kind, number));
+      if (line.kind !== "context" && number !== undefined && entry.lines[index]?.[2] === line.content) citable.add(citationKey(file.path, line.kind, number));
     }
   }
   return {

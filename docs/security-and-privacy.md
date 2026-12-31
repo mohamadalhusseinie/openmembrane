@@ -148,7 +148,9 @@ The secondary CLI/daemon ingestion path uses an external LLM when a provider is 
 ### Advisory model review
 
 The knowledge gate's optional model review is off by default and currently
-available only as an internal API; no CLI command or setting enables it. It needs
+available only as an internal API; no CLI command or setting enables it. The
+`check-pr` opt-in is still outstanding under
+[#131](https://github.com/mohamadalhusseinie/openmembrane/issues/131). It needs
 its own explicit opt-in, reviewer, and API key. A configured extraction provider
 does not enable it. When enabled, approved advisory rule text and redacted diffs
 of the files it applies to leave the machine. Credential-bearing rules and files

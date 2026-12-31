@@ -375,9 +375,11 @@ left to callers.
 Business rules that no typed assertion can express can optionally be reviewed
 by a model. This is currently an internal API of this repository's unpublished
 packages: **no CLI command, daemon endpoint, environment variable, or GitHub
-check enables it, so users of a release cannot turn it on yet.** Exposing the
-opt-in through `check-pr` is a follow-up. The default evaluators never include
-it, so local evaluation needs no model configuration or network access.
+check enables it, so users of a release cannot turn it on yet.** The user-facing
+opt-in through `check-pr` is still outstanding under
+[#131](https://github.com/mohamadalhusseinie/openmembrane/issues/131). The
+default evaluators never include advisory review, so local evaluation needs no
+model configuration or network access.
 
 ```ts
 const review = createAdvisoryReviewEvaluator({
@@ -425,7 +427,8 @@ memory; revoke the rule if it must no longer be shared.
 for each suggestion, a path, side, line, rationale, and `low`, `medium`, or
 `high` confidence. A response that deviates from the schema is rejected as a
 whole. A suggestion is accepted only if it cites an added or removed line that
-was sent in readable form and its confidence is at least `medium`. Accepted
+was sent without any redaction and its confidence is at least `medium`. A line
+with even a partial redaction cannot be cited. Accepted
 suggestions become `warning` findings from the `advisory_model_review`
 evaluator; a removed-line citation is attached to the file, because findings
 address only added lines. `onReview` receives the exact citation, confidence,
