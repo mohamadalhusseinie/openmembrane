@@ -232,7 +232,7 @@ is the project directory's own file permissions; there is no integrity check.
 | Pending candidate | No | No |
 | Proposed, `sync_failed`, or `conflict` proposal | No | Not the proposal; an existing active version stays available |
 | Closed without merging | No | No; an existing active version stays available |
-| Merged to the default branch and valid | Yes | Yes |
+| Merged to the default branch and valid | Yes | Only if imported without conflict and `active` |
 | Quarantined | No | No; a previously imported version stays available |
 
 Enforcement:
