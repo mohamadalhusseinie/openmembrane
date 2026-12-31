@@ -89,6 +89,13 @@ GitHub Team does not sync pending candidates, raw transcripts, source excerpts,
 diagnostics, or credentials. It is not a replacement for the local store and
 does not change Local Private's default behavior.
 
+Repository bootstrap stays local in GitHub Team projects: consent, run history,
+checkpoints, pending proposals and repository evidence are never synced.
+Approving a bootstrap proposal publishes it like any other memory, and the
+local-only repository provenance (paths, line ranges, evidence hashes, snapshot
+commits and PR references) is stripped from the shared memory. See
+[Onboarding an Existing Project](repository-bootstrap.md#github-team-projects).
+
 ## Self-Hosted Team
 
 **Status:** Planned.

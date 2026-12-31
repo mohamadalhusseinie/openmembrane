@@ -54,8 +54,11 @@ describe("review UI proxy and real daemon", { timeout: 20_000 }, () => {
     expect(statusResponse.status).toBe(200);
     const status = repositoryBootstrapStatusSchema.parse(await statusResponse.json());
     expect(status).toMatchObject({ state: "consent_required", canScan: false });
-    expect((await request("/api/repository/bootstrap", "POST", { decision: "accept" })).status).toBe(400);
-    expect((await request("/api/repository/bootstrap", "POST", { decision: "accept", consentToken: status.consentToken })).status).toBe(400);
+    for (const body of [{ decision: "accept" }, { decision: "accept", consentToken: status.consentToken }]) {
+      const refused = await request("/api/repository/bootstrap", "POST", body);
+      expect(refused.status).toBe(422);
+      expect(await refused.json()).toMatchObject({ code: "BOOTSTRAP_CONSENT_REQUIRED" });
+    }
     const declined = await request("/api/repository/bootstrap", "POST", {
       decision: "decline", projectRoot: "ignored-browser-project", projectId: "ignored-project",
     });

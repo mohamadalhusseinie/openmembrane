@@ -82,8 +82,15 @@ export function createReviewServer(ctx: ReviewUiContext, options: ReviewServerOp
     return { status: 200, body: await ctx.project.cancelRepositoryBootstrap({ runId: input.runId }) };
   });
   router.post("/api/repository/bootstrap", async ({ body }) => {
-    const input = repositoryBootstrapDecisionSchema.parse(body);
-    return { status: 200, body: await ctx.project.decideRepositoryBootstrap(input) };
+    const parsed = repositoryBootstrapDecisionSchema.safeParse(body);
+    if (!parsed.success) {
+      // Only the consent/scope refinements raise custom issues; report them like the CLI and daemon do.
+      if (!parsed.error.issues.every(issue => issue.code === "custom")) throw parsed.error;
+      const diagnosticId = createId("diag");
+      process.stderr.write(`Review UI request failed [BOOTSTRAP_CONSENT_REQUIRED] (diagnostic: ${diagnosticId})\n`);
+      return { status: 422, body: { error: parsed.error.issues[0]!.message, code: "BOOTSTRAP_CONSENT_REQUIRED", diagnosticId } };
+    }
+    return { status: 200, body: await ctx.project.decideRepositoryBootstrap(parsed.data) };
   });
   router.get("/api/memories", memoryRoutes.listMemories);
   router.get("/api/memories/stale", memoryRoutes.staleMemories);

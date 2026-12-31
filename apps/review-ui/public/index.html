@@ -125,6 +125,8 @@ th { font-weight: 600; background: var(--bg-secondary); position: sticky; top: 0
 .audit-details { cursor: pointer; color: var(--accent); font-size: 0.75rem; }
 .audit-json { display: none; white-space: pre-wrap; font-size: 0.7rem; background: var(--bg-secondary); padding: 0.5rem; margin-top: 0.3rem; word-break: break-all; }
 #toast-container { position: fixed; bottom: 1rem; right: 1rem; z-index: 1000; display: flex; flex-direction: column; gap: 0.5rem; }
+.toast-stack { display: flex; flex-direction: column; gap: 0.5rem; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 .toast { padding: 0.6rem 1rem; border-radius: 4px; font-size: 0.8rem; color: #fff; }
 .toast-success { background: var(--success); }
 .toast-error { background: var(--danger); }
@@ -250,9 +252,10 @@ FORM: Familiar developer-tool conventions, explicitly selected by the user; no d
 
 <section id="tab-overview" class="tab-content active" aria-label="Overview">
   <div class="overview-intro"><h2>Keep useful knowledge.<br>Review what comes next.</h2><p>OpenMembrane captures knowledge from coding sessions and can propose facts from existing code with your consent. Review proposals here, and keep saved knowledge accurate as your project changes.</p><button class="btn btn-primary" type="button" onclick="switchTab('pending')">Open review queue <span aria-hidden="true">&rarr;</span></button></div>
-  <section class="bootstrap-section" aria-label="Existing project knowledge">
-    <h2>Understand the existing project</h2>
-    <div id="repository-bootstrap" aria-live="polite">Loading repository scan status...</div>
+  <section class="bootstrap-section" aria-labelledby="bootstrap-title">
+    <h2 id="bootstrap-title" tabindex="-1">Understand the existing project</h2>
+    <p id="repository-bootstrap-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
+    <div id="repository-bootstrap">Loading repository scan status...</div>
   </section>
   <section class="attention-section" aria-labelledby="attention-title">
     <h2 id="attention-title">Needs your attention</h2>
@@ -430,7 +433,9 @@ FORM: Familiar developer-tool conventions, explicitly selected by the user; no d
 </section>
 
 </main>
-<div id="toast-container" role="status" aria-live="polite"></div>
+<div id="toast-container"><div id="toast-alerts" class="toast-stack"></div><div id="toast-messages" class="toast-stack"></div></div>
+<p id="toast-alert-announcer" class="sr-only" role="alert" aria-atomic="true"></p>
+<p id="toast-status-announcer" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
 
 <script>
 const tabsLoaded = { overview: false, memories: false, pending: false, audit: false, diagnostics: false, graph: false, stale: false, export: false, team: false };
@@ -545,6 +550,58 @@ let bootstrapRequest = 0;
 let bootstrapMutationPending = false;
 let bootstrapBudget = 'standard';
 let bootstrapSource = 'working_tree';
+let bootstrapStateKey;
+let bootstrapAnnouncement = '';
+let bootstrapOpenDisclosures = new Set();
+
+// Re-rendering the panel must not re-announce it; announce only state transitions in a dedicated region.
+function announceRepositoryBootstrap(message) {
+  if (!message || message === bootstrapAnnouncement) return;
+  bootstrapAnnouncement = message;
+  document.getElementById('repository-bootstrap-status').textContent = message;
+}
+
+function bootstrapTransitionMessage(status) {
+  const outcome = status.outcome && status.outcome !== status.state ? ` ${bootstrapOutcomeLabel(status.outcome)}.` : '';
+  if (status.state === 'running') return 'Repository scan running.';
+  if (status.state === 'completed') return `Repository scan finished.${outcome} ${status.pendingCount || 0} proposals queued for review.`;
+  if (status.state === 'failed') return `Repository scan failed.${outcome}`;
+  if (status.state === 'cancelled') return 'Repository scan cancelled.';
+  if (status.state === 'declined') return 'Repository scan declined.';
+  return '';
+}
+
+// Announce progress only when a new quarter milestone is reached so polling does not repeat counts.
+let bootstrapProgressMilestone = '';
+function bootstrapProgressMessage(status) {
+  const planned = status.plannedFileCount || 0;
+  if (!planned) return '';
+  const quarter = Math.floor(((status.processedFileCount || 0) / planned) * 4);
+  const milestone = `${status.runId || ''}:${quarter}`;
+  if (quarter < 1 || quarter > 3 || milestone === bootstrapProgressMilestone) return '';
+  bootstrapProgressMilestone = milestone;
+  return `Repository scan ${quarter * 25}% complete: ${status.processedFileCount} of ${planned} files processed.`;
+}
+
+function bootstrapFocusTarget(target) {
+  const active = document.activeElement;
+  if (!active || typeof target.contains !== 'function' || !target.contains(active)) return undefined;
+  if (active.dataset?.path) return { path: active.dataset.path };
+  return active.id ? { id: active.id } : { heading: true };
+}
+
+function restoreBootstrapFocus(target, focus) {
+  if (!focus) return;
+  const next = focus.id ? document.getElementById(focus.id)
+    : focus.path ? Array.from(target.querySelectorAll('input[name="bootstrap-file"]')).find(input => input.dataset.path === focus.path)
+    : undefined;
+  (next && !next.disabled ? next : document.getElementById('bootstrap-title'))?.focus();
+}
+
+function moveBootstrapFocusToHeading(target) {
+  if (bootstrapFocusTarget(target)) document.getElementById('bootstrap-title')?.focus();
+}
+
 async function loadRepositoryBootstrap() {
   if (bootstrapMutationPending) return;
   const request = ++bootstrapRequest;
@@ -563,32 +620,44 @@ async function loadRepositoryBootstrap() {
     const files = status.availableFiles || [];
     const selected = Array.from(target.querySelectorAll('input[name="bootstrap-file"]:checked')).map(input => input.dataset.path);
     const selectedSize = files.filter(file => selected.includes(file.path)).reduce((sum, file) => sum + file.size, 0);
+    const lookupPullRequests = document.getElementById('bootstrap-pr-lookup')?.checked === true;
+    const focus = bootstrapFocusTarget(target);
+    bootstrapOpenDisclosures = new Set(Array.from(target.querySelectorAll('details[id]')).filter(details => details.open).map(details => details.id));
+    const firstRender = bootstrapStateKey === undefined;
+    const stateKey = `${status.state}:${status.outcome || ''}:${status.runId || ''}`;
+    const progress = status.state === 'running' ? bootstrapProgressMessage(status) : '';
+    if (!firstRender && stateKey !== bootstrapStateKey) announceRepositoryBootstrap(bootstrapTransitionMessage(status));
+    else if (!firstRender) announceRepositoryBootstrap(progress);
+    bootstrapStateKey = stateKey;
     target.innerHTML = `<p>${escapeHtml(status.message)}${status.outcome ? ` <span class="badge">${escapeHtml(bootstrapOutcomeLabel(status.outcome))}</span>` : ''}</p>
       ${bootstrapHistoryHtml(status.history, history.runs || [])}
       <p class="hint">Extraction destination: <strong>${escapeHtml(status.extractionDestination)}</strong><br>
       Snapshot: <code>${escapeHtml(bootstrapPlan?.snapshotCommit || status.snapshotCommit || 'No committed snapshot')}</code>${bootstrapPlan ? ' (planned scan)' : ''}</p>
       ${finished || status.state === 'failed' || status.state === 'cancelled' ? `<p>${status.scannedFiles} files scanned; ${status.skippedFiles} files skipped. ${status.pendingCount} proposals queued; ${status.rejectedCount} extractions rejected. These are scan totals, not the current queue size.</p>` : ''}
-      ${status.state === 'running' ? `<div role="status"><p>Processed ${status.processedFileCount || 0} of ${status.plannedFileCount || 0} selected files; ${status.extractedCandidateCount || 0} of ${status.maxCandidates || 400} candidate outputs. Time limit: ${Math.ceil((status.maxDurationSeconds || 300) / 60)} minutes.</p><progress max="${Math.max(1, status.plannedFileCount || 1)}" value="${status.processedFileCount || 0}" aria-label="Repository files processed"></progress></div>` : ''}
+      ${status.state === 'running' ? `<div><p>Processed ${status.processedFileCount || 0} of ${status.plannedFileCount || 0} selected files; ${status.extractedCandidateCount || 0} of ${status.maxCandidates || 400} candidate outputs. Time limit: ${Math.ceil((status.maxDurationSeconds || 300) / 60)} minutes.</p><progress max="${Math.max(1, status.plannedFileCount || 1)}" value="${status.processedFileCount || 0}" aria-label="Repository files processed"></progress></div>` : ''}
       ${status.state === 'failed' || status.state === 'cancelled' ? `<p class="hint">Explicit retries used: ${status.retryCount || 0} of ${status.maxRetries}. Each attempt is bounded by the displayed scan budget.</p>` : ''}
-      ${status.state === 'running' && status.runId ? `<button class="btn btn-danger" type="button" onclick="cancelRepositoryBootstrap()">Cancel this scan</button>` : ''}
-      ${status.state !== 'running' ? `${finished ? '<p class="hint">This scan covered only the selected files; it does not certify complete project coverage. You can manually run another bounded scan.</p>' : ''}      <p class="hint">Choose the exact project files and source to include. By default, scans read the current working-tree contents of tracked files, including uncommitted changes; untracked, non-ignored files are listed but only scanned when you select them. Choose the committed snapshot to analyse HEAD instead. Ignored files, known secret filenames, dependencies, generated files, OpenMembrane data, binaries and symlinks are always excluded. Proposals remain pending until approved.</p>
+      ${status.state === 'running' && status.runId ? `<button class="btn btn-danger" type="button" id="bootstrap-cancel" onclick="cancelRepositoryBootstrap()">Cancel this scan</button>` : ''}
+      ${status.state !== 'running' ? `${finished ? '<p class="hint">This scan covered only the selected files; it does not certify complete project coverage. You can manually run another bounded scan.</p>' : ''}      <p class="hint">Choose the exact project files and source to include. By default, scans read the current working-tree contents of tracked files, including uncommitted changes; untracked, non-ignored files are listed but only scanned when you select them. Choose the committed snapshot to analyse HEAD instead. Ignored untracked files, known secret filenames, dependencies, generated files, OpenMembrane data, binaries and symlinks are always excluded; tracked files that match ignore patterns are still listed, so leave them unselected if they should not be sent. Proposals remain pending until approved.</p>
             <label class="bootstrap-option">Content source <select id="bootstrap-source" onchange="setRepositoryBootstrapSource(this.value)"><option value="working_tree" ${bootstrapSource === 'working_tree' ? 'selected' : ''}>Working tree (current file contents, default)</option><option value="snapshot" ${bootstrapSource === 'snapshot' ? 'selected' : ''}>Committed snapshot (HEAD)</option></select></label>
       <label class="bootstrap-option">Scan budget <select id="bootstrap-budget" onchange="setRepositoryBootstrapBudget(this.value)"><option value="standard" ${bootstrapBudget === 'standard' ? 'selected' : ''}>Standard — 100 files, 64 KiB each, 1 MiB total, 400 outputs, 5 minutes</option><option value="expanded" ${bootstrapBudget === 'expanded' ? 'selected' : ''}>Expanded — 200 files, 128 KiB each, 4 MiB total, 800 outputs, 10 minutes</option></select></label>
-      <div class="bootstrap-files" role="group" aria-label="Select repository files">
+      <fieldset class="bootstrap-files"><legend>Repository files to scan</legend>
         ${files.map(file => `<label class="bootstrap-option"><input type="checkbox" name="bootstrap-file" data-path="${escapeHtml(file.path)}" value="${escapeHtml(file.path)}" ${selected.includes(file.path) && (bootstrapBudget === 'expanded' || file.size <= 64 * 1024) ? 'checked' : ''} ${bootstrapBudget === 'standard' && file.size > 64 * 1024 ? 'disabled' : ''} onchange="invalidateRepositoryBootstrapPlan()">
         <code>${escapeHtml(file.path)}</code> (${file.size.toLocaleString()} bytes, ${escapeHtml(file.category)}${!file.tracked ? ', untracked' : file.modified ? ', uncommitted changes' : ', unchanged'})</label>`).join('')}
         ${files.length ? '' : '<p>No eligible files are available for selection.</p>'}
         ${status.omittedFiles ? `<p class="hint">${status.omittedFiles} more eligible paths were not listed because the preview shows at most 500 files; their size and readability were not checked. Select them by path with the CLI.</p>` : ''}
-      </div>
+      </fieldset>
       <p class="hint" id="bootstrap-selection-summary">${selected.length} selected; ${selectedSize.toLocaleString()} source bytes before secret redaction.</p>
-      <button class="btn" type="button" onclick="planRepositoryBootstrap()" ${status.canScan && selected.length ? '' : 'disabled'}>Preview selected scope</button>
-      ${bootstrapPlan ? `<div class="card"><strong>Scope preview</strong><p>Snapshot <code>${escapeHtml(bootstrapPlan.snapshotCommit)}</code>. ${bootstrapPlan.files.length} files, ${bootstrapPlan.inputBytes.toLocaleString()} source bytes, approximately ${bootstrapPlan.estimatedTokens.toLocaleString()} input tokens. This estimate excludes provider/system prompt overhead.</p><details><summary>Files included</summary><ul>${bootstrapPlan.files.map(file => `<li><code>${escapeHtml(file.path)}</code></li>`).join('')}</ul></details><p>${bootstrapPlan.omittedFiles} other eligible files are not part of this selection.</p></div>` : ''}
-      <label class="bootstrap-option"><input id="bootstrap-pr-lookup" type="checkbox"> Look up associated merged PRs via GitHub (sends repository identity and commit hashes; requires gh access)</label>
-      <div class="card-actions"><button class="btn btn-primary" type="button" onclick="decideRepositoryBootstrap('${decision}')" ${status.canScan && bootstrapPlan ? '' : 'disabled'}>${finished ? 'Start another scan' : decision === 'retry' ? 'Allow scan retry' : 'Allow scan and extract proposals'}</button>
-      ${status.state === 'declined' ? '' : '<button class="btn" type="button" onclick="decideRepositoryBootstrap(\'decline\')">Do not scan</button>'}</div>` : ''}
-      ${status.runId ? `<button class="btn" type="button" onclick="reviewRepositoryBootstrapRun()">Review proposals from this scan</button>` : ''}`;
+      <button class="btn" type="button" id="bootstrap-plan" onclick="planRepositoryBootstrap()" ${status.canScan && selected.length ? '' : 'disabled'}>Preview selected scope</button>
+      ${bootstrapPlan ? `<div class="card"><strong>Scope preview</strong><p>Snapshot <code>${escapeHtml(bootstrapPlan.snapshotCommit)}</code>. ${bootstrapPlan.files.length} files, ${bootstrapPlan.inputBytes.toLocaleString()} source bytes, approximately ${bootstrapPlan.estimatedTokens.toLocaleString()} input tokens. This estimate excludes provider/system prompt overhead.</p><details id="bootstrap-plan-files" ${bootstrapOpenDisclosures.has('bootstrap-plan-files') ? 'open' : ''}><summary id="bootstrap-plan-files-summary">Files included</summary><ul>${bootstrapPlan.files.map(file => `<li><code>${escapeHtml(file.path)}</code></li>`).join('')}</ul></details><p>${bootstrapPlan.omittedFiles} other eligible files are not part of this selection.</p></div>` : ''}
+      <label class="bootstrap-option"><input id="bootstrap-pr-lookup" type="checkbox" ${lookupPullRequests ? 'checked' : ''}> Look up associated merged PRs via GitHub (sends repository identity and commit hashes; requires gh access)</label>
+      <div class="card-actions"><button class="btn btn-primary" type="button" id="bootstrap-decide" onclick="decideRepositoryBootstrap('${decision}')" ${status.canScan && bootstrapPlan ? '' : 'disabled'}>${finished ? 'Start another scan' : decision === 'retry' ? 'Allow scan retry' : 'Allow scan and extract proposals'}</button>
+      ${status.state === 'declined' ? '' : '<button class="btn" type="button" id="bootstrap-decline" onclick="decideRepositoryBootstrap(\'decline\')">Do not scan</button>'}</div>` : ''}
+      ${status.runId ? `<button class="btn" type="button" id="bootstrap-review" onclick="reviewRepositoryBootstrapRun()">Review proposals from this scan</button>` : ''}`;
+    restoreBootstrapFocus(target, focus);
   } catch (error) {
     if (request !== bootstrapRequest) return;
+    // Focused controls are about to be replaced; keep keyboard focus inside the panel.
+    moveBootstrapFocusToHeading(target);
     target.innerHTML = errorHtml(error, 'loadRepositoryBootstrap()');
   }
 }
@@ -605,11 +674,11 @@ function bootstrapOutcomeLabel(outcome) {
 }
 function bootstrapHistoryHtml(summary, runs) {
   if (!summary || summary.runCount === 0) return '<p class="hint">No repository scans have run for this project yet.</p>';
-  const rows = runs.map(run => `<li><strong>${escapeHtml(bootstrapOutcomeLabel(run.outcome || run.state))}</strong> ? ${escapeHtml(new Date(run.startedAt).toLocaleString())}, ${escapeHtml(run.source === 'working_tree' ? 'working tree' : 'snapshot')}, ${escapeHtml(run.budget)} budget.
+  const rows = runs.map(run => `<li><strong>${escapeHtml(bootstrapOutcomeLabel(run.outcome || run.state))}</strong> &mdash; ${escapeHtml(new Date(run.startedAt).toLocaleString())}, ${escapeHtml(run.source === 'working_tree' ? 'working tree' : 'snapshot')}, ${escapeHtml(run.budget)} budget.
     Files: ${run.coverage.analysed} of ${run.coverage.planned} analysed, ${run.coverage.skipped} skipped, ${run.coverage.failed} failed, ${run.coverage.excluded} excluded.
     Candidates: ${run.candidates.extracted} extracted, ${run.candidates.pending} pending, ${run.candidates.conflicts} conflicts, ${run.candidates.duplicates} duplicates, ${run.candidates.filtered} filtered${run.partialCoverage ? '; partial coverage' : ''}.</li>`).join('');
   return `<p class="hint">Existing project knowledge: ${summary.activeBaselineMemories} approved repository memories; ${summary.pendingBaselineCandidates} repository proposals awaiting review; ${summary.runCount} recorded scans.</p>
-    ${rows ? `<details><summary>Scan history</summary><ul>${rows}</ul></details>` : ''}`;
+    ${rows ? `<details id="bootstrap-history" ${bootstrapOpenDisclosures.has('bootstrap-history') ? 'open' : ''}><summary id="bootstrap-history-summary">Scan history</summary><ul>${rows}</ul></details>` : ''}`;
 }
 
 let bootstrapPollTimer;
@@ -665,7 +734,10 @@ async function decideRepositoryBootstrap(decision) {
   bootstrapMutationPending = true;
   ++bootstrapRequest;
   const target = document.getElementById('repository-bootstrap');
-  target.textContent = decision === 'decline' ? 'Saving your decision...' : 'Scanning the selected files. Extracted facts will remain pending for review...';
+  moveBootstrapFocusToHeading(target);
+  const progressMessage = decision === 'decline' ? 'Saving your decision...' : 'Scanning the selected files. Extracted facts will remain pending for review...';
+  target.textContent = progressMessage;
+  announceRepositoryBootstrap(progressMessage);
   try {
     const decisionRequest = apiRequest('/api/repository/bootstrap', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -705,7 +777,9 @@ async function cancelRepositoryBootstrap() {
   if (!runId || bootstrapMutationPending) return;
   bootstrapMutationPending = true;
   const target = document.getElementById('repository-bootstrap');
+  moveBootstrapFocusToHeading(target);
   target.textContent = 'Cancelling the active extraction request...';
+  announceRepositoryBootstrap('Cancelling the repository scan.');
   try {
     await apiRequest('/api/repository/bootstrap/cancel', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -1391,7 +1465,11 @@ async function loadTeamStatus() {
 }
 
 function showToast(message, type) {
-  const container = document.getElementById('toast-container');
+  // Visible toasts (with Dismiss buttons) stay outside live regions; text-only regions announce just the new message.
+  const container = document.getElementById(type === 'error' ? 'toast-alerts' : 'toast-messages');
+  const announcer = document.getElementById(type === 'error' ? 'toast-alert-announcer' : 'toast-status-announcer');
+  announcer.textContent = '';
+  announcer.textContent = message;
   const toast = document.createElement('div');
   toast.className = `toast toast-${type}`;
   const text = document.createElement('span');

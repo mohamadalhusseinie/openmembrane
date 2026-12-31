@@ -65,6 +65,9 @@ h2 { font-size: 18px; letter-spacing: -0.015em; line-height: 1.35; }
 .bootstrap-section code, .repository-evidence code { overflow-wrap: anywhere; }
 .bootstrap-option { display: flex; align-items: flex-start; gap: 10px; max-width: 75ch; margin: 20px 0; }
 .bootstrap-option input { flex: none; margin-top: 4px; }
+.bootstrap-option select { min-width: 0; max-width: 100%; }
+.bootstrap-files { border: 0; padding: 0; margin: 0; min-width: 0; }
+.bootstrap-files legend { font-weight: 600; }
 .repository-evidence { border-top: 1px solid var(--border); padding: 16px 0; font-size: 14px; }
 .repository-evidence ul { padding-left: 22px; overflow-wrap: anywhere; }
 .repository-evidence li { margin: 6px 0; }
