@@ -1312,11 +1312,11 @@ export function graphZoomTarget(viewport, factor) {
 }
 
 function zoom2D(factor, animate = true) {
+  viewportTransition.finish();
   const from = { zoom: state.zoom, panX: state.panX, panY: state.panY };
   const target = graphZoomTarget(from, factor);
   if (!animate) {
     // Wheel events can arrive faster than animation frames; apply each increment immediately so none are lost.
-    viewportTransition.cancel();
     Object.assign(state, target);
     updateViewport();
     return;

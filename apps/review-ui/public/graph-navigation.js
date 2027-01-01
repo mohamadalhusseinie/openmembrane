@@ -45,13 +45,21 @@ export function createGraphTransition({
 } = {}) {
   let frame;
   let generation = 0;
+  let running;
   function cancel() {
     generation += 1;
     if (frame !== undefined) cancelFrame(frame);
     frame = undefined;
+    running = undefined;
   }
   return {
     cancel,
+    /** Jumps to the end, so a following step starts from the intended position rather than a half-finished one. */
+    finish() {
+      const update = running;
+      cancel();
+      update?.(1);
+    },
     start(update, duration = 240) {
       cancel();
       if (duration <= 0) {
@@ -60,12 +68,15 @@ export function createGraphTransition({
       }
       const current = generation;
       const started = now();
+      running = update;
       const tick = time => {
         if (current !== generation) return;
         const progress = Math.min(1, Math.max(0, (time - started) / duration));
         frame = undefined;
         update(1 - (1 - progress) ** 3);
-        if (progress < 1 && current === generation) frame = requestFrame(tick);
+        if (current !== generation) return;
+        if (progress < 1) frame = requestFrame(tick);
+        else running = undefined;
       };
       update(0);
       frame = requestFrame(tick);

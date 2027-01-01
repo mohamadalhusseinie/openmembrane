@@ -188,19 +188,26 @@ describe("knowledge graph explorer helpers", () => {
 
   it("applies wheel zoom immediately and toggles the neighborhood without re-rendering the inspector", async () => {
     const source = await readFile(new URL("../../../apps/review-ui/public/graph.js", import.meta.url), "utf8");
-    const transition = { start: vi.fn(), cancel: vi.fn() };
+    const transition = { start: vi.fn(), cancel: vi.fn(), finish: vi.fn() };
     const context = createContext({ URLSearchParams, createGraphTransition: () => transition, graph2DFrame });
     runInContext(source.replace(/^import .*;\r?\n/gm, "").replace(/^export /gm, ""), context);
     const viewportUpdates = vi.fn();
     context.updateViewport = viewportUpdates;
     context.window = { matchMedia: () => ({ matches: false }) };
     runInContext("zoom2D(1.15, false); zoom2D(1.15, false)", context);
-    expect(transition.cancel).toHaveBeenCalledTimes(2);
+    expect(transition.finish).toHaveBeenCalledTimes(2);
     expect(transition.start).not.toHaveBeenCalled();
     expect(viewportUpdates).toHaveBeenCalledTimes(2);
     expect(runInContext("state.zoom", context)).toBeCloseTo(1.15 ** 2);
     runInContext("zoom2D(1.2)", context);
     expect(transition.start).toHaveBeenCalledOnce();
+
+    const step = transition.start.mock.calls[0]![0] as (progress: number) => void;
+    step(0.25);
+    transition.finish.mockImplementationOnce(() => step(1));
+    runInContext("zoom2D(1.2)", context);
+    (transition.start.mock.calls[1]![0] as (progress: number) => void)(1);
+    expect(runInContext("state.zoom", context)).toBeCloseTo(1.15 ** 2 * 1.2 ** 2);
 
     const neighborhood = { textContent: "Explore this neighborhood" };
     const inspector = {

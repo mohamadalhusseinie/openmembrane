@@ -75,6 +75,14 @@ describe("graph camera navigation", () => {
     transition.start(update);
     transition.cancel();
     expect(frames.size).toBe(0);
+    update.mockClear();
+    transition.finish();
+    expect(update).not.toHaveBeenCalled();
+    transition.start(update);
+    transition.finish();
+    transition.finish();
+    expect(update.mock.calls).toEqual([[0], [1]]);
+    expect(frames.size).toBe(0);
     transition.start(update, 0);
     expect(update).toHaveBeenLastCalledWith(1);
     expect(frames.size).toBe(0);

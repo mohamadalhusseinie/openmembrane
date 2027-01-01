@@ -214,7 +214,8 @@ zoom, **Center selection**, and **Focus neighborhood** controls. Focusing a
 neighborhood fits its bounds; **Show category graph** restores the selected
 category. **Center selection** is unavailable while the selected item is not
 in the drawing. Two-dimensional zoom is centered on the current viewport; wheel zoom
-applies each increment immediately, while button zoom is animated. 3D
+applies each increment immediately, while button zoom is animated
+(repeated presses add up). 3D
 fitting accounts for aspect ratio and graph bounds. Foreground 3D geometry is
 capped at 22 CSS pixels in diameter (32 for highlighted nodes), so zooming
 cannot turn a nearby node into an occluding shape. Short, user-triggered

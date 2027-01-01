@@ -9,4 +9,4 @@ export function createGraphTransition(options?: {
   requestFrame?: (callback: (time: number) => void) => number;
   cancelFrame?: (id: number) => void;
   now?: () => number;
-}): { cancel(): void; start(update: (progress: number) => void, duration?: number): void };
+}): { cancel(): void; finish(): void; start(update: (progress: number) => void, duration?: number): void };

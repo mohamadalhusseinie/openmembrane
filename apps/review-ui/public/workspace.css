@@ -211,6 +211,10 @@ body.graph-workspace-open { overflow: hidden; }
 .toast button { color: #fff; background: transparent; border: 1px solid currentColor; padding: 2px 6px; border-radius: 3px; cursor: pointer; }
 .toast-error { background: var(--danger-fill); }
 @media (max-width: 1000px) {
+  /* The wrapped toolbar can place Navigate anywhere in a row, so anchor its menu to the toolbar. */
+  .graph-view-controls { position: relative; }
+  .graph-camera-controls { position: static; }
+  .graph-camera-controls > div { left: 0; min-width: 0; margin-top: 4px; }
   .sidebar { width: 214px; padding-inline: 12px; }
   main { margin-left: 214px; padding: 28px 24px 48px; }
   .graph-layout { grid-template-columns: 1fr; }

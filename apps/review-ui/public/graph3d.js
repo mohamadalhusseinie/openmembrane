@@ -227,6 +227,7 @@ export function createGraph3DRenderer(container, { onSelect, onError }) {
   }
 
   function zoomBy(factor) {
+    cameraTransition.finish();
     const offset = camera.position.clone().sub(controls.target);
     const distance = Math.max(controls.minDistance, Math.min(controls.maxDistance, offset.length() * factor));
     if (!offset.lengthSq()) offset.set(0, 0, 1);
