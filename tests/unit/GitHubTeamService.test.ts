@@ -1121,6 +1121,40 @@ describe("GitHubTeamService proposal publication", () => {
     });
   });
 
+  it.each([
+    ["an open pull request", () => pullRequestView({ state: "OPEN" }), "42"],
+    ["a pull request closed before the edit", () => closedPullRequest(), "1"],
+  ])("publishes an edit accepted during the retry delay to %s", async (_case, view, reviewId) => {
+    const storageDir = await createStorageDir();
+    const publication = new PublicationRunner(githubProjectConfig(storageDir).checkoutPath);
+    let now = "2026-09-12T12:04:55.000Z";
+    let readable = false;
+    const { service, collaborationStore } = createService(storageDir, withResponses(publication, (command) => {
+      if (command.args[0] !== "pr" || command.args[1] !== "view") return undefined;
+      return readable ? view() : { exitCode: 1, stdout: "", stderr: "" };
+    }), undefined, () => now);
+    await collaborationStore.saveProjectConfig(githubProjectConfig(storageDir));
+    await collaborationStore.saveProposal(existingOpenProposal());
+    await service.updateProposal("mem_1", acceptedMemory({ content: "Use signals." }));
+    const scheduled = await collaborationStore.getProposal("project-a", "mem_1");
+
+    now = "2026-09-12T12:05:02.000Z";
+    await expect(service.updateProposal("mem_1", acceptedMemory({ content: "Use computed signals." }))).resolves.toEqual({
+      kind: "retry_deferred", nextAttemptAt: scheduled?.retry.nextAttemptAt,
+    });
+    await expect(collaborationStore.getProposal("project-a", "mem_1")).resolves.toMatchObject({
+      state: "sync_failed", memory: { content: "Use computed signals." }, retry: { ...scheduled?.retry, acceptedAt: now },
+    });
+
+    readable = true;
+    now = "2026-09-12T13:00:00.000Z";
+    await service.retryEligiblePublications("project-a");
+
+    await expect(collaborationStore.getProposal("project-a", "mem_1")).resolves.toMatchObject({
+      state: "proposed", review: { id: reviewId }, memory: { content: "Use computed signals." },
+    });
+  });
+
   it("serializes concurrent publications for the same checkout", async () => {
     const storageDir = await createStorageDir();
     const runner = new QueuedPublicationRunner(githubProjectConfig(storageDir).checkoutPath);

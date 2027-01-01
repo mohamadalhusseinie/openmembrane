@@ -816,16 +816,17 @@ export class GitHubTeamService {
     // A record that only announces this first attempt is not a failed one.
     if (recorded && existing?.state === "sync_failed" && existing.review === undefined && existing.retry.attempts === 1) existing = undefined;
     const timestamp = this.now();
-    if (existing?.state === "sync_failed" && existing.retry.nextAttemptAt !== undefined && timestamp < existing.retry.nextAttemptAt) {
-      return { kind: "retry_deferred", nextAttemptAt: existing.retry.nextAttemptAt };
-    }
-
     const finished = existing?.state === "active" || existing?.state === "rejected";
     const attemptOf = (freshAttempt: boolean): CollaborationProposal => {
       const attempt = this.proposalForAttempt(existing, memory, timestamp, freshAttempt, operation, removalMemoryIds);
       const accepted = automaticRetry ? existing?.retry.acceptedAt : timestamp;
       return accepted === undefined ? attempt : acceptedAt(attempt, accepted);
     };
+    if (existing?.state === "sync_failed" && existing.retry.nextAttemptAt !== undefined && timestamp < existing.retry.nextAttemptAt) {
+      // The scheduled retry must publish what was accepted last.
+      if (!automaticRetry) await this.collaborationStore.saveProposal(attemptOf(false));
+      return { kind: "retry_deferred", nextAttemptAt: existing.retry.nextAttemptAt };
+    }
     const repositoryProblem = await this.repositoryProblem(config.repository);
     if (repositoryProblem !== undefined) {
       const attempt = attemptOf(finished);
