@@ -129,7 +129,7 @@ function isRejected(value: unknown): value is { kind: "rejected"; code: string; 
 const collaborationOperations = new Set<ProjectEndpoint>([
   "remember", "ingest", "getProjectRules", "getRelevantContext", "searchMemory", "listMemories", "getMemory", "getCliContext",
   "approveMemoryCandidate", "approveAllCandidates", "updateMemory", "supersedeMemory",
-  "reviewStaleMemories", "exportStaticMemoryFiles", "approveKnowledgeGateRule", "getCollaborationStatus", "listCollaborationProposals", "getKnowledgeGraph", "getKnowledgeGraphEntity",
+  "reviewStaleMemories", "exportStaticMemoryFiles", "approveKnowledgeGateRule", "getCollaborationStatus", "getKnowledgeGraph", "getKnowledgeGraphEntity",
 ]);
 
 const retrievalOperations = new Set<ProjectEndpoint>([

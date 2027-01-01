@@ -1,6 +1,7 @@
 import { lstat, mkdir, rm, stat } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import type {
+  CollaborationEvent,
   CollaborationProjectConfig,
   CollaborationProposal,
   CollaborationReview,
@@ -88,7 +89,7 @@ export type PublishAcceptedMemoryResult =
   | { kind: "published"; proposal: CollaborationProposal }
   | { kind: "retry_scheduled"; code: "GITHUB_PUBLICATION_FAILED"; nextAttemptAt: string }
   | { kind: "retry_deferred"; nextAttemptAt: string }
-  | { kind: "rejected"; code: "GITHUB_TEAM_NOT_CONFIGURED" | "GITHUB_MEMORY_INVALID"; message: string };
+  | { kind: "rejected"; code: "GITHUB_TEAM_NOT_CONFIGURED" | "GITHUB_MEMORY_INVALID" | "GITHUB_PROPOSAL_REJECTED"; message: string };
 
 /** The most memories one repository can share. Each one is read with separate Git processes. */
 export const maxSharedMemories = 1_000;
@@ -533,6 +534,7 @@ export class GitHubTeamService {
         { ...proposal.memory, source: { kind: "manual" } },
         proposal.operation ?? "upsert",
         proposal.removalMemoryIds ?? [],
+        true,
       );
     }
   }
@@ -569,30 +571,39 @@ export class GitHubTeamService {
           },
           updatedAt: timestamp,
         });
-        await this.appendEvent(config.projectId, proposal.memory.id, "review_merged");
+        await this.appendEvent(config.projectId, proposal.memory.id, "review_merged", { reviewUrl: current.review.url });
       } else if (view.state === "CLOSED") {
         const current = await this.collaborationStore.getProposal(config.projectId, proposal.memory.id);
-        if (current === undefined || current.state !== "proposed" || current.review === undefined) continue;
-        // Optional detail: a failed lookup must not keep a closed proposal from being rejected.
-        const closer = !/^\d+$/.test(current.review.id) ? undefined
-          : await this.github.pullRequestCloser(config.repository.host, `${config.repository.owner}/${config.repository.name}`, current.review.id);
-        if (closer?.errorCode === commandTimedOutErrorCode) timedOut = true;
-        const closedBy = parseLogin(closer);
-        await this.collaborationStore.saveProposal({
-          ...current,
-          state: "rejected",
-          review: {
-            ...current.review,
-            ...(view.closedAt === undefined ? {} : { closedAt: view.closedAt }),
-            ...(closedBy === undefined ? {} : { closedBy }),
-          },
-          updatedAt: timestamp,
-        });
-        await this.appendEvent(config.projectId, proposal.memory.id, "review_closed");
+        if (current === undefined || (current.state !== "proposed" && current.state !== "sync_failed") || current.review === undefined) continue;
+        if (await this.rejectProposal(config, current, current.review, view.closedAt) === "timed_out") timedOut = true;
       } else if (view.reviewDecision === "CHANGES_REQUESTED") {
-        await this.appendEvent(config.projectId, proposal.memory.id, "review_changes_requested");
+        await this.appendEvent(config.projectId, proposal.memory.id, "review_changes_requested", { reviewUrl: proposal.review.url });
       }
     }
+  }
+
+  private async rejectProposal(
+    config: CollaborationProjectConfig,
+    proposal: CollaborationProposal,
+    review: NonNullable<CollaborationProposal["review"]>,
+    closedAt: string | undefined,
+  ): Promise<"rejected" | "timed_out"> {
+    // Optional detail: a failed lookup must not keep a closed proposal from being rejected.
+    const closer = await this.github.pullRequestCloser(config.repository.host, `${config.repository.owner}/${config.repository.name}`, review.id);
+    const closedBy = parseLogin(closer);
+    await this.collaborationStore.saveProposal({
+      ...proposal,
+      state: "rejected",
+      review: {
+        ...review,
+        ...(closedAt === undefined ? {} : { closedAt }),
+        ...(closedBy === undefined ? {} : { closedBy }),
+      },
+      retry: { status: "not_scheduled", attempts: 0 },
+      updatedAt: this.now(),
+    });
+    await this.appendEvent(config.projectId, proposal.memory.id, "review_closed", { reviewUrl: review.url, ...(closedBy === undefined ? {} : { closedBy }) });
+    return closer.errorCode === commandTimedOutErrorCode ? "timed_out" : "rejected";
   }
 
   /** A pull request can merge after the default branch was fetched, so local memories must already reflect the merge. */
@@ -663,7 +674,8 @@ export class GitHubTeamService {
 
     const complete = duplicateIds.size === 0 && validation.quarantined.length === 0 && valid.length === remoteFiles.length;
     // The manifest alone decides removals, so one unreadable record does not keep removed memories in use.
-    if (changedFiles === undefined) {
+    // A manifest with duplicate IDs may have lost another entry, so it removes nothing.
+    if (duplicateIds.size === 0 && changedFiles === undefined) {
       const current = await this.memoryStore.list(config.projectId);
       for (const memory of current) {
         if (memory.source.kind === "import" && memory.source.tool === "github" && !authoritativeIds.has(memory.id)) {
@@ -712,13 +724,15 @@ export class GitHubTeamService {
   private async appendEvent(
     projectId: string,
     memoryId: string | undefined,
-    type: import("@openmembrane/core").CollaborationEvent["type"],
+    type: CollaborationEvent["type"],
+    details: Pick<CollaborationEvent, "reviewUrl" | "closedBy"> = {},
   ): Promise<void> {
     await this.collaborationStore.appendEvent({
       id: createId("collab_evt"),
       projectId,
       ...(memoryId === undefined ? {} : { memoryId }),
       type,
+      ...details,
       createdAt: this.now(),
     });
   }
@@ -739,6 +753,7 @@ export class GitHubTeamService {
     entry: MemoryEntry,
     operation: "upsert" | "remove" = "upsert",
     removalMemoryIds: string[] = [],
+    automaticRetry = false,
   ): Promise<PublishAcceptedMemoryResult> {
     let memory: SharedMemoryEntry;
     try {
@@ -763,7 +778,11 @@ export class GitHubTeamService {
     const repositoryProblem = await this.repositoryProblem(config.repository);
     if (repositoryProblem !== undefined) {
       const attempt = this.proposalForAttempt(existing, memory, timestamp, finished, operation, removalMemoryIds);
-      return this.schedulePublicationRetry(attempt, timestamp, repositoryProblem);
+      return this.schedulePublicationRetry(
+        finished ? onBranch(attempt, proposalBranch(memoryId, timestamp, true)) : attempt,
+        timestamp,
+        repositoryProblem,
+      );
     }
 
     const reusable = existing?.review !== undefined && (existing.state === "proposed" || existing.state === "sync_failed");
@@ -771,27 +790,40 @@ export class GitHubTeamService {
       ? parsePullRequestView(await this.github.inspectPullRequest(repositoryAddress(config.repository), existing.review!.id))
       : undefined;
     const prior = reviewView?.state === "OPEN" ? existing : undefined;
+    // Without knowing whether a reviewer closed the pull request, a retry must not open another one.
+    if (automaticRetry && reusable && reviewView === undefined) {
+      return this.schedulePublicationRetry(existing!, timestamp, publicationFailed);
+    }
+    if (automaticRetry && reviewView?.state === "CLOSED") {
+      await this.rejectProposal(config, existing!, existing!.review!, reviewView.closedAt);
+      return { kind: "rejected", code: "GITHUB_PROPOSAL_REJECTED", message: "The pull request was closed without merging, so the memory was not proposed again." };
+    }
     const staleReview = reviewView !== undefined && reviewView.state !== "OPEN";
     const freshLifecycle = staleReview || finished;
-    const branch = prior?.review?.branch ?? proposalBranch(memoryId, timestamp, freshLifecycle);
+    const failedBranch = freshLifecycle || prior !== undefined ? undefined : existing?.retry.branch;
+    const branch = prior?.review?.branch ?? failedBranch ?? proposalBranch(memoryId, timestamp, freshLifecycle);
     const discovered = prior?.review === undefined
       ? await this.findExistingPullRequest(config, branch, memoryId)
       : undefined;
     const existingReview = prior?.review ?? discovered;
     const isUpdate = existingReview !== undefined;
-    const proposal = this.proposalForAttempt(existing, memory, timestamp, freshLifecycle, operation, removalMemoryIds);
+    const proposal = onBranch(this.proposalForAttempt(existing, memory, timestamp, freshLifecycle, operation, removalMemoryIds), branch);
     let pushed = false;
     try {
       const action = isUpdate ? "update" : "propose";
       await this.ensureDefaultBranch(config);
       await this.runPublicationCommand(this.github.fetchDefaultBranch(config.checkoutPath, config.repository.defaultBranch));
-      if (existingReview !== undefined) {
+      let branchExists = existingReview !== undefined;
+      if (branchExists) {
         await this.runPublicationCommand(this.github.fetchBranch(config.checkoutPath, branch));
+      } else if (failedBranch !== undefined) {
+        // The failed attempt may have pushed this branch before its pull request could be created.
+        branchExists = succeeded(await this.github.fetchBranch(config.checkoutPath, branch));
       }
       await this.runPublicationCommand(this.github.checkoutBranch(
         config.checkoutPath,
         branch,
-        existingReview === undefined ? `origin/${config.repository.defaultBranch}` : `origin/${branch}`,
+        branchExists ? `origin/${branch}` : `origin/${config.repository.defaultBranch}`,
       ));
       await this.writeProposalFiles(config, memory, proposal.operation ?? "upsert", proposal.removalMemoryIds ?? []);
       await this.runPublicationCommand(this.github.addOpenMembraneFiles(config.checkoutPath));
@@ -829,8 +861,8 @@ export class GitHubTeamService {
         updatedAt: timestamp,
       };
       await this.collaborationStore.saveProposal(published);
-      await this.appendEvent(projectId, memoryId, prior === undefined ? "proposal_created" : "review_updated");
-      if (existingReview === undefined) await this.appendEvent(projectId, memoryId, "review_created");
+      await this.appendEvent(projectId, memoryId, prior === undefined ? "proposal_created" : "review_updated", { reviewUrl: review.url });
+      if (existingReview === undefined) await this.appendEvent(projectId, memoryId, "review_created", { reviewUrl: review.url });
       return { kind: "published", proposal: published };
     } catch (error) {
       if (error instanceof PublicationBlockedError) return this.schedulePublicationRetry(proposal, timestamp, error.problem);
@@ -847,7 +879,7 @@ export class GitHubTeamService {
         };
         try {
             await this.collaborationStore.saveProposal(recovered);
-            await this.appendEvent(projectId, memoryId, isUpdate ? "review_updated" : "review_created");
+            await this.appendEvent(projectId, memoryId, isUpdate ? "review_updated" : "review_created", { reviewUrl: openReview.url });
             return { kind: "published", proposal: recovered };
         } catch {
           // Retry state below remains the durable fallback if recovery cannot be persisted.
@@ -867,7 +899,8 @@ export class GitHubTeamService {
   ): Promise<PublishAcceptedMemoryResult> {
     const failed = this.failedProposal(proposal, timestamp, problem.code);
     await this.collaborationStore.saveProposal(failed);
-    await this.appendEvent(proposal.projectId, proposal.memory.id, "retry_scheduled");
+    await this.appendEvent(proposal.projectId, proposal.memory.id, "retry_scheduled",
+      proposal.review === undefined ? {} : { reviewUrl: proposal.review.url });
     await this.recordSyncProblem(proposal.projectId, problem, "publish_github_memory");
     return {
       kind: "retry_scheduled",
@@ -1091,6 +1124,7 @@ export class GitHubTeamService {
         attempts,
         lastAttemptAt: timestamp,
         nextAttemptAt: new Date(Date.parse(timestamp) + retryDelayMs(attempts)).toISOString(),
+        ...(proposal.retry.branch === undefined ? {} : { branch: proposal.retry.branch }),
         failureCode,
       },
       updatedAt: timestamp,
@@ -1348,6 +1382,10 @@ function withoutForeignReview(
   if (proposal?.review === undefined || reviewBelongsTo(proposal.review, repository)) return proposal;
   const { review: _foreign, ...rest } = proposal;
   return rest;
+}
+
+function onBranch(proposal: CollaborationProposal, branch: string): CollaborationProposal {
+  return { ...proposal, retry: { ...proposal.retry, branch } };
 }
 
 function proposalBranch(memoryId: string, timestamp: string, replacement: boolean): string {

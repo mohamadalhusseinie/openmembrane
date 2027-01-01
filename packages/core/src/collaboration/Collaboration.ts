@@ -81,6 +81,8 @@ export interface ProposalRetryState {
   lastAttemptAt?: string;
   nextAttemptAt?: string;
   failureCode?: string;
+  /** Branch of the failed attempt, so that a retry continues there instead of opening a second pull request. */
+  branch?: string;
 }
 
 export interface CollaborationProposal {
@@ -100,6 +102,9 @@ export interface CollaborationEvent {
   projectId: string;
   memoryId?: string;
   type: CollaborationEventType;
+  /** Pull request of the event. The proposal itself only keeps its latest one. */
+  reviewUrl?: string;
+  closedBy?: string;
   createdAt: string;
 }
 

@@ -328,7 +328,11 @@ export function createProjectOperations(context: ProjectState) {
             retry, createdAt, updatedAt,
             history: events
               .filter((event) => event.memoryId === memory.id)
-              .map((event) => ({ type: event.type, createdAt: event.createdAt })),
+              .map(({ type, createdAt: eventCreatedAt, reviewUrl, closedBy }) => ({
+                type, createdAt: eventCreatedAt,
+                ...(reviewUrl === undefined ? {} : { reviewUrl }),
+                ...(closedBy === undefined ? {} : { closedBy }),
+              })),
           })),
       };
     },

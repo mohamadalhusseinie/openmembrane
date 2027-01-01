@@ -67,15 +67,17 @@ evidence data is never written.
 
 - Readers accept exactly the keys above. Unknown keys and other schema versions
   are invalid.
-- An invalid `project.json` or `manifest.json` stops synchronization. An invalid
-  memory file is skipped and quarantined. In both cases, existing local memories
-  stay in use. See [Validation and Safe Failure](github-team-threat-model.md#validation-and-safe-failure).
+- An invalid `manifest.json` stops imports and publications. `project.json` is
+  checked when connecting. An invalid memory file is skipped and quarantined.
+  Existing local memories stay in use. See [Validation and Safe Failure](github-team-threat-model.md#validation-and-safe-failure).
 - Changing the format requires a new schema version. Older clients then stop
   synchronizing instead of misreading the data.
 
 ## Proposals
 
-Each accepted memory, edit, or removal is proposed in its own pull request.
+Each memory is proposed in its own pull request. An edit updates the pull request
+that is still open for the same memory, or opens a new one. Approving a memory
+that replaces others also removes those in the same pull request.
 **Pull requests are the shared history**, including rejections. The repository
 files contain no proposal data.
 
@@ -89,7 +91,7 @@ Each client also records the proposals it created, in its local store:
 | State | Meaning | Next step |
 |---|---|---|
 | `proposed` | The pull request is open | Merge or close it |
-| `sync_failed` | Publishing failed. Reviewers may not have the latest version | Retried automatically with increasing delay |
+| `sync_failed` | Publishing failed. Reviewers may not have the latest version | Retried automatically with increasing delay, on the same branch. If the pull request was closed meanwhile, it becomes `rejected` instead |
 | `active` | The pull request was merged and the default branch was imported | None |
 | `rejected` | The pull request was closed without merging | Never proposed again automatically. Repeat the edit, or save a new memory again, to open a new pull request |
 | `conflict` | The default branch has other content than an existing local memory | Compare both, then edit the memory |
@@ -99,7 +101,9 @@ retrieved.
 
 `openmembrane team proposals` lists each proposal with its content, state, pull
 request, merge or closing time, who closed it, retry status, and events. The
-closing person is known only if GitHub reports it. OpenMembrane does not read
+closing person is known only if GitHub reports it. Each review event names its
+pull request, so earlier attempts stay visible. Events recorded by older versions
+have no pull request. OpenMembrane does not read
 pull request comments, so the reason for a rejection is found in the pull
 request. States are updated when memories are retrieved.
 
@@ -122,7 +126,7 @@ creates or chooses one.
 | It is empty or initialized for the same project ID | Yes | Yes |
 | It is not archived and the account can write to it | Yes | No |
 | The host is GitHub.com | Yes | No |
-| Replacing another repository needs confirmation and no open proposals | Yes | No |
+| Replacing another repository needs confirmation and no unresolved proposals (`proposed`, `sync_failed`, or `conflict`) | Yes | No |
 
 A failed check returns a stable code and a safe message, changes nothing, and
 never includes command output.

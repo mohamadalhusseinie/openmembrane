@@ -626,7 +626,7 @@ describe("Project service operations", () => {
     expect(proposals).toHaveLength(2);
     expect(proposals.find((proposal) => proposal.content.startsWith("Customer"))).toMatchObject({
       operation: "upsert", state: "proposed", review: { url: expect.stringContaining("/pull/") },
-      history: expect.arrayContaining([expect.objectContaining({ type: "review_created" })]),
+      history: expect.arrayContaining([expect.objectContaining({ type: "review_created", reviewUrl: expect.stringContaining("/pull/") })]),
     });
     expect((await handlers.listCollaborationProposals({ limit: 1 })).proposals).toHaveLength(1);
   });

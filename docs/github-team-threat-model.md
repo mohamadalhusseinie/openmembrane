@@ -230,7 +230,8 @@ Failure behavior:
   still imported, and local events record the quarantine.
 - An incomplete import does not advance the checkpoint, so it is retried.
 - The manifest alone decides removals. A memory it no longer lists is removed
-  even if another record is quarantined. A listed but quarantined record keeps
+  even if another record is quarantined. A manifest with duplicate IDs removes
+  nothing. A listed but quarantined record keeps
   its previously imported version.
 - Failed fetches leave existing memories available. Retrieval continues with
   possibly stale data.

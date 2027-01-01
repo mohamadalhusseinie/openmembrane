@@ -164,7 +164,7 @@ export const collaborationProposalSchema = z.object({
   }).optional(),
   retry: z.object({
     status: z.enum(retryStatuses), attempts: count, lastAttemptAt: text.optional(),
-    nextAttemptAt: text.optional(), failureCode: text.optional(),
+    nextAttemptAt: text.optional(), failureCode: text.optional(), branch: text.optional(),
   }),
   createdAt: text, updatedAt: text,
 });
@@ -428,7 +428,9 @@ export const listCollaborationProposalsResponseSchema = z.object({
     memoryId: text, content: text, operation: z.enum(["upsert", "remove"]), state: z.enum(proposalStates),
     review: collaborationProposalSchema.shape.review, retry: collaborationProposalSchema.shape.retry,
     createdAt: text, updatedAt: text,
-    history: z.array(z.object({ type: z.enum(collaborationEventTypes), createdAt: text })),
+    history: z.array(z.object({
+      type: z.enum(collaborationEventTypes), createdAt: text, reviewUrl: text.optional(), closedBy: text.optional(),
+    })),
   })),
 });
 const toolStatusSchema = z.object({ available: z.boolean(), version: text.optional() });
