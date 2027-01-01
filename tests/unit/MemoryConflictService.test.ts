@@ -293,10 +293,24 @@ describe("MemoryConflictService", () => {
     expect(await pendingCandidateStore.list("project-a")).toEqual([]);
   });
 
+  it("keeps an edit of the memory that an interrupted merge saved even if only its audit event failed", async () => {
+    const edited = "New screens follow the accessibility checklist.";
+    const { merge, memoryStore, updates, auditLogStore } = await interruptedMerge(merged, "supersede");
+    // Later than the approval, which the same millisecond would hide.
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 1_000 });
+    try {
+      vi.spyOn(auditLogStore, "append").mockRejectedValueOnce(new Error("Unavailable"));
+      await expect(updates.update("project-a", "mem_new", { content: edited })).rejects.toThrow("Unavailable");
+      await expect(merge(merged)).rejects.toMatchObject({ code: "MEMORY_CONFLICT" });
+      expect(await memoryStore.list("project-a")).toContainEqual(expect.objectContaining({ id: "mem_new", content: edited }));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("does not bring back the memory that an interrupted merge saved after it was superseded", async () => {
-    const { merge, memoryStore, auditLogStore, approvalService } = await interruptedMerge(merged, "supersede");
+    const { merge, memoryStore, approvalService } = await interruptedMerge(merged, "supersede");
     await memoryStore.supersede("project-a", "mem_new");
-    await auditLogStore.append({ id: "audit_by_user", projectId: "project-a", type: "memory_superseded", entityId: "mem_new", createdAt: "2026-01-01T00:00:00.000Z" });
     await expect(merge(merged)).rejects.toMatchObject({ code: "MEMORY_CONFLICT" });
     await expect(memoryStore.findById("project-a", "mem_new")).resolves.toMatchObject({ status: "superseded" });
     await approvalService.reject("project-a", "cand_new");
@@ -340,6 +354,16 @@ describe("MemoryConflictService", () => {
     await pendingCandidateStore.save({ ...proposal, tags: ["ui"] });
     await expect(conflicts.resolve("project-a", { candidateId: "cand_new", conflictToken, resolution: "replace_existing" }))
       .rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+  });
+
+  it("does not record a decision that cannot take effect", async () => {
+    for (const decision of [{ resolution: "keep_existing" }, { resolution: "merge", content: merged }] as const) {
+      const { conflicts, events, token, pendingCandidateStore } = await setUp();
+      await expect(conflicts.resolve("project-a", { candidateId: "cand_new", conflictToken: await token(), ...decision },
+        { beforeChange: () => Promise.reject(new Error("Already published")) })).rejects.toThrow("Already published");
+      expect(await events()).toEqual([]);
+      expect(await pendingCandidateStore.list("project-a")).toMatchObject([{ content: angular }]);
+    }
   });
 
   it("does not treat a kept memory as one that is still to be replaced", async () => {

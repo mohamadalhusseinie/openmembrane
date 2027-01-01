@@ -467,8 +467,8 @@ pending and listed.
 - **Bulk approval skips contradictions** and reports them.
 - **Every decision is audited** as `conflict_resolved`, next to the usual
   `memory_saved`, `candidate_rejected`, and `memory_superseded` events. It is
-  recorded before anything is saved, superseded, proposed to a team, or removed,
-  so if recording fails, the decision can be repeated. The event also marks the
+  recorded before anything is saved, superseded, or proposed to a team, so if
+  recording fails, the decision can be repeated. The event also marks the
   original proposal as handled: processing the same session again does not bring
   it back after a merge.
 

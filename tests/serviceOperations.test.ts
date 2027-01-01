@@ -689,7 +689,7 @@ describe("Project service operations", () => {
     }
   });
 
-  it("keeps a candidate's queued proposal when rejecting it cannot be recorded", async () => {
+  it("lets a decision be repeated when it cannot be recorded after the queued proposal was withdrawn", async () => {
     const { context, handlers } = await createHandlers({ githubRunner: new GitHubModeRunner() });
     await configureGitHubMode(handlers);
     await context.pendingCandidateStore.save(candidate({ id: "cand_yarn", content: "Use yarn for package management." }));
@@ -698,9 +698,12 @@ describe("Project service operations", () => {
     await context.memoryStore.save(entry({ id: "mem_pnpm", content: "Use pnpm for package management.", source: { kind: "import", tool: "github" } }));
     const [conflict] = await handlers.listMemoryConflicts({});
     vi.spyOn(context.auditLogStore, "append").mockRejectedValueOnce(new Error("simulated audit failure"));
-    await expect(handlers.resolveMemoryConflict({ candidateId: "cand_yarn", conflictToken: conflict!.conflictToken, resolution: "keep_existing" }))
-      .rejects.toThrow("simulated audit failure");
-    await expect(context.collaborationStore.getProposal("project-a", "mem_yarn")).resolves.toMatchObject({ state: "sync_failed" });
+    const decision = { candidateId: "cand_yarn", conflictToken: conflict!.conflictToken, resolution: "keep_existing" } as const;
+    await expect(handlers.resolveMemoryConflict(decision)).rejects.toThrow("simulated audit failure");
+    await expect(context.pendingCandidateStore.list("project-a")).resolves.toMatchObject([{ id: "cand_yarn" }]);
+    await handlers.resolveMemoryConflict(decision);
+    await expect(context.pendingCandidateStore.list("project-a")).resolves.toEqual([]);
+    await expect(context.collaborationStore.getProposal("project-a", "mem_yarn")).resolves.toMatchObject({ state: "rejected" });
   });
 
   it("retains an automatic GitHub proposal when proposal-stage audit persistence fails", async () => {

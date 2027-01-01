@@ -3,7 +3,7 @@ import { sessionCandidateFingerprint } from "../deduplication/Deduplicator";
 import { assertConflictToken, conflictResolvedEvent, conflictToken, memoryVersion, type ConflictResolution } from "../deduplication/conflictResolution";
 import { OpenMembraneError } from "../errors/OpenMembraneError";
 import { sensitivityRank, type MemoryCandidate } from "../types/MemoryCandidate";
-import type { MemoryEntry, StageMemory } from "../types/MemoryEntry";
+import { memoryIdForCandidate, type MemoryEntry, type StageMemory } from "../types/MemoryEntry";
 import type { AuditLogStore, MemoryStore, PendingCandidateStore } from "../types/Storage";
 import type { MemoryApprovalService } from "./MemoryApprovalService";
 
@@ -24,7 +24,10 @@ export interface ResolveConflictInput {
 
 export interface ResolveConflictOptions {
   stage?: StageMemory;
-  /** Runs once the decision is recorded and before the candidate is rejected, its text changes or another memory replaces it. */
+  /**
+   * Runs before the candidate is rejected, its text changes or another memory replaces it. If it refuses, the decision does not
+   * count, so it runs before the decision is recorded.
+   */
   beforeChange?: () => Promise<void>;
 }
 
@@ -66,7 +69,7 @@ export class MemoryConflictService {
     }
     assertConflictToken(input.conflictToken, current);
 
-    // Recorded before anything else is stored, so that no decision takes effect unrecorded and a failure leaves it to be repeated.
+    // Recorded before any memory or candidate is stored, so that no decision takes effect unrecorded and a failure leaves it to be repeated.
     // The fingerprint is that of the original proposal: a merge saves another text, and the same session may be processed again.
     const sessionFingerprint = sessionCandidateFingerprint(candidate);
     const record = (memoryId?: string): Promise<void> => auditLogStore.append(conflictResolvedEvent(projectId, input.resolution, conflicts, {
@@ -80,8 +83,8 @@ export class MemoryConflictService {
           message: "An earlier decision already saved this text but could not finish. Repeat that decision, then edit or remove the saved memory if needed.",
         });
       }
-      await record();
       await options.beforeChange?.();
+      await record();
       await approvalService.reject(projectId, candidate.id, input.reason ?? "The existing memory was kept.");
       return undefined;
     }
@@ -89,13 +92,11 @@ export class MemoryConflictService {
     const replaces = input.resolution === "keep_both" ? [] : conflicts.map((conflict) => conflict.memory.id);
     return approvalService.accept(accepted, replaces, {
       beforeSave: async (memoryId) => {
+        if (input.resolution === "merge" || memoryId !== memoryIdForCandidate(candidate.id)) await options.beforeChange?.();
         await record(memoryId);
-        if (input.resolution !== "merge") return;
-        await options.beforeChange?.();
         // If anything after this fails, the merged text stays pending with its sensitivity, never the text that it replaced.
-        await this.options.pendingCandidateStore.save(accepted);
+        if (input.resolution === "merge") await this.options.pendingCandidateStore.save(accepted);
       },
-      ...(options.beforeChange === undefined || input.resolution === "merge" ? {} : { beforeReuse: options.beforeChange }),
       ...(options.stage === undefined ? {} : { stage: options.stage }),
     });
   }

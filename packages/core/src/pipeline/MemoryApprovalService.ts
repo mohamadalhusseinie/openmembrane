@@ -115,10 +115,9 @@ export class MemoryApprovalService {
   async alreadySaved(candidate: MemoryCandidate, savesAgain = false): Promise<MemoryEntry | undefined> {
     const saved = await this.memoryStore.findById(candidate.projectId, memoryIdForCandidate(candidate.id));
     if (saved === undefined || (saved.status === "superseded" && !savesAgain)) return undefined;
-    const changed = saved.status === "active" ? "memory_updated" : "memory_superseded";
-    if (!(await this.auditLogStore.list(candidate.projectId)).some(({ type, entityId }) => type === changed && entityId === saved.id)) {
-      return saved.status === "active" ? saved : undefined;
-    }
+    const edited = saved.updatedAt !== saved.approvedAt || (await this.auditLogStore.list(candidate.projectId))
+      .some(({ type, entityId }) => type === "memory_updated" && entityId === saved.id);
+    if (saved.status === "active" && !edited) return saved;
     throw new OpenMembraneError({
       code: "MEMORY_CONFLICT",
       message: "An interrupted decision already saved this candidate, and the saved memory was edited or superseded since, so nothing was changed. " +
@@ -134,8 +133,6 @@ export class MemoryApprovalService {
     options: MemoryApprovalOptions & {
       /** Records the conflict decision. Runs after every check and before anything is saved or handed to a review. */
       beforeSave?: (memoryId: string) => Promise<void>;
-      /** Runs after `beforeSave` if another memory takes the candidate's place, so that nothing queued earlier is published. */
-      beforeReuse?: () => Promise<void>;
     } = {},
   ): Promise<MemoryEntry> {
     const { projectId, id: candidateId } = candidate;
@@ -164,7 +161,6 @@ export class MemoryApprovalService {
     // With a review, the version in use stays as it is until the pull request is merged.
     const alreadySaved = options.stage === undefined ? await this.alreadySaved(candidate, duplicate === undefined) : undefined;
     await options.beforeSave?.(duplicate?.id ?? ownId);
-    if (duplicate !== undefined && duplicate.id !== ownId) await options.beforeReuse?.();
     const memory = duplicate ?? await saveAcceptedMemory(
       this.memoryStore,
       memoryEntryFromCandidate(candidate, approvedAt),
