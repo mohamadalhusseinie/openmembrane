@@ -1193,6 +1193,55 @@ describe("GitHubTeamService proposal publication", () => {
     });
   });
 
+  it("does not return to the branch of a rejected pull request after its replacement was withdrawn", async () => {
+    const storageDir = await createStorageDir();
+    const publication = new PublicationRunner(githubProjectConfig(storageDir).checkoutPath);
+    let now = "2026-09-12T13:00:00.000Z";
+    const { service, collaborationStore } = createService(storageDir, publication, undefined, () => now);
+    await collaborationStore.saveProjectConfig(githubProjectConfig(storageDir));
+    await collaborationStore.saveProposal({ ...existingOpenProposal(), state: "rejected" });
+    await service.recordAcceptedMemory(acceptedMemory({ content: "Use signals." }));
+    await expect(service.withdrawQueuedProposals("project-a", ["mem_1"])).resolves.toBeUndefined();
+
+    now = "2026-09-12T13:10:00.000Z";
+    const entry = acceptedMemory({ content: "Use computed signals." });
+    await service.recordAcceptedMemory(entry);
+    await service.publishAcceptedMemory(entry, [], true);
+
+    await expect(collaborationStore.getProposal("project-a", "mem_1")).resolves.toMatchObject({
+      state: "proposed",
+      review: { branch: "openmembrane/memory-update/mem_1/2026-09-12T13-10-00-000Z" },
+      memory: { content: "Use computed signals." },
+    });
+  });
+
+  it("rejects a closed proposal only after the closure is in its history", async () => {
+    const storageDir = await createStorageDir();
+    const publication = new PublicationRunner(githubProjectConfig(storageDir).checkoutPath);
+    let now = "2026-09-12T12:01:00.000Z";
+    let readable = false;
+    const { service, collaborationStore } = createService(storageDir, withResponses(publication, (command) => {
+      if (command.args[0] !== "pr" || command.args[1] !== "view") return undefined;
+      return readable ? closedPullRequest() : { exitCode: 1, stdout: "", stderr: "" };
+    }), undefined, () => now);
+    await collaborationStore.saveProjectConfig(githubProjectConfig(storageDir));
+    await collaborationStore.saveProposal(existingOpenProposal());
+    await service.updateProposal("mem_1", acceptedMemory({ content: "Use signals." }));
+    readable = true;
+    now = "2026-09-12T13:00:00.000Z";
+    const failing = vi.spyOn(collaborationStore, "appendEvent").mockRejectedValue(new Error("locked"));
+    await service.retryEligiblePublications("project-a").catch(() => undefined);
+    expect(failing).toHaveBeenCalledWith(expect.objectContaining({ type: "review_closed" }));
+    failing.mockRestore();
+    expect((await collaborationStore.getProposal("project-a", "mem_1"))?.state).toBe("sync_failed");
+
+    now = "2027-01-01T00:00:00.000Z";
+    await service.retryEligiblePublications("project-a");
+
+    expect((await collaborationStore.getProposal("project-a", "mem_1"))?.state).toBe("rejected");
+    expect((await collaborationStore.listEvents("project-a")).filter((event) => event.type === "review_closed")).toHaveLength(1);
+  });
+
   it("serializes concurrent publications for the same checkout", async () => {
     const storageDir = await createStorageDir();
     const runner = new QueuedPublicationRunner(githubProjectConfig(storageDir).checkoutPath);

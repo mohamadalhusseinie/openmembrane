@@ -463,7 +463,7 @@ export class GitHubTeamService {
     const timestamp = this.now();
     const proposal = acceptedAt(onBranch(
       this.proposalForAttempt(undefined, memory, timestamp, false, "upsert", removalMemoryIds),
-      proposalBranch(entry.id, timestamp, existing?.review !== undefined),
+      proposalBranch(entry.id, timestamp, existing !== undefined),
     ), timestamp);
     await this.collaborationStore.saveProposal(this.failedProposal(proposal, timestamp, publicationFailed.code));
     return true;
@@ -614,13 +614,14 @@ export class GitHubTeamService {
         const applied = await this.isMergeApplied(config, current, view.mergeCommit, syncedCommit);
         if (applied === "timed_out") timedOut = true;
         if (applied !== true) continue;
+        // Written first: once the proposal is finished, no later refresh would add a missing event.
+        await this.appendEvent(config.projectId, proposal.memory.id, "review_merged", { reviewUrl: current.review.url });
         await this.collaborationStore.saveProposal({
           ...current,
           state: "active",
           review: mergedReview(current.review, view),
           updatedAt: timestamp,
         });
-        await this.appendEvent(config.projectId, proposal.memory.id, "review_merged", { reviewUrl: current.review.url });
       } else if (view.state === "CLOSED") {
         const current = await this.collaborationStore.getProposal(config.projectId, proposal.memory.id);
         if (current === undefined || (current.state !== "proposed" && current.state !== "sync_failed") || current.review === undefined) continue;
@@ -640,6 +641,8 @@ export class GitHubTeamService {
     closedAt: string | undefined,
   ): Promise<"rejected" | "timed_out"> {
     const { closedBy, timedOut } = await this.pullRequestClosedBy(config, review);
+    // Written first: once the proposal is rejected, no later refresh would add a missing event.
+    await this.appendReviewClosed(config.projectId, proposal.memory.id, review, closedBy);
     await this.collaborationStore.saveProposal({
       ...proposal,
       state: "rejected",
@@ -651,7 +654,6 @@ export class GitHubTeamService {
       retry: { status: "not_scheduled", attempts: 0 },
       updatedAt: this.now(),
     });
-    await this.appendReviewClosed(config.projectId, proposal.memory.id, review, closedBy);
     return timedOut ? "timed_out" : "rejected";
   }
 
