@@ -104,6 +104,11 @@ export interface CollaborationProposal {
   baseHashes?: string[];
   /** The edited memory came from the default branch. If it is missing there now, the team removed it. */
   baseShared?: boolean;
+  /**
+   * The last commit that OpenMembrane certainly pushed for this proposal, then those of later attempts, which may have been
+   * pushed. Whatever else the branch contains was decided by reviewers.
+   */
+  branchCommits?: string[];
   state: ProposalState;
   review?: CollaborationReview;
   retry: ProposalRetryState;

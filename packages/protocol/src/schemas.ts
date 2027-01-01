@@ -158,7 +158,8 @@ export const collaborationConfigSchema = z.object({
 export const collaborationProposalSchema = z.object({
   projectId: text, memory: sharedMemoryEntrySchema, operation: z.enum(["upsert", "remove"]).optional(),
   removalMemoryIds: z.array(text).optional(), removalHashes: z.record(text, text).optional(),
-  skippedRemovalIds: z.array(text).optional(), baseHashes: z.array(text).optional(), baseShared: z.boolean().optional(), state: z.enum(proposalStates),
+  skippedRemovalIds: z.array(text).optional(), baseHashes: z.array(text).optional(), baseShared: z.boolean().optional(),
+  branchCommits: z.array(text).optional(), state: z.enum(proposalStates),
   review: z.object({
     provider: z.enum(collaborationReviewProviders), id: text, url: text, branch: text,
     mergedAt: text.optional(), mergedCommit: text.optional(), closedAt: text.optional(), closedBy: text.optional(),

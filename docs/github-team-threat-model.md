@@ -250,6 +250,11 @@ Failure behavior:
   no change of a reviewer or teammate can be lost. Otherwise the branch stays
   unchanged and a person has to decide. See
   [Conflicting pull requests](github-team-reference.md#conflicting-pull-requests).
+- An update of an open pull request is not pushed if it would undo a reviewer's
+  decision on the branch, including after a lost answer or a rewritten branch.
+  The commits OpenMembrane pushed are recorded locally by hash. Commit subjects
+  can be imitated, so they only identify commits of proposals from versions that
+  recorded no hashes. See [Proposals](github-team-reference.md#proposals).
 - Each publication first discards uncommitted files in its managed checkout.
   Files left by an interrupted publication cannot become part of another pull
   request.

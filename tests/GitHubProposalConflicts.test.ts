@@ -65,7 +65,7 @@ async function setUp(options: { empty?: boolean } = {}) {
   const pullRequests: { branch: string; body: string; mergeCommit?: string; closed?: true }[] = [];
   const mergeable = (branch: string): boolean => succeeds("merge-tree", "--write-tree", "main", branch);
   const github = new GitHubCli({
-    run: async ({ executable, args }) => {
+    run: async ({ executable, args, input }) => {
       if (executable === "git") {
         if (args.includes("push")) state.beforePush?.();
         if (args.includes("push") && state.failPushes > 0) {
@@ -109,7 +109,7 @@ async function setUp(options: { empty?: boolean } = {}) {
           state.failEdits -= 1;
           return failed;
         }
-        pullRequest.body = args[args.indexOf("--body") + 1]!;
+        pullRequest.body = input!;
         return ok();
       }
       if (args[1] !== "view" || pullRequest === undefined) return failed;
@@ -117,7 +117,7 @@ async function setUp(options: { empty?: boolean } = {}) {
         state.failViews -= 1;
         return failed;
       }
-      const { branch, mergeCommit, closed } = pullRequest;
+      const { branch, body, mergeCommit, closed } = pullRequest;
       return ok(JSON.stringify({
         number,
         url: `${url}/pull/${number}`,
@@ -126,6 +126,7 @@ async function setUp(options: { empty?: boolean } = {}) {
         mergeCommit: mergeCommit === undefined ? null : { oid: mergeCommit },
         closedAt: closed ? startedAt : null,
         reviewDecision: null,
+        body,
         mergeable: mergeCommit !== undefined ? "UNKNOWN" : mergeable(branch) ? "MERGEABLE" : "CONFLICTING",
       }));
     },
@@ -164,7 +165,9 @@ async function setUp(options: { empty?: boolean } = {}) {
       onRemote("update-ref", "refs/heads/main", pullRequest.mergeCommit);
     },
     /** Changes files as a teammate would. Undefined content deletes the file. */
-    async commitAsReviewer(branch: string, files: Record<string, string | undefined>, { mergeMain = false } = {}): Promise<string> {
+    async commitAsReviewer(
+      branch: string, files: Record<string, string | undefined>, { mergeMain = false, subject = "review edit", amend = false } = {},
+    ): Promise<string> {
       const reviewer = await mkdtemp(join(storageDir, "reviewer-"));
       git("clone", "--quiet", "--branch", branch, remote, reviewer);
       if (mergeMain) git("-C", reviewer, "merge", "--quiet", "--no-commit", "--no-ff", "--strategy=ours", "origin/main");
@@ -173,8 +176,8 @@ async function setUp(options: { empty?: boolean } = {}) {
         else await writeFile(join(reviewer, path), content, "utf8");
       }
       git("-C", reviewer, "add", "--all");
-      git("-C", reviewer, "commit", "--quiet", "-m", "review edit");
-      git("-C", reviewer, "push", "--quiet", "origin", branch);
+      git("-C", reviewer, "commit", "--quiet", ...(amend ? ["--amend"] : []), "-m", subject);
+      git("-C", reviewer, "push", "--quiet", ...(amend ? ["--force"] : []), "origin", branch);
       return onRemote("rev-parse", branch);
     },
     /** Changes the only shared memory on the default branch, as a merged edit of a teammate does. */
@@ -642,6 +645,241 @@ describe("conflicts between open memory pull requests", () => {
     await team.retrieve();
 
     expect(team.onRemote("rev-parse", secondBranch)).toBe(reviewCommit);
+  }, 120_000);
+
+  it.each([
+    { reviewer: "edits it", options: {} },
+    { reviewer: "edits it under the subject of OpenMembrane", options: { subject: "memory: update mem_1" } },
+    { reviewer: "amends the commit of OpenMembrane", options: { subject: "memory: update mem_1", amend: true } },
+  ])("does not overwrite the memory of an open pull request when a reviewer $reviewer", async ({ options }) => {
+    const team = await setUp();
+    await team.service.publishAcceptedMemory(memory("mem_1", "Use signals."));
+    const edited = { ...team.read(firstBranch, firstFile), content: "Use signals in new code." };
+    const reviewed = await team.commitAsReviewer(firstBranch, { [firstFile]: JSON.stringify(edited) }, options);
+    const { body } = team.pullRequests[0]!;
+
+    await expect(team.service.updateProposal(memory("mem_1", "Use signals."), memory("mem_1", "Use computed signals.")))
+      .resolves.toMatchObject({ kind: "retry_scheduled" });
+
+    expect(team.onRemote("rev-parse", firstBranch)).toBe(reviewed);
+    expect(team.pullRequests).toEqual([{ branch: firstBranch, body }]);
+    const reported = (await team.diagnostics.list("project-a")).find(({ code }) => code === "GITHUB_PROPOSAL_CONFLICT");
+    expect(reported?.message).toMatch(/pull\/1 contains changes by someone else.*Merge or close/);
+
+    await team.commitAsReviewer(firstBranch, { [firstFile]: JSON.stringify({ ...edited, content: "Use signals." }) });
+    team.state.now += 24 * 60 * 60_000;
+    await team.retrieve();
+    expect(team.read(firstBranch, firstFile)).toMatchObject({ content: "Use computed signals." });
+  }, 120_000);
+
+  it("keeps a memory that a reviewer decided to keep although the proposal removes it", async () => {
+    const team = await setUp();
+    await team.service.publishAcceptedMemory(memory("mem_1", "Use signals."));
+    team.squashMerge(1);
+    await team.retrieve();
+    await team.service.publishAcceptedMemory(memory("mem_2", "Use stores."), ["mem_1"]);
+    const reviewed = await team.commitAsReviewer(secondBranch, {
+      [firstFile]: team.onRemote("show", `main:${firstFile}`),
+      [manifest]: JSON.stringify({
+        ...team.read(secondBranch, manifest), memories: [...team.read("main", manifest).memories, ...team.read(secondBranch, manifest).memories],
+      }),
+    });
+
+    await expect(team.service.updateProposal(memory("mem_2", "Use stores."), memory("mem_2", "Use one store."), ["mem_1"]))
+      .resolves.toMatchObject({ kind: "retry_scheduled" });
+    expect(team.onRemote("rev-parse", secondBranch)).toBe(reviewed);
+
+    // The user may come to the same decision as the reviewer.
+    await expect(team.service.updateProposal(memory("mem_2", "Use stores."), memory("mem_2", "Use one store."), []))
+      .resolves.toMatchObject({ kind: "published" });
+    expect(team.read(secondBranch, firstFile)).toMatchObject({ content: "Use signals." });
+  }, 120_000);
+
+  it("does not overwrite a reviewer's edit that the automatic conflict update kept", async () => {
+    const team = await setUp();
+    await team.service.publishAcceptedMemory(memory("mem_1", "Use signals."));
+    await team.service.publishAcceptedMemory(memory("mem_2", "Use stores."));
+    await team.commitAsReviewer(secondBranch, {
+      [secondFile]: JSON.stringify({ ...team.read(secondBranch, secondFile), content: "Use feature stores." }),
+    });
+    team.squashMerge(1);
+    await team.retrieve();
+    expect(team.mergeable(secondBranch)).toBe(true);
+    const updated = team.onRemote("rev-parse", secondBranch);
+
+    await expect(team.service.updateProposal(memory("mem_2", "Use stores."), memory("mem_2", "Use one store.")))
+      .resolves.toMatchObject({ kind: "retry_scheduled" });
+    expect(team.onRemote("rev-parse", secondBranch)).toBe(updated);
+  }, 120_000);
+
+  it("still updates a proposal after the automatic conflict update without reviewer edits", async () => {
+    const team = await setUp();
+    await team.service.publishAcceptedMemory(memory("mem_1", "Use signals."));
+    await team.service.publishAcceptedMemory(memory("mem_2", "Use stores."));
+    team.squashMerge(1);
+    await team.retrieve();
+
+    await expect(team.service.updateProposal(memory("mem_2", "Use stores."), memory("mem_2", "Use one store.")))
+      .resolves.toMatchObject({ kind: "published" });
+    expect(team.read(secondBranch, secondFile)).toMatchObject({ content: "Use one store." });
+  }, 120_000);
+
+  it("only updates the description if the last push succeeded without an answer", async () => {
+    const team = await setUp();
+    await team.service.publishAcceptedMemory(memory("mem_1", "Use signals."));
+    team.state.losePushAnswers = 1;
+    await team.service.updateProposal(memory("mem_1", "Use signals."), memory("mem_1", "Use computed signals."));
+    const reviewed = await team.commitAsReviewer(firstBranch, {
+      [firstFile]: JSON.stringify({ ...team.read(firstBranch, firstFile), content: "Use computed signals in new code." }),
+    });
+    let pushes = 0;
+    team.state.beforePush = () => { pushes += 1; };
+    team.state.now += 24 * 60 * 60_000;
+    await team.retrieve();
+
+    expect(pushes).toBe(0);
+    expect(team.onRemote("rev-parse", firstBranch)).toBe(reviewed);
+    await expect(team.collaborationStore.getProposal("project-a", "mem_1")).resolves.toMatchObject({ state: "proposed" });
+    await expect(team.service.updateProposal(memory("mem_1", "Use computed signals."), memory("mem_1", "Use effects.")))
+      .resolves.toMatchObject({ kind: "retry_scheduled" });
+    expect(team.onRemote("rev-parse", firstBranch)).toBe(reviewed);
+  }, 120_000);
+
+  it("recognizes its own commit when the user edits again after a lost push answer", async () => {
+    const team = await setUp();
+    await team.service.publishAcceptedMemory(memory("mem_1", "Use signals."));
+    team.state.losePushAnswers = 1;
+    await team.service.updateProposal(memory("mem_1", "Use signals."), memory("mem_1", "Use computed signals."));
+
+    await expect(team.service.updateProposal(memory("mem_1", "Use computed signals."), memory("mem_1", "Use effects.")))
+      .resolves.toMatchObject({ kind: "published" });
+    expect(team.read(firstBranch, firstFile)).toMatchObject({ content: "Use effects." });
+  }, 120_000);
+
+  it.each(["marked", "older", "older with Windows line breaks"])("keeps what a reviewer wrote in a description (%s)", async (format) => {
+    const team = await setUp();
+    await team.service.publishAcceptedMemory(memory("mem_1", "Use signals."));
+    const pullRequest = team.pullRequests[0]!;
+    const generated = format === "marked" ? pullRequest.body : pullRequest.body.replace("\n<!-- /openmembrane:memory -->\n", "");
+    pullRequest.body = `Please look at this first.\n\n${generated}\n- Decided in the meeting.\n`;
+    if (format === "older") pullRequest.body = pullRequest.body.replace("\n\n- Decided", "\n- Not removed, because the migration uses it: `mem_2`\n- Scope: `packages/service`\n\n- Decided");
+    if (format === "older with Windows line breaks") pullRequest.body = pullRequest.body.replaceAll("\n", "\r\n");
+
+    for (const content of ["Use computed signals.", "Use effects."]) {
+      await expect(team.service.updateProposal(memory("mem_1", "Use signals."), memory("mem_1", content)))
+        .resolves.toMatchObject({ kind: "published" });
+      expect(pullRequest.body).toMatch(/^Please look at this first\.\n\n<!-- openmembrane:memory=mem_1 -->\n/);
+      expect(pullRequest.body).toMatch(/<!-- \/openmembrane:memory -->\n(- Not removed, because the migration uses it: `mem_2`\n- Scope: `packages\/service`\n)?\n- Decided in the meeting\.\n$/);
+      expect(pullRequest.body.includes("`packages/service`")).toBe(format === "older");
+      expect(pullRequest.body.match(/Memory ID/g)).toHaveLength(1);
+    }
+  }, 120_000);
+
+  it.each([true, false])("does not take an updated branch for a reviewer's change (commits recorded: %s)", async (recorded) => {
+    const team = await setUp();
+    await team.service.publishAcceptedMemory(memory("mem_1", "Use signals."));
+    team.squashMerge(1);
+    await team.retrieve();
+    await team.service.publishAcceptedMemory(memory("mem_2", "Use stores."));
+    if (!recorded) {
+      const { branchCommits: _older, ...older } = (await team.collaborationStore.getProposal("project-a", "mem_2"))!;
+      await team.collaborationStore.saveProposal(older);
+    }
+    await team.changeFirstMemory("Use computed signals.");
+    await team.commitAsReviewer(secondBranch, {
+      [firstFile]: team.onRemote("show", `main:${firstFile}`),
+      [manifest]: JSON.stringify({
+        ...team.read("main", manifest), memories: [...team.read("main", manifest).memories, team.read(secondBranch, manifest).memories[1]],
+      }),
+    }, { mergeMain: true });
+
+    await expect(team.service.updateProposal(memory("mem_2", "Use stores."), memory("mem_2", "Use one store.")))
+      .resolves.toMatchObject({ kind: "published" });
+    expect(team.read(secondBranch, firstFile)).toMatchObject({ content: "Use computed signals." });
+
+    const edited = JSON.stringify({ ...team.read(secondBranch, secondFile), content: "Use feature stores." });
+    if (!recorded) {
+      const { branchCommits: _older, ...older } = (await team.collaborationStore.getProposal("project-a", "mem_2"))!;
+      await team.collaborationStore.saveProposal(older);
+    }
+    const reviewed = await team.commitAsReviewer(secondBranch, { [secondFile]: edited });
+    await expect(team.service.updateProposal(memory("mem_2", "Use one store."), memory("mem_2", "Use two stores.")))
+      .resolves.toMatchObject({ kind: "retry_scheduled" });
+    expect(team.onRemote("rev-parse", secondBranch)).toBe(reviewed);
+  }, 120_000);
+
+  it("updates a pull request of an earlier version after a failed push", async () => {
+    const team = await setUp();
+    await team.service.publishAcceptedMemory(memory("mem_1", "Use signals."));
+    const { branchCommits: _older, ...older } = (await team.collaborationStore.getProposal("project-a", "mem_1"))!;
+    await team.collaborationStore.saveProposal(older);
+    team.state.failPushes = 1;
+
+    await expect(team.service.publishAcceptedMemory(memory("mem_1", "Use computed signals."))).resolves.toMatchObject({ kind: "retry_scheduled" });
+    team.state.now += 24 * 60 * 60_000;
+    await team.retrieve();
+
+    expect(team.read(firstBranch, firstFile)).toMatchObject({ content: "Use computed signals." });
+    await expect(team.collaborationStore.getProposal("project-a", "mem_1")).resolves.toMatchObject({ state: "proposed" });
+  }, 120_000);
+
+  it("updates a pull request whose creation an earlier version could not confirm", async () => {
+    const team = await setUp();
+    await team.service.publishAcceptedMemory(memory("mem_1", "Use signals."));
+    const { branchCommits: _older, review: _unconfirmed, ...older } = (await team.collaborationStore.getProposal("project-a", "mem_1"))!;
+    await team.collaborationStore.saveProposal({
+      ...older, state: "sync_failed",
+      retry: { status: "scheduled", attempts: 2, branch: firstBranch, commits: [team.onRemote("rev-parse", firstBranch)], nextAttemptAt: new Date(team.state.now + 60 * 60_000).toISOString() },
+    });
+
+    await expect(team.service.publishAcceptedMemory(memory("mem_1", "Use computed signals."))).resolves.toMatchObject({ kind: "retry_deferred" });
+    team.state.now += 24 * 60 * 60_000;
+    await team.retrieve();
+
+    expect(team.read(firstBranch, firstFile)).toMatchObject({ content: "Use computed signals." });
+    expect(team.pullRequests).toHaveLength(1);
+  }, 120_000);
+
+  it("does not overwrite the pull request of a teammate for the same memory", async () => {
+    const team = await setUp();
+    await team.service.publishAcceptedMemory(memory("mem_1", "Use signals."));
+    // The teammate's client does not share its local records.
+    await rm(join(team.checkoutPath, "..", "..", "proposals"), { recursive: true });
+    const proposed = team.onRemote("rev-parse", firstBranch);
+
+    for (const _attempt of [1, 2]) {
+      await team.service.publishAcceptedMemory(memory("mem_1", "Use computed signals."));
+      team.state.now += 24 * 60 * 60_000;
+    }
+    expect(team.onRemote("rev-parse", firstBranch)).toBe(proposed);
+    expect((await team.collaborationStore.getProposal("project-a", "mem_1"))?.retry.failureCode).toBe("GITHUB_PROPOSAL_CONFLICT");
+  }, 120_000);
+
+  it("notices an edited memory next to a file with a similar name", async () => {
+    const team = await setUp();
+    await team.service.publishAcceptedMemory(memory("mem_1", "Use signals."));
+    await team.commitAsReviewer(firstBranch, { ".openmembrane/memories/mem_1.yaml": "note" });
+    const reviewed = await team.commitAsReviewer(firstBranch, {
+      [firstFile]: JSON.stringify({ ...team.read(firstBranch, firstFile), content: "Use signals in new code." }),
+    });
+    await expect(team.service.updateProposal(memory("mem_1", "Use signals."), memory("mem_1", "Use computed signals.")))
+      .resolves.toMatchObject({ kind: "retry_scheduled" });
+    expect(team.onRemote("rev-parse", firstBranch)).toBe(reviewed);
+  }, 120_000);
+
+  it("does not drop a memory that a reviewer added to the pull request", async () => {
+    const team = await setUp();
+    await team.service.publishAcceptedMemory(memory("mem_1", "Use signals."));
+    const added = { ...team.read(firstBranch, firstFile), id: "mem_9", content: "Use effects sparingly." };
+    const list = team.read(firstBranch, manifest);
+    const reviewed = await team.commitAsReviewer(firstBranch, {
+      ".openmembrane/memories/mem_9.json": createMemoryFile(added).content,
+      [manifest]: JSON.stringify({ ...list, memories: [...list.memories, { id: "mem_9", contentHash: sharedMemoryContentHash(added) }] }),
+    });
+
+    await expect(team.service.updateProposal(memory("mem_1", "Use signals."), memory("mem_1", "Use computed signals.")))
+      .resolves.toMatchObject({ kind: "retry_scheduled" });
+    expect(team.onRemote("rev-parse", firstBranch)).toBe(reviewed);
   }, 120_000);
 
   it("updates one conflicting pull request after each retrieval", async () => {

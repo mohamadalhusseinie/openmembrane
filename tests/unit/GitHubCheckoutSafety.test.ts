@@ -111,6 +111,15 @@ describe("memory checkout safety", () => {
     expect(await new GitHubCli(new ExecFileCommandRunner()).remoteUrl(inner)).toMatchObject({ errorCode: "UNTRUSTED_CHECKOUT" });
   });
 
+  it("passes text that is too long for a command line through the standard input", async () => {
+    const script = "let size = 0; process.stdin.on('data', (chunk) => { size += chunk.length; }).on('end', () => console.log(size));";
+    const input = "x".repeat(200_000);
+    await expect(new ExecFileCommandRunner().run({ executable: process.execPath, args: ["-e", script], input }))
+      .resolves.toMatchObject({ exitCode: 0, stdout: "200000\n" });
+    await expect(new ExecFileCommandRunner().run({ executable: process.execPath, args: ["-e", "process.exit(3)"], input }))
+      .resolves.toMatchObject({ exitCode: 3 });
+  });
+
   it("stops a command at its time limit even when a descendant holds its output open", async () => {
     const descendant = "setTimeout(() => {}, 60_000)";
     const script = `const child = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(descendant)}], ` +
