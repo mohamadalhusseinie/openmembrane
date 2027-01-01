@@ -92,8 +92,10 @@ openmembrane team connect
 openmembrane team configure --owner my-team --repo private-memory
 openmembrane team status
 openmembrane gate approve <memory-id> --paths "src/**"
+openmembrane gate approve <memory-id> --enforceable --paths "src/**" --companion-paths "docs/**"
 openmembrane gate revoke <rule-id> --reason "Obsolete"
 openmembrane gate validate --ref <base-sha>
+openmembrane check-pr --base origin/main
 ```
 
 `openmembrane team connect` is an interactive, guided GitHub.com setup. It
@@ -120,9 +122,14 @@ that an unmerged proposal is already active.
 `gate` commands manage the committed PR knowledge gate snapshot
 (`openmembrane/knowledge-gate.json`). Memories enter it only through explicit
 `gate approve`; rules are advisory unless approved with `--enforceable` and a
-verifiable assertion. `gate validate` reads the snapshot (optionally from a
+verifiable assertion (forbidden text, a required companion change, or a
+forbidden import). `gate validate` reads the snapshot (optionally from a
 pinned git revision) without the daemon and exits `0` when valid, `1` when
-invalid, and `2` when absent. See [Knowledge Gate](docs/knowledge-gate.md).
+invalid, and `2` when absent. `check-pr` evaluates the current branch against
+the snapshot approved on the base branch, also without the daemon, a GitHub
+account, or an external model. It exits `0` when no enforceable rule is
+violated (advisory findings never fail it), `7` on a violation, and `5` when it
+could not evaluate the change. See [Knowledge Gate](docs/knowledge-gate.md).
 
 From this repository, `npm run review-ui -- --no-open` starts the loopback
 review UI. The **Overview** identifies the current project and shows proposals
@@ -612,9 +619,10 @@ npm run build
 - [Setup guides](docs/setup/) — per-tool installation for OpenCode, Claude Code, Codex, VS Code/Copilot and Cursor
 - [Daemon Protocol](docs/daemon-protocol.md) — transport, authentication and lifecycle
 - [Onboarding an Existing Project](docs/repository-bootstrap.md) — complete repository bootstrap workflow, limits and Team boundaries
-- [Knowledge Gate](docs/knowledge-gate.md) — committed PR-gate snapshot schema, approval, base-revision loading, and the core change-evaluation contract
+- [Knowledge Gate](docs/knowledge-gate.md) — committed PR-gate snapshot schema, approval, base-revision loading, the local `check-pr` command, and the core change-evaluation contract
 - [Architecture](docs/architecture.md) — pipeline design, type schemas, MCP tool surface, package dependencies
 - [Security and Privacy](docs/security-and-privacy.md) — secret handling, data storage rules, LLM usage policy
+- [GitHub Team Threat Model](docs/github-team-threat-model.md) — trust boundaries, controls, known gaps, and deployment guidance
 - [Product Vision](docs/product-vision.md) — product thesis, UX workflow, memory quality criteria
 - [Deployment Modes](docs/deployment-modes.md) — current Local Private and GitHub Team modes, plus planned team modes
 - [Roadmap](docs/roadmap.md) — phased delivery plan for Local Private, GitHub Team, and planned team modes

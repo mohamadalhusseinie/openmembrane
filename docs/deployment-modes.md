@@ -34,6 +34,18 @@ repository host, but GitHub Enterprise Server is not formally supported. The
 selected repository must be dedicated, private, and either empty or already
 initialized by OpenMembrane.
 
+OpenMembrane imports any valid memory on the default branch, so protect that
+branch and review memory pull requests. See the
+[GitHub Team Threat Model](github-team-threat-model.md) for trust assumptions,
+controls, known gaps, and deployment guidance.
+
+Before publishing, OpenMembrane confirms that the repository is still accessible
+and private. If its default branch changes, synchronization stops until you
+reconnect. A repository can hold up to 1,000 memories. When synchronization
+stops for one of these reasons, existing local memories stay available and a
+diagnostic explains what to do. See
+[Synchronization limits](github-team-threat-model.md#synchronization-limits).
+
 ### Connecting a repository
 
 The guided flow (`openmembrane team connect` in a terminal, or **Team
@@ -62,7 +74,8 @@ creates repositories:
    replacement; later publications open new pull requests in the new
    repository. Reconnecting the same
    repository refreshes its initialization state
-   and default branch.
+   and default branch, and replaces a local checkout that is missing or refused
+   as untrusted. Git hooks, including global ones, do not run in this checkout.
 5. Status: the flow reports **Connected** only after a fresh status read
    confirms GitHub Team mode with the selected repository; otherwise it
    reports the connection as unverified and asks you to check

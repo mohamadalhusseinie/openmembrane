@@ -5,6 +5,7 @@ type Token =
   | { readonly kind: "globstar" }
   | { readonly kind: "directories" };
 
+const maxPathLength = 256;
 const cache = new Map<string, readonly Token[]>();
 
 /**
@@ -59,6 +60,17 @@ export function matchesPathPattern(path: string, pattern: string): boolean {
 
 export function matchesAnyPathPattern(path: string, patterns: readonly string[]): boolean {
   return patterns.length === 0 || patterns.some((pattern) => matchesPathPattern(path, pattern));
+}
+
+/** Explains why a string is not a valid repository-relative glob pattern. */
+export function pathPatternProblem(path: string): string | undefined {
+  if (path.length === 0 || path.length > maxPathLength) return `Path patterns must be 1-${maxPathLength} characters.`;
+  if (path.includes("\\")) return "Path patterns must use forward slashes.";
+  if (path.startsWith("/") || /^[A-Za-z]:/.test(path)) return "Path patterns must be repository-relative.";
+  if (path.split("/").some((segment) => segment === ".." || segment === "." || segment === "")) {
+    return "Path patterns must not contain empty, \".\" or \"..\" segments.";
+  }
+  return undefined;
 }
 
 /** Adds states reachable without consuming a character: `*`, `**`, and `**\/` may match nothing. */

@@ -4,6 +4,7 @@ import type { MemoryScope, MemoryType } from "@openmembrane/core";
 import { readJsonObject, writeJsonObject } from "./jsonFile";
 import type { MasterIndex, TypeIndex, TypeIndexEntry } from "./indexTypes";
 import { emptyMasterIndex, emptyTypeIndex } from "./indexTypes";
+import { pathSegment } from "./pathSegment";
 
 export interface HasTypeAndScope {
   id: string;
@@ -16,7 +17,7 @@ function isNotFoundError(error: unknown): boolean {
 }
 
 function entryPath(baseDir: string, type: string, scope: string, id: string): string {
-  return join(baseDir, type, scope, `${id}.json`);
+  return join(baseDir, pathSegment(type), pathSegment(scope), `${pathSegment(id)}.json`);
 }
 
 export async function writeEntry<T extends HasTypeAndScope>(baseDir: string, data: T): Promise<void> {

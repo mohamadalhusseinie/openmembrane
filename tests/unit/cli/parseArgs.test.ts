@@ -267,9 +267,14 @@ describe("parseArgs", () => {
         ["team", "status", "--unknown"], ["team", "invalid"], ["audit", "--output", "yaml"],
         ["team", "connect", "extra"], ["team", "connect", "--timeout-ms", "0"], ["team", "connect", "--unknown"],
         ["gate", "approve"], ["gate", "approve", "mem", "--regex-flags", "i"], ["gate", "approve", "mem", "--level", "enforceable"],
+        ["gate", "approve", "mem", "--companion-paths", "docs/**", "--forbidden-imports", "lodash"],
+        ["gate", "approve", "mem", "--forbidden-imports", "lodash", "--regex-flags", "i"],
         ["gate", "revoke", "rule_1"], ["gate", "supersede", "rule_1"], ["gate", "invalid"],
         ["gate", "validate", "extra"], ["gate", "validate", "--ref", "--upload-pack=x"], ["gate", "validate", "--ref=-x"],
         ["gate", "validate", "--ref", "main", "--file", "gate.json"],
+        ["check-pr"], ["check-pr", "--base", "main", "extra"], ["check-pr", "--base="], ["check-pr", "--base=--output=x"],
+        ["check-pr", "--base", "main", "--head=-x"], ["check-pr", "--base", "main", "--output", "yaml"], ["check-pr", "--base", "main", "--strict"],
+        ["check-pr", "--diff", "c.diff"], ["check-pr", "--diff="], ["check-pr", "--diff", "c.diff", "--base", "main", "--head", "x"],
       ])("rejects malformed management command %j", (...args) => {
         expect(parseArgs(argv(...args)).ok).toBe(false);
       });
@@ -289,6 +294,12 @@ describe("parseArgs", () => {
             assertion: { kind: "forbidden_regex", pattern: "console\\.log", flags: "i" },
           } },
         });
+        expect(parseArgs(argv("gate", "approve", "mem_1", "--paths", "src/**", "--companion-paths", "docs/**, CHANGELOG.md"))).toMatchObject({
+          ok: true, value: { input: { assertion: { kind: "companion_change", companionPaths: ["docs/**", "CHANGELOG.md"] } } },
+        });
+        expect(parseArgs(argv("gate", "approve", "mem_1", "--paths", "src/**", "--forbidden-imports", "lodash,./packages/storage"))).toMatchObject({
+          ok: true, value: { input: { assertion: { kind: "forbidden_import", modules: ["lodash", "./packages/storage"] } } },
+        });
         expect(parseArgs(argv("gate", "revoke", "rule_1", "--reason", "Obsolete"))).toMatchObject({
           ok: true, value: { operation: "revokeKnowledgeGateRule", input: { ruleId: "rule_1", reason: "Obsolete" } },
         });
@@ -297,6 +308,15 @@ describe("parseArgs", () => {
         });
         expect(parseArgs(argv("gate", "validate", "--ref", "origin/main", "--output", "json"))).toEqual({
           ok: true, value: { command: "gate-validate", ref: "origin/main", file: undefined, output: "json" },
+        });
+      });
+
+      it("parses check-pr with a git range or a saved diff", () => {
+        expect(parseArgs(argv("check-pr", "--base", "origin/release/2.x", "--output", "json"))).toEqual({
+          ok: true, value: { command: "check-pr", base: "origin/release/2.x", output: "json" },
+        });
+        expect(parseArgs(argv("check-pr", "--diff", "c.diff", "--snapshot", "gate.json"))).toEqual({
+          ok: true, value: { command: "check-pr", diff: "c.diff", snapshot: "gate.json", output: "text" },
         });
       });
 

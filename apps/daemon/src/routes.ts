@@ -90,10 +90,10 @@ const handlers: Handlers = {
   exportStaticMemoryFiles: (project, input) => project.exportStaticMemoryFiles(input),
   approveKnowledgeGateRule: (project, input) => project.approveKnowledgeGateRule({
     ...input,
-    assertion: input.assertion === undefined ? undefined : {
+    assertion: input.assertion?.kind === "forbidden_regex" ? {
       kind: input.assertion.kind, pattern: input.assertion.pattern,
       ...(input.assertion.flags !== undefined ? { flags: input.assertion.flags } : {}),
-    },
+    } : input.assertion,
   }),
   revokeKnowledgeGateRule: (project, input) => project.revokeKnowledgeGateRule(input),
   supersedeKnowledgeGateRule: (project, input) => project.supersedeKnowledgeGateRule(input),

@@ -69,8 +69,17 @@ export interface GateValidateCommand {
   readonly output: OutputFormat;
 }
 
+export interface CheckPrCommand {
+  readonly command: "check-pr";
+  readonly base?: string | undefined;
+  readonly head?: string | undefined;
+  readonly diff?: string | undefined;
+  readonly snapshot?: string | undefined;
+  readonly output: OutputFormat;
+}
+
 export type CliCommand = ServeCommand | McpCommand | DaemonCommand | IngestCommand | ContextCommand | HelpCommand | ManagementCommand
-  | TeamConnectCommand | GateValidateCommand;
+  | TeamConnectCommand | GateValidateCommand | CheckPrCommand;
 
 export interface ParseError {
   readonly ok: false;
@@ -198,6 +207,8 @@ function parseCommand(argv: readonly string[]): ParseResult {
     return parseGateValidate(args.slice(2));
   }
 
+  if (subcommand === "check-pr") return parseCheckPr(args.slice(1));
+
   if (subcommand && ["candidates", "memory", "export", "diagnostics", "audit", "team", "bootstrap", "gate"].includes(subcommand)) {
     return parseManagement(args);
   }
@@ -254,6 +265,42 @@ function parseGateValidate(args: readonly string[]): ParseResult {
   }
 }
 
+function parseCheckPr(args: readonly string[]): ParseResult {
+  try {
+    const { values, positionals } = parseOptions({
+      args: [...args],
+      options: {
+        base: { type: "string" }, head: { type: "string" }, diff: { type: "string" }, snapshot: { type: "string" }, output: { type: "string" },
+      },
+      allowPositionals: true,
+    });
+    if (positionals.length > 0) return { ok: false, error: "check-pr does not accept positional arguments." };
+    for (const flag of ["base", "head"] as const) {
+      const value = values[flag];
+      if (value !== undefined && (value.trim() === "" || value.startsWith("-"))) {
+        return { ok: false, error: `--${flag} requires a git revision that does not start with "-".` };
+      }
+    }
+    for (const flag of ["diff", "snapshot"] as const) {
+      if (values[flag]?.trim() === "") return { ok: false, error: `--${flag} requires a non-empty path.` };
+    }
+    if (values.diff === undefined && values.base === undefined) return { ok: false, error: "check-pr requires --base <git-rev>, or --diff <path>." };
+    if (values.diff !== undefined && values.head !== undefined) return { ok: false, error: "check-pr accepts --head or --diff, not both." };
+    if (values.diff !== undefined && values.base === undefined && values.snapshot === undefined) {
+      return { ok: false, error: "check-pr --diff requires --base <git-rev> or --snapshot <path> to locate the approved snapshot." };
+    }
+    const output = values.output ?? "text";
+    if (!isOutputFormat(output)) return { ok: false, error: "Invalid output format. Must be one of: text, json, markdown" };
+    return {
+      ok: true,
+      value: { command: "check-pr", base: values.base, head: values.head, diff: values.diff, snapshot: values.snapshot, output },
+    };
+  } catch (error) {
+    if (error instanceof TypeError) return { ok: false, error: error.message };
+    throw error;
+  }
+}
+
 function isOutputFormat(value: string): value is OutputFormat {
   return value === "text" || value === "json" || value === "markdown";
 }
@@ -291,7 +338,7 @@ function parseManagement(args: readonly string[]): ParseResult {
     "bootstrap accept": { name: "decideRepositoryBootstrap", flags: ["consent-token", "selection-token", "files", "budget", "source", "confirm-expanded-budget", "lookup-pull-requests"] },
     "bootstrap decline": { name: "decideRepositoryBootstrap" },
     "bootstrap retry": { name: "decideRepositoryBootstrap", flags: ["consent-token", "selection-token", "files", "budget", "source", "confirm-expanded-budget", "lookup-pull-requests"] },
-    "gate approve": { name: "approveKnowledgeGateRule", id: "memoryId", flags: ["paths", "enforceable", "forbidden-regex", "regex-flags", "preview"] },
+    "gate approve": { name: "approveKnowledgeGateRule", id: "memoryId", flags: ["paths", "enforceable", "forbidden-regex", "regex-flags", "companion-paths", "forbidden-imports", "preview"] },
     "gate revoke": { name: "revokeKnowledgeGateRule", id: "ruleId", flags: ["reason", "preview"] },
     "gate supersede": { name: "supersedeKnowledgeGateRule", id: "ruleId", flags: ["replacement-id", "reason", "preview"] },
   };
@@ -327,17 +374,22 @@ function parseManagement(args: readonly string[]): ParseResult {
     };
     for (const flag of operation.flags ?? []) {
       const value = values[flag];
-      if (value === undefined || ["host", "owner", "repo", "enforceable", "forbidden-regex", "regex-flags"].includes(flag)) continue;
+      if (value === undefined || ["host", "owner", "repo", "enforceable", "forbidden-regex", "regex-flags", "companion-paths", "forbidden-imports"].includes(flag)) continue;
       input[fields[flag] ?? flag] = flag === "limit" || flag === "stale-after-months"
         ? Number(value) : (flag === "tags" || flag === "targets" || flag === "files" || flag === "paths") && typeof value === "string"
-          ? value.split(",").map((item) => item.trim()).filter(Boolean) : value;
+          ? splitList(value) : value;
     }
     if (operation.name === "approveKnowledgeGateRule") {
       const pattern = values["forbidden-regex"];
       const flags = values["regex-flags"];
       if (flags !== undefined && pattern === undefined) return { ok: false, error: "--regex-flags requires --forbidden-regex." };
+      if ([pattern, values["companion-paths"], values["forbidden-imports"]].filter((value) => value !== undefined).length > 1) {
+        return { ok: false, error: "Use only one of --forbidden-regex, --companion-paths, or --forbidden-imports." };
+      }
       if (values.enforceable === true) input.level = "enforceable";
       if (pattern !== undefined) input.assertion = { kind: "forbidden_regex", pattern, ...(flags !== undefined ? { flags } : {}) };
+      if (typeof values["companion-paths"] === "string") input.assertion = { kind: "companion_change", companionPaths: splitList(values["companion-paths"]) };
+      if (typeof values["forbidden-imports"] === "string") input.assertion = { kind: "forbidden_import", modules: splitList(values["forbidden-imports"]) };
     }
     if (operation.name === "configureGitHubTeamMode") {
       input.repository = { host: values.host ?? "github.com", owner: values.owner, name: values.repo };
@@ -357,6 +409,10 @@ function parseManagement(args: readonly string[]): ParseResult {
     if (error instanceof TypeError) return { ok: false, error: error.message };
     throw error;
   }
+}
+
+function splitList(value: string): string[] {
+  return value.split(",").map((item) => item.trim()).filter(Boolean);
 }
 
 function missingBootstrapConsent(key: string, values: Record<string, unknown>): string | undefined {
@@ -402,6 +458,7 @@ Commands:
   gate approve <memoryId> | revoke <ruleId> | supersede <ruleId>
                             Explicitly manage openmembrane/knowledge-gate.json
   gate validate             Validate the knowledge-gate snapshot locally (no daemon)
+  check-pr                  Check a change against the approved snapshot locally (no daemon)
 
 Ingest options:
   --file <path>             Path to session transcript file
@@ -449,16 +506,28 @@ Team connect options:
 
 Knowledge gate options:
   --paths <a,b>             gate approve: repo-relative path globs the rule applies to
-  --enforceable             gate approve: approve as enforceable (requires --forbidden-regex)
+  --enforceable             gate approve: approve as enforceable (requires one assertion option)
   --forbidden-regex <re>    gate approve: verifiable assertion; matching changes fail
   --regex-flags <flags>     gate approve: regex flags from "imsu"
+  --companion-paths <a,b>   gate approve: verifiable assertion; changes under --paths must also
+                            change one of these paths
+  --forbidden-imports <a,b> gate approve: verifiable assertion; JS/TS files under --paths must not
+                            add imports of these modules
   --reason <text>           gate revoke (required) or gate supersede
   --replacement-id <id>     gate supersede: replacement rule ID (required)
   --preview                 gate approve | revoke | supersede: show the snapshot without writing
   --ref <git-rev>           gate validate: read the snapshot at a git revision (e.g. PR base)
   --file <path>             gate validate: read a snapshot file instead of the working tree
 
-Start the daemon with "openmembrane start" before using client commands.
+Check-pr options:
+  --base <git-rev>          Target branch or commit; the approved snapshot is read from it
+  --head <git-rev>          Change to check, compared from its merge base (default: HEAD)
+  --diff <path>             Check a saved "git diff" file instead of --head
+  --snapshot <path>         Read the approved snapshot from a file instead of --base
+  --output <format>         text, json, markdown (default: text)
+
+Start the daemon with "openmembrane start" before using client commands
+(gate validate and check-pr do not need it).
 Commands never prompt; consent and expanded budgets require explicit flags.
 
 Exit codes:
@@ -467,8 +536,10 @@ Exit codes:
   2  Invalid usage, invalid request, or request refused by policy
   3  Consent or confirmation required (missing/stale token, unconfirmed expanded budget)
   4  Prerequisite unavailable (daemon not running, no Git snapshot, no extractor)
-  5  Partial completion (scan hit a limit or skipped files, or approve-all skipped candidates)
+  5  Partial completion (scan hit a limit or skipped files, or approve-all skipped candidates),
+     or check-pr could not evaluate the change
   6  Repository scan cancelled
+  7  check-pr found a violation of an enforceable rule (advisory findings exit 0)
 With --output json, errors are written to stderr as {"error":{code,message,diagnosticId,exitCode}}.
 
 Environment:

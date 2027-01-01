@@ -8,6 +8,7 @@ export const EXIT_CODES = {
   prerequisite: 4,
   partial: 5,
   cancelled: 6,
+  violation: 7,
 } as const;
 export type ExitCode = (typeof EXIT_CODES)[keyof typeof EXIT_CODES];
 

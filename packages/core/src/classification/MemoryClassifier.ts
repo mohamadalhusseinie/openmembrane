@@ -20,7 +20,7 @@ export class MemoryClassifier {
     return [...new Set(safe.filter((tag) => !this.secretDetector.containsSecretInAnyCase(tag)))];
   }
 
-  private classifySensitivity(candidate: MemoryCandidate): Sensitivity {
+  classifySensitivity(candidate: Pick<MemoryCandidate, "content" | "type" | "scope" | "sensitivity">): Sensitivity {
     if (this.secretDetector.containsSecret(candidate.content)) {
       return "secret";
     }
