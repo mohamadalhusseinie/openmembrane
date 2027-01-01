@@ -75,6 +75,7 @@ export interface CheckPrCommand {
   readonly head?: string | undefined;
   readonly diff?: string | undefined;
   readonly snapshot?: string | undefined;
+  readonly review?: ModelReviewOptions | undefined;
   readonly output: OutputFormat;
 }
 
@@ -271,6 +272,8 @@ function parseCheckPr(args: readonly string[]): ParseResult {
       args: [...args],
       options: {
         base: { type: "string" }, head: { type: "string" }, diff: { type: "string" }, snapshot: { type: "string" }, output: { type: "string" },
+        "review-with": { type: "string" }, "review-model": { type: "string" }, "review-base-url": { type: "string" },
+        "review-include-confidential": { type: "boolean" },
       },
       allowPositionals: true,
     });
@@ -289,11 +292,27 @@ function parseCheckPr(args: readonly string[]): ParseResult {
     if (values.diff !== undefined && values.base === undefined && values.snapshot === undefined) {
       return { ok: false, error: "check-pr --diff requires --base <git-rev> or --snapshot <path> to locate the approved snapshot." };
     }
+    const provider = reviewProviders.find((candidate) => candidate === values["review-with"]);
+    if (values["review-with"] === undefined) {
+      const dependent = (["review-model", "review-base-url", "review-include-confidential"] as const).find((flag) => values[flag] !== undefined);
+      if (dependent) return { ok: false, error: `--${dependent} requires --review-with, which enables model review.` };
+    } else if (!provider) {
+      return { ok: false, error: `--review-with must be one of: ${reviewProviders.join(", ")}` };
+    }
+    const model = values["review-model"]?.trim();
+    if (provider && !model) return { ok: false, error: "--review-with requires --review-model <name>." };
+    const baseUrl = values["review-base-url"];
+    if (baseUrl !== undefined && !isReviewBaseUrl(baseUrl)) {
+      return { ok: false, error: "--review-base-url must be an https URL, or an http URL on localhost, without credentials or a query." };
+    }
+    const review = provider && model
+      ? { provider, model, baseUrl, includeConfidentialRules: values["review-include-confidential"] === true }
+      : undefined;
     const output = values.output ?? "text";
     if (!isOutputFormat(output)) return { ok: false, error: "Invalid output format. Must be one of: text, json, markdown" };
     return {
       ok: true,
-      value: { command: "check-pr", base: values.base, head: values.head, diff: values.diff, snapshot: values.snapshot, output },
+      value: { command: "check-pr", base: values.base, head: values.head, diff: values.diff, snapshot: values.snapshot, review, output },
     };
   } catch (error) {
     if (error instanceof TypeError) return { ok: false, error: error.message };
@@ -527,6 +546,13 @@ Check-pr options:
   --diff <path>             Check a saved "git diff" file instead of --head
   --snapshot <path>         Read the approved snapshot from a file instead of --base
   --output <format>         text, json, markdown (default: text)
+  --review-with <provider>  Opt in to model review (openai, anthropic): sends the text of applicable
+                            advisory rules without an assertion, and redacted diffs of the files they
+                            apply to, to the provider. Suggestions never fail the check.
+  --review-model <name>     Model for --review-with (required with it)
+  --review-base-url <url>   Send the review to another endpoint, for example a local model
+  --review-include-confidential
+                            Also send rules classified as confidential
 
 Start the daemon with "openmembrane start" before using client commands
 (gate validate and check-pr do not need it).
@@ -548,9 +574,12 @@ Environment:
   OPENMEMBRANE_HOME         Storage directory (default: .openmembrane)
   OPENMEMBRANE_PROJECT_ID   Default project ID (default: cwd basename)
   OPENMEMBRANE_STORAGE_BACKEND  Storage backend: json, sqlite (default: json)
+  OPENMEMBRANE_REVIEW_API_KEY   API key for check-pr --review-with
 `;
 import { parseArgs as parseOptions } from "node:util";
 import { memoryScopes, memoryTypes } from "@openmembrane/core";
 import type { MemoryScope, MemoryType } from "@openmembrane/core";
 import { endpoints } from "@openmembrane/protocol";
 import type { EndpointRequest } from "@openmembrane/protocol";
+import { isReviewBaseUrl, reviewProviders } from "./modelReview";
+import type { ModelReviewOptions } from "./modelReview";

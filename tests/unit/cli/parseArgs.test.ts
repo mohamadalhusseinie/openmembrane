@@ -276,6 +276,12 @@ describe("parseArgs", () => {
         ["check-pr"], ["check-pr", "--base", "main", "extra"], ["check-pr", "--base="], ["check-pr", "--base=--output=x"],
         ["check-pr", "--base", "main", "--head=-x"], ["check-pr", "--base", "main", "--output", "yaml"], ["check-pr", "--base", "main", "--strict"],
         ["check-pr", "--diff", "c.diff"], ["check-pr", "--diff="], ["check-pr", "--diff", "c.diff", "--base", "main", "--head", "x"],
+        ["check-pr", "--base", "main", "--review-model", "m"], ["check-pr", "--base", "main", "--review-base-url", "https://example.com"],
+        ["check-pr", "--base", "main", "--review-include-confidential"], ["check-pr", "--base", "main", "--review-with", "openai"],
+        ["check-pr", "--base", "main", "--review-with", "openai", "--review-model", " "],
+        ["check-pr", "--base", "main", "--review-with", "other", "--review-model", "m"],
+        ...["http://example.com/v1", "http://localhost.example.com", "https://user:pass@example.com", "https://example.com/?key=x", "https://example.com/v1?", "https://example.com/v1#", "\u0001http://localhost/v1", "file:///tmp", "example.com"]
+          .map((url) => ["check-pr", "--base", "main", "--review-with", "openai", "--review-model", "m", "--review-base-url", url]),
       ])("rejects malformed management command %j", (...args) => {
         expect(parseArgs(argv(...args)).ok).toBe(false);
       });
@@ -319,6 +325,17 @@ describe("parseArgs", () => {
         expect(parseArgs(argv("check-pr", "--diff", "c.diff", "--snapshot", "gate.json"))).toEqual({
           ok: true, value: { command: "check-pr", diff: "c.diff", snapshot: "gate.json", output: "text" },
         });
+      });
+
+      it("parses the explicit opt-in to model review", () => {
+        expect(parseArgs(argv("check-pr", "--base", "main", "--review-with", "anthropic", "--review-model", "m"))).toMatchObject({
+          ok: true, value: { review: { provider: "anthropic", model: "m", includeConfidentialRules: false } },
+        });
+        for (const baseUrl of ["https://example.com/v1", "http://localhost:11434/v1", "http://127.0.0.1:1234", "http://[::1]:1234"]) {
+          expect(parseArgs(argv(
+            "check-pr", "--base", "main", "--review-with", "openai", "--review-model", "m", "--review-base-url", baseUrl, "--review-include-confidential",
+          ))).toMatchObject({ ok: true, value: { review: { baseUrl, includeConfidentialRules: true } } });
+        }
       });
 
       it.each([["context", "--type", "invalid"], ["context", "--scope", "invalid"], ["ingest", "--stdin", "--output", "yaml"]])(

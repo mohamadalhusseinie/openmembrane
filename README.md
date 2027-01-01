@@ -130,7 +130,9 @@ invalid, and `2` when absent. `check-pr` evaluates the current branch against
 the snapshot approved on the base branch, also without the daemon, a GitHub
 account, or an external model. It exits `0` when no enforceable rule is
 violated (advisory findings never fail it), `7` on a violation, and `5` when it
-could not evaluate the change. See [Knowledge Gate](docs/knowledge-gate.md).
+could not evaluate the change. `--review-with` opts in to unverified model
+suggestions for advisory rules, which sends those rules and redacted diffs to the
+provider you name. See [Knowledge Gate](docs/knowledge-gate.md).
 
 From this repository, `npm run review-ui -- --no-open` starts the loopback
 review UI. The **Overview** identifies the current project and shows proposals

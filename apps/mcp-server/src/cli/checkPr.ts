@@ -3,12 +3,16 @@ import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
-import { evaluateKnowledgeGate, KNOWLEDGE_GATE_PATH, loadKnowledgeGateBaseline, parseUnifiedDiff } from "@openmembrane/core";
-import type { ChangeSetIssue, KnowledgeGateBaseline, KnowledgeGateEvaluation, KnowledgeGateFinding } from "@openmembrane/core";
+import {
+  createAdvisoryReviewEvaluator, defaultKnowledgeGateEvaluators, evaluateKnowledgeGate, KNOWLEDGE_GATE_PATH, loadKnowledgeGateBaseline, parseUnifiedDiff,
+} from "@openmembrane/core";
+import type { AdvisoryReviewRecord, ChangeSetIssue, KnowledgeGateBaseline, KnowledgeGateEvaluation, KnowledgeGateFinding } from "@openmembrane/core";
 import { EXIT_CODES } from "./exitCodes";
 import type { ExitCode } from "./exitCodes";
 import { formatResult } from "./formatters";
 import { describeBaseline, GateSourceError, InputTooLargeError, maxSnapshotBytes, readGateSnapshot, resolveCommit } from "./gate";
+import { createConfiguredReviewer, REVIEW_API_KEY_VARIABLE } from "./modelReview";
+import type { ModelReviewOptions, ReviewerFactory } from "./modelReview";
 import type { CheckPrCommand } from "./parseArgs";
 
 const run = promisify(execFile);
@@ -38,6 +42,16 @@ export interface CheckPrComparison {
   readonly mergeBase?: string;
 }
 
+export interface CheckPrModelReview {
+  readonly provider: ModelReviewOptions["provider"];
+  readonly model: string;
+  readonly includeConfidentialRules: boolean;
+  /** False if no API key was set, so nothing was sent. */
+  readonly available: boolean;
+  /** One entry per rule that was considered for review. Suggestions are unverified model output. */
+  readonly reviews: readonly AdvisoryReviewRecord[];
+}
+
 export interface CheckPrReport {
   readonly schemaVersion: typeof CHECK_PR_SCHEMA_VERSION;
   readonly status: CheckPrStatus;
@@ -45,6 +59,8 @@ export interface CheckPrReport {
   readonly comparison: CheckPrComparison;
   readonly baseline: Record<string, unknown>;
   readonly evaluation: KnowledgeGateEvaluation;
+  /** Present only if model review was requested. It never affects `exitCode`. */
+  readonly modelReview?: CheckPrModelReview;
 }
 
 export type CheckPrOutcome =
@@ -67,7 +83,9 @@ export async function runCheckPr(cmd: CheckPrCommand, cwd = process.cwd()): Prom
   }
 }
 
-export async function checkPr(cmd: CheckPrCommand, cwd: string): Promise<CheckPrReport> {
+export async function checkPr(
+  cmd: CheckPrCommand, cwd: string, createReviewer: ReviewerFactory = createConfiguredReviewer
+): Promise<CheckPrReport> {
   const base = cmd.base === undefined ? undefined : { ref: cmd.base, revision: await resolveCommit(cmd.base, cwd) };
 
   let readSnapshot: () => Promise<string | undefined>;
@@ -113,8 +131,16 @@ export async function checkPr(cmd: CheckPrCommand, cwd: string): Promise<CheckPr
   const parsed = diff instanceof InputTooLargeError
     ? { ok: false as const, issues: [{ path: "$.diff", message: diff.message }] }
     : parseUnifiedDiff(diff, { baseRevision, headRevision });
+  const reviews: AdvisoryReviewRecord[] = [];
+  const reviewer = cmd.review && createReviewer(cmd.review);
   let evaluation = await evaluateKnowledgeGate({
     baseline, baselineRevision: baseRevision, changeSet: parsed.ok ? parsed.changeSet : undefined,
+    ...(cmd.review ? {
+      evaluators: [...defaultKnowledgeGateEvaluators, createAdvisoryReviewEvaluator({
+        sendRulesAndDiffsToReviewer: true, reviewer, includeConfidentialRules: cmd.review.includeConfidentialRules,
+        onReview: (record) => reviews.push(record),
+      })],
+    } : {}),
   });
   // The evaluator only sees that the input is unusable; the issues say why.
   if (!parsed.ok && evaluation.reason === "unsupported_input") evaluation = { ...evaluation, issues: parsed.issues };
@@ -123,6 +149,12 @@ export async function checkPr(cmd: CheckPrCommand, cwd: string): Promise<CheckPr
   return {
     schemaVersion: CHECK_PR_SCHEMA_VERSION, status, exitCode: statusExitCodes[status], comparison,
     baseline: describeBaseline(baseline, baselineSource), evaluation,
+    ...(cmd.review ? {
+      modelReview: {
+        provider: cmd.review.provider, model: cmd.review.model, includeConfidentialRules: cmd.review.includeConfidentialRules,
+        available: reviewer !== undefined, reviews,
+      },
+    } : {}),
   };
 }
 
@@ -210,6 +242,7 @@ export function formatCheckPrText(report: CheckPrReport): string {
     return lines.map(printable).join("\n");
   }
   lines.push(`Checked: ${evaluation.files.length} changed file(s), ${evaluation.rules.length} active rule(s)`);
+  if (report.modelReview) lines.push(describeModelReview(report.modelReview));
   // Errors first, so a truncated list never hides why the check failed.
   const findings = [...evaluation.findings].sort((left, right) => Number(right.severity === "error") - Number(left.severity === "error"));
   if (findings.length > 0) lines.push("", `Findings (${findings.length}):`, ...listed(findings, describeFinding));
@@ -224,6 +257,12 @@ export function formatCheckPrText(report: CheckPrReport): string {
     }));
   }
   return lines.map(printable).join("\n");
+}
+
+function describeModelReview({ provider, model, available, reviews }: CheckPrModelReview): string {
+  if (!available) return `Model review: not run, because ${REVIEW_API_KEY_VARIABLE} is not set`;
+  const suggestions = reviews.reduce((count, review) => count + review.suggestions.length, 0);
+  return `Model review (${provider}, ${model}): ${suggestions} unverified suggestion(s) for ${reviews.length} rule(s); they never fail the check`;
 }
 
 function describeFinding(finding: KnowledgeGateFinding): string[] {

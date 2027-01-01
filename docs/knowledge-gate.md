@@ -26,7 +26,8 @@ check runs it yet.
   `gate approve` first refreshes shared memory from the team repository (the
   same pre-read refresh as retrieval) so it approves the current memory; it
   never writes the snapshot to that repository. `revoke`, `supersede`, and
-  `gate validate` never contact a provider, and neither does `check-pr`.
+  `gate validate` never contact a provider. `check-pr` contacts one only when
+  you pass [`--review-with`](#optional-model-review).
 - A gate must load the snapshot from the pull request's **base revision**, not
   from the pull request head, so a change cannot approve the rules that judge
   it. Snapshot edits take effect only after they merge into the base branch.
@@ -233,8 +234,9 @@ is the caller's decision.
 ## Checking A Pull Request
 
 `openmembrane check-pr` evaluates a change against the approved snapshot. It
-needs only git and the repository: no daemon, memory store, GitHub account, or
-external model. It never writes files and never runs code from the change.
+needs only git and the repository: no daemon, memory store, GitHub account,
+network access, or external model. [Model review](#optional-model-review) is an
+explicit opt-in. It never writes files and never runs code from the change.
 
 ```sh
 openmembrane check-pr --base origin/main                         # current branch
@@ -250,6 +252,10 @@ openmembrane check-pr --diff change.diff --snapshot approved-gate.json
 | `--diff <path>` | Check a saved `git diff` instead of computing one. |
 | `--snapshot <path>` | Read the approved snapshot from this file instead of from `--base`. You vouch that it is the approved one: never pass a file from the change being checked. |
 | `--output <format>` | `text` (default), `json`, or `markdown`. |
+| `--review-with <provider>` | Opt in to [model review](#optional-model-review) by `openai` or `anthropic`. |
+| `--review-model <name>` | The model to use. Required with `--review-with`. |
+| `--review-base-url <url>` | Send the review to this endpoint instead of the provider's own, for example to a local model. |
+| `--review-include-confidential` | Also send rules that the classifier considers confidential. |
 
 - The snapshot comes from the **tip** of `--base`, so a branch started from an
   old commit is still judged by the current rules. The change itself is
@@ -271,7 +277,7 @@ openmembrane check-pr --diff change.diff --snapshot approved-gate.json
 | --- | --- | --- |
 | `0` | `clean` | Every applicable rule was evaluated without a finding. |
 | `0` | `advisory` | Only advisory findings, which never fail the check. |
-| `0` | `advisory_incomplete` | No findings, but some advisory rules could not be evaluated, for example because they have no assertion. |
+| `0` | `advisory_incomplete` | No findings, but some advisory rules could not be evaluated, for example because they have no assertion, or because a model review reported no concern. |
 | `1` | none | Unexpected failure; nothing was evaluated. |
 | `2` | none | Invalid usage or input: an unknown revision, no common ancestor, an unreadable file, or an empty diff file. |
 | `5` | `unable_to_evaluate` | The snapshot is missing, invalid, or too large, the diff is malformed or too large, or an enforceable rule could not be evaluated. Never treat this as a pass. |
@@ -288,12 +294,48 @@ not fully evaluated. The JSON report on stdout is complete:
 | `comparison` | `source` (`git` or `diff_file`), and when known `base` and `head` (`ref` and resolved `revision`) and `mergeBase`. |
 | `baseline` | The same report as `gate validate`: `status`, `source`, and rule counts or issues. |
 | `evaluation` | The evaluation [output](#output). Without `--base` or `--head`, its revisions are content digests such as `diff-sha256:<hex>`. |
+| `modelReview` | Only with `--review-with`: `provider`, `model`, `includeConfidentialRules`, `available` (false without an API key), and `reviews`, with the suggestions and their exact citations, or the [reason](#advisory-model-review) there are none, for each rule. |
 
 Exit codes `1` and `2` leave stdout empty and write the error to stderr, as
 `{"error":{"code","message","exitCode"}}` with `--output json`. Neither report
-contains changed source lines, and the text report replaces control characters
+contains changed source lines (a model's explanation can still mention single
+words or short fragments of a line, see
+[Result](#advisory-model-review)), and the text report replaces control characters
 so that a file name cannot forge log lines. Reports do contain file paths and
 approved rule text.
+
+### Optional Model Review
+
+Advisory rules without an assertion, such as business rules, cannot be checked
+deterministically. `--review-with` asks a model to look at them:
+
+```sh
+export OPENMEMBRANE_REVIEW_API_KEY=...
+openmembrane check-pr --base origin/main --review-with anthropic --review-model <model>
+# A local model with an OpenAI-compatible API and JSON mode; its key can be any text
+openmembrane check-pr --base origin/main --review-with openai --review-model <model> \
+  --review-base-url http://localhost:11434/v1
+```
+
+**This sends data to the provider you name**: the text of those rules, and the
+paths and redacted diffs of the changed files they apply to. Redaction cannot
+recognize every secret. [Advisory Model Review](#advisory-model-review) lists
+exactly what is and is not sent.
+
+- Only the flag enables it, for that one run. There is no setting or environment
+  variable that turns it on. The key is read only from
+  `OPENMEMBRANE_REVIEW_API_KEY`. The `OPENAI_*` and `ANTHROPIC_*` variables and
+  the daemon's extraction settings are not used.
+- Without the key nothing is sent. The report says so, and all other checks run.
+- `--review-base-url` must use `https`, except for a model on this machine.
+  `/chat/completions` (`openai`) or `/v1/messages` (`anthropic`) is appended to it.
+- Suggestions are unverified. They appear as `[warning]` findings and never
+  change the exit code; neither does a failed or empty review.
+- At most 20 rules are reviewed per run, one after another, for up to 30 seconds
+  each.
+- In CI, the diff of a pull request is untrusted input. Do not make the key
+  available to workflows that also run code from the pull request, and do not use
+  `pull_request_target` with a checkout of its code to reach the key from forks.
 
 ## Evaluating Changes
 
@@ -303,8 +345,7 @@ read-only (it never touches the memory store, the snapshot file, or approved
 memory, and never treats the change as new knowledge), and works without an
 external model unless the caller opts in to
 [advisory model review](#advisory-model-review).
-[`check-pr`](#checking-a-pull-request) runs it locally, without that opt-in; the
-GitHub check is a later story of the PR knowledge gate epic.
+[`check-pr`](#checking-a-pull-request) runs it locally; the GitHub check is a later story of the PR knowledge gate epic.
 
 ### Input
 
@@ -441,13 +482,9 @@ left to callers.
 ### Advisory Model Review
 
 Business rules that no typed assertion can express can optionally be reviewed
-by a model. This is currently an internal API of this repository's unpublished
-packages: **no CLI command, daemon endpoint, environment variable, or GitHub
-check enables it, so users of a release cannot turn it on yet.**
-[`check-pr`](#checking-a-pull-request) runs only the default evaluators, which
-never include advisory review, so it needs no model configuration or network
-access. An opt-in for `check-pr` is still outstanding under
-[#131](https://github.com/mohamadalhusseinie/openmembrane/issues/131).
+by a model. It is off by default: the default evaluators never include it, and
+[`check-pr --review-with`](#optional-model-review) is the only command that
+enables it. No daemon endpoint, setting, or GitHub check does. In code:
 
 ```ts
 const review = createAdvisoryReviewEvaluator({
@@ -489,7 +526,7 @@ containing `secret` or `credential`), other files and rules, source memory IDs,
 path patterns, approval history, and commit revisions. Rules that contain a credential are never sent. Rules the
 memory classifier considers confidential (for example security rules, or text
 mentioning customers or tokens) are withheld unless `includeConfidentialRules`
-is `true`. The snapshot does not record later sensitivity changes of the source
+(`--review-include-confidential`) is `true`. The snapshot does not record later sensitivity changes of the source
 memory; revoke the rule if it must no longer be shared.
 
 **Result.** The model must return JSON that names the rule ID and revision and,
@@ -502,7 +539,8 @@ suggestions become `warning` findings from the `advisory_model_review`
 evaluator; a removed-line citation is attached to the file, because findings
 address only added lines. `onReview` receives the exact citation, confidence,
 rule revision, and counts of discarded suggestions. A rationale that repeats
-a line, a longer fragment, or at least eight characters of code such as
+a changed line (from three characters, unless it is a single word), a longer
+fragment, or at least eight characters of code such as
 `input.amount` or `total ?? 0` from the diff,
 resembles a credential, or contains a link or hidden characters is replaced.
 This errs on the side of withholding, so prose that matches a code comment can
@@ -522,7 +560,7 @@ suggestions is `unable_to_evaluate`, never `compliant`:
 | `review_low_confidence`, `review_invalid_citation` | Every suggestion was discarded. |
 | `review_invalid_output` | The response did not match the schema. |
 | `review_not_enabled` | The evaluator was called without consent, or for an enforceable rule or typed assertion. |
-| `review_provider_unavailable` | Review is enabled without a reviewer. |
+| `review_provider_unavailable` | Review is enabled without a reviewer, in `check-pr` because the API key is missing. |
 | `review_timeout`, `review_rate_limited`, `review_unsupported_capability`, `review_provider_error` | The request failed. |
 | `review_rule_withheld`, `review_files_withheld` | Privacy rules prevented the request. |
 | `review_input_too_large` | No file fits the size limit. |
@@ -532,10 +570,12 @@ Defaults are a 30-second timeout, 60,000 serialized diff characters per
 request, and 20 requests per evaluator instance; create one instance per
 evaluation. Files that do not fit are omitted whole and, like withheld files,
 listed in `unevaluatedPaths`. OpenMembrane does not store or log prompts, raw
-responses, or provider error text, and the reviewers keep the provider SDKs from
-logging them, even when `OPENAI_LOG` or `ANTHROPIC_LOG` is set, and from
-recording them in OpenTelemetry spans. Both reviewers also refuse redirects, so
-data only reaches the configured endpoint. The provider's own retention policy
+responses, or provider error text. The reviewers call the endpoint directly
+instead of through the provider SDKs, so no SDK environment variable can add
+headers, credentials, logging, or tracing. They refuse redirects, so data only
+reaches the configured endpoint, and connect to a local `http` model without any
+proxy configured for Node. A failed request is not retried, and a response
+above 1 MB counts as a failure. The provider's own retention policy
 applies to what it receives.
 
 ## Migration
