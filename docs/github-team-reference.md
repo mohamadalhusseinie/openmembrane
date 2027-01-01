@@ -91,7 +91,7 @@ Each client also records the proposals it created, in its local store:
 | State | Meaning | Next step |
 |---|---|---|
 | `proposed` | The pull request is open | Merge or close it |
-| `sync_failed` | Publishing failed. Reviewers may not have the latest version | Retried automatically with increasing delay, on the same branch. If the pull request was closed meanwhile, it becomes `rejected` instead |
+| `sync_failed` | Publishing failed. Reviewers may not have the latest version | Retried automatically with increasing delay, on the same branch. If the pull request was closed meanwhile, it becomes `rejected` instead. If it was merged and the default branch has the pending content, it becomes `active`; otherwise the pending content gets a new pull request. While GitHub cannot report the pull request, nothing is published |
 | `active` | The pull request was merged and the default branch was imported | None |
 | `rejected` | The pull request was closed without merging | Never proposed again automatically. Repeat the edit, or save a new memory again, to open a new pull request |
 | `conflict` | The default branch has other content than an existing local memory | Compare both, then edit the memory |

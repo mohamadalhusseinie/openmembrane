@@ -564,11 +564,7 @@ export class GitHubTeamService {
         await this.collaborationStore.saveProposal({
           ...current,
           state: "active",
-          review: {
-            ...current.review,
-            ...(view.mergedAt === undefined ? {} : { mergedAt: view.mergedAt }),
-            ...(view.mergeCommit === undefined ? {} : { mergedCommit: view.mergeCommit }),
-          },
+          review: mergedReview(current.review, view),
           updatedAt: timestamp,
         });
         await this.appendEvent(config.projectId, proposal.memory.id, "review_merged", { reviewUrl: current.review.url });
@@ -674,8 +670,8 @@ export class GitHubTeamService {
 
     const complete = duplicateIds.size === 0 && validation.quarantined.length === 0 && valid.length === remoteFiles.length;
     // The manifest alone decides removals, so one unreadable record does not keep removed memories in use.
-    // A manifest with duplicate IDs may have lost another entry, so it removes nothing.
-    if (duplicateIds.size === 0 && changedFiles === undefined) {
+    // Duplicate or malformed IDs may stand for a lost entry, so such a manifest removes nothing.
+    if (duplicateIds.size === 0 && [...authoritativeIds].every(isSafeMemoryId) && changedFiles === undefined) {
       const current = await this.memoryStore.list(config.projectId);
       for (const memory of current) {
         if (memory.source.kind === "import" && memory.source.tool === "github" && !authoritativeIds.has(memory.id)) {
@@ -768,7 +764,7 @@ export class GitHubTeamService {
       return { kind: "rejected", code: "GITHUB_TEAM_NOT_CONFIGURED", message: "GitHub Team mode is not configured for this project." };
     }
 
-    const existing = withoutForeignReview(await this.collaborationStore.getProposal(projectId, memoryId), config.repository);
+    let existing = withoutForeignReview(await this.collaborationStore.getProposal(projectId, memoryId), config.repository);
     const timestamp = this.now();
     if (existing?.state === "sync_failed" && existing.retry.nextAttemptAt !== undefined && timestamp < existing.retry.nextAttemptAt) {
       return { kind: "retry_deferred", nextAttemptAt: existing.retry.nextAttemptAt };
@@ -785,17 +781,48 @@ export class GitHubTeamService {
       );
     }
 
+    if (existing?.state === "sync_failed" && existing.review === undefined && existing.retry.branch !== undefined) {
+      // GitHub may have created the pull request of the failed attempt although its answer never arrived.
+      const review = await this.pullRequestOnBranch(config, existing.retry.branch, memoryId, "all");
+      if (review === "unavailable") {
+        return this.schedulePublicationRetry(
+          this.proposalForAttempt(existing, memory, timestamp, false, operation, removalMemoryIds), timestamp, publicationFailed);
+      }
+      if (review !== undefined) {
+        existing = { ...existing, review };
+        await this.appendEvent(projectId, memoryId, "proposal_created", { reviewUrl: review.url });
+        await this.appendEvent(projectId, memoryId, "review_created", { reviewUrl: review.url });
+      }
+    }
+
     const reusable = existing?.review !== undefined && (existing.state === "proposed" || existing.state === "sync_failed");
     const reviewView = reusable
-      ? parsePullRequestView(await this.github.inspectPullRequest(repositoryAddress(config.repository), existing.review!.id))
+      ? parsePullRequestView(await this.github.inspectPullRequest(repositoryAddress(config.repository), existing!.review!.id))
       : undefined;
     const prior = reviewView?.state === "OPEN" ? existing : undefined;
-    // Without knowing whether a reviewer closed the pull request, a retry must not open another one.
-    if (automaticRetry && reusable && reviewView === undefined) {
-      return this.schedulePublicationRetry(existing!, timestamp, publicationFailed);
+    // Without knowing whether the pull request is still open, another one could repeat a rejected or merged proposal.
+    if (reusable && reviewView === undefined) {
+      return this.schedulePublicationRetry(
+        this.proposalForAttempt(existing, memory, timestamp, false, operation, removalMemoryIds), timestamp, publicationFailed);
     }
+    if (reviewView?.state === "MERGED") {
+      const review = mergedReview(existing!.review!, reviewView);
+      if (automaticRetry) {
+        const shared = await this.isShared(config, existing!);
+        if (shared === undefined) return this.schedulePublicationRetry(existing!, timestamp, publicationFailed);
+        if (shared) {
+          const merged: CollaborationProposal = {
+            ...existing!, state: "active", review, retry: { status: "not_scheduled", attempts: 0 }, updatedAt: timestamp,
+          };
+          await this.collaborationStore.saveProposal(merged);
+          await this.appendEvent(projectId, memoryId, "review_merged", { reviewUrl: review.url });
+          return { kind: "published", proposal: merged };
+        }
+      }
+      await this.appendEvent(projectId, memoryId, "review_merged", { reviewUrl: review.url });
+    }
+    if (reviewView?.state === "CLOSED") await this.rejectProposal(config, existing!, existing!.review!, reviewView.closedAt);
     if (automaticRetry && reviewView?.state === "CLOSED") {
-      await this.rejectProposal(config, existing!, existing!.review!, reviewView.closedAt);
       return { kind: "rejected", code: "GITHUB_PROPOSAL_REJECTED", message: "The pull request was closed without merging, so the memory was not proposed again." };
     }
     const staleReview = reviewView !== undefined && reviewView.state !== "OPEN";
@@ -828,6 +855,8 @@ export class GitHubTeamService {
       await this.writeProposalFiles(config, memory, proposal.operation ?? "upsert", proposal.removalMemoryIds ?? []);
       await this.runPublicationCommand(this.github.addOpenMembraneFiles(config.checkoutPath));
       await this.runPublicationCommand(this.github.commit(config.checkoutPath, `memory: ${action} ${memoryId}`));
+      // Saved first, so that an interrupted daemon still finds the branch and its pull request.
+      await this.collaborationStore.saveProposal(this.failedProposal(proposal, timestamp, publicationFailed.code));
       await this.runPublicationCommand(this.github.pushBranch(config.checkoutPath, branch));
       pushed = true;
 
@@ -1094,9 +1123,19 @@ export class GitHubTeamService {
     branch: string,
     memoryId: string,
   ): Promise<CollaborationProposal["review"] | undefined> {
+    const review = await this.pullRequestOnBranch(config, branch, memoryId, "open");
+    return review === "unavailable" ? undefined : review;
+  }
+
+  private async pullRequestOnBranch(
+    config: CollaborationProjectConfig,
+    branch: string,
+    memoryId: string,
+    state: "open" | "all",
+  ): Promise<NonNullable<CollaborationProposal["review"]> | "unavailable" | undefined> {
     try {
-      const result = await this.github.listOpenPullRequests(repositoryAddress(config.repository), branch);
-      const pullRequests = parsePullRequests(result);
+      const pullRequests = parsePullRequests(await this.github.listPullRequests(repositoryAddress(config.repository), branch, state));
+      if (pullRequests === undefined) return "unavailable";
       const marker = `<!-- openmembrane:memory=${memoryId} -->`;
       const match = pullRequests.find((pullRequest) => pullRequest.body.includes(marker));
       return match === undefined ? undefined : {
@@ -1105,6 +1144,21 @@ export class GitHubTeamService {
         url: match.url,
         branch,
       };
+    } catch {
+      return "unavailable";
+    }
+  }
+
+  /** Whether the default branch already has the result of the proposal. Returns undefined when that cannot be read. */
+  private async isShared(config: CollaborationProjectConfig, proposal: CollaborationProposal): Promise<boolean | undefined> {
+    try {
+      await this.ensureDefaultBranch(config);
+      await this.runPublicationCommand(this.github.fetchDefaultBranch(config.checkoutPath, config.repository.defaultBranch));
+      const shared = new Map((await this.defaultBranchMemories(config)).map((memory) => [memory.id, memory]));
+      if ((proposal.removalMemoryIds ?? []).some((id) => shared.has(id))) return false;
+      const current = shared.get(proposal.memory.id);
+      if (proposal.operation === "remove") return current === undefined;
+      return current !== undefined && sharedMemoryContentHash(current) === sharedMemoryContentHash(proposal.memory);
     } catch {
       return undefined;
     }
@@ -1234,11 +1288,19 @@ function parsePullRequestUrl(stdout: string): string | undefined {
   return /^https:\/\/[^\s/]+\/.+\/pull\/\d+$/.test(url) ? url : undefined;
 }
 
-function parsePullRequests(result: CommandResult): GitHubPullRequestView[] {
-  if (!succeeded(result)) return [];
+function mergedReview(review: CollaborationReview, view: PullRequestRefreshView): CollaborationReview {
+  return {
+    ...review,
+    ...(view.mergedAt === undefined ? {} : { mergedAt: view.mergedAt }),
+    ...(view.mergeCommit === undefined ? {} : { mergedCommit: view.mergeCommit }),
+  };
+}
+
+function parsePullRequests(result: CommandResult): GitHubPullRequestView[] | undefined {
+  if (!succeeded(result)) return undefined;
   try {
     const parsed: unknown = JSON.parse(result.stdout);
-    if (!Array.isArray(parsed)) return [];
+    if (!Array.isArray(parsed)) return undefined;
     return parsed.flatMap((value): GitHubPullRequestView[] => {
       if (typeof value !== "object" || value === null || Array.isArray(value)) return [];
       const pullRequest = value as Record<string, unknown>;
@@ -1250,7 +1312,7 @@ function parsePullRequests(result: CommandResult): GitHubPullRequestView[] {
         : [];
     });
   } catch {
-    return [];
+    return undefined;
   }
 }
 

@@ -230,8 +230,8 @@ Failure behavior:
   still imported, and local events record the quarantine.
 - An incomplete import does not advance the checkpoint, so it is retried.
 - The manifest alone decides removals. A memory it no longer lists is removed
-  even if another record is quarantined. A manifest with duplicate IDs removes
-  nothing. A listed but quarantined record keeps
+  even if another record is quarantined. A manifest with duplicate or
+  malformed IDs removes nothing. A listed but quarantined record keeps
   its previously imported version.
 - Failed fetches leave existing memories available. Retrieval continues with
   possibly stale data.
@@ -264,8 +264,9 @@ check times out, the remaining checks wait for the next refresh.
 
 A push that reaches its time limit may already have been accepted by GitHub. The
 proposal stays `sync_failed` until a push is confirmed, even when its pull request
-is already open, and the retry looks for an existing pull request before it
-creates one. Diagnostics for stopped imports are recorded once until the daemon
+is already open. The proposal and its branch are saved before the push. The retry
+looks for an open, closed, or merged pull request of that branch before it creates
+one, and waits if GitHub cannot answer. Diagnostics for stopped imports are recorded once until the daemon
 restarts or the repository is reconnected.
 
 The content hash detects inconsistency or corruption. It is not a signature: a

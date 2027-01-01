@@ -126,9 +126,9 @@ export class GitHubCli {
     ]);
   }
 
-  listOpenPullRequests(repository: string, branch: string): Promise<CommandResult> {
+  listPullRequests(repository: string, branch: string, state: "open" | "all"): Promise<CommandResult> {
     return this.runGh([
-      "pr", "list", "--repo", repository, "--head", branch, "--state", "open", "--json", "number,url,body",
+      "pr", "list", "--repo", repository, "--head", branch, "--state", state, "--json", "number,url,body",
     ]);
   }
 

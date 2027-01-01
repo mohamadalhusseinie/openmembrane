@@ -955,6 +955,101 @@ describe("GitHubTeamService proposal publication", () => {
     await expect(collaborationStore.getProposal("project-a", "mem_1")).resolves.toMatchObject({ state: "proposed", review: { branch } });
   });
 
+  it.each([
+    ["rejects", "a closed", closedPullRequest(), { state: "rejected", review: { id: "42" } }],
+    ["updates", "an open", pullRequestView({ state: "OPEN" }), { state: "proposed", review: { id: "42" } }],
+    ["postpones", "an unreadable", undefined, { state: "sync_failed" }],
+  ])("%s a retry after the answer for %s pull request was lost", async (_outcome, _name, view, expected) => {
+    const storageDir = await createStorageDir();
+    const publication = new PublicationRunner(githubProjectConfig(storageDir).checkoutPath);
+    let now = configuredAt;
+    let interrupted = true;
+    const { service, collaborationStore } = createService(storageDir, withResponses(publication, (command) => {
+      if (command.args[0] !== "pr") return undefined;
+      if (command.args[1] === "create") {
+        publication.commands.push(command);
+        return { exitCode: 1, stdout: "", stderr: "" };
+      }
+      if (command.args[1] === "list" && (interrupted || view === undefined)) return { exitCode: 1, stdout: "", stderr: "" };
+      if (command.args[1] === "list") return command.args.includes("all") ? openPullRequest() : noOpenPullRequest();
+      return command.args[1] === "view" ? view : undefined;
+    }), undefined, () => now);
+    await collaborationStore.saveProjectConfig(githubProjectConfig(storageDir));
+    await expect(service.publishAcceptedMemory(acceptedMemory())).resolves.toMatchObject({ kind: "retry_scheduled" });
+
+    interrupted = false;
+    now = "2027-01-01T00:00:00.000Z";
+    await service.retryEligiblePublications("project-a");
+
+    await expect(collaborationStore.getProposal("project-a", "mem_1")).resolves.toMatchObject(expected);
+    expect(publication.commands.filter((command) => command.args[1] === "create")).toHaveLength(1);
+  });
+
+  it("saves the proposal branch before pushing it", async () => {
+    const storageDir = await createStorageDir();
+    const publication = new PublicationRunner(githubProjectConfig(storageDir).checkoutPath);
+    const { service, collaborationStore } = createService(storageDir, {
+      run: async (command) => {
+        if (command.args.includes("push")) {
+          await expect(collaborationStore.getProposal("project-a", "mem_1")).resolves.toMatchObject({
+            state: "sync_failed",
+            retry: { status: "scheduled", attempts: 1, branch: "openmembrane/memory/mem_1" },
+          });
+        }
+        return publication.run(command);
+      },
+    });
+    await collaborationStore.saveProjectConfig(githubProjectConfig(storageDir));
+
+    await expect(service.publishAcceptedMemory(acceptedMemory())).resolves.toMatchObject({ kind: "published" });
+    expect(publication.commands.some((command) => command.args.includes("push"))).toBe(true);
+  });
+
+  it.each([
+    ["finishes", "has the pending edit", "Use signals.", { state: "active", review: { id: "42" } }, 0],
+    ["proposes", "lacks the pending edit", "Older content.", { state: "proposed", review: { id: "1" } }, 1],
+  ])("%s a retry whose pull request was merged when the default branch %s", async (_outcome, _name, shared, expected, creations) => {
+    const storageDir = await createStorageDir();
+    const publication = new PublicationRunner(githubProjectConfig(storageDir).checkoutPath, [sharedMemory({ content: shared })]);
+    const { service, collaborationStore } = createService(storageDir, withResponses(publication, (command) =>
+      command.args[0] === "pr" && command.args[1] === "view" ? pullRequestView({ state: "MERGED" }) : undefined));
+    await collaborationStore.saveProjectConfig(githubProjectConfig(storageDir));
+    await collaborationStore.saveProposal({
+      ...existingOpenProposal(),
+      memory: sharedMemory({ content: "Use signals." }),
+      state: "sync_failed",
+      retry: { status: "scheduled", attempts: 1, nextAttemptAt: "2026-09-12T11:00:00.000Z" },
+    });
+
+    await service.retryEligiblePublications("project-a");
+
+    await expect(collaborationStore.getProposal("project-a", "mem_1")).resolves.toMatchObject(expected);
+    expect(publication.commands.filter((command) => command.args[1] === "create")).toHaveLength(creations);
+    await expect(collaborationStore.listEvents("project-a")).resolves.toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: "review_merged", reviewUrl: existingOpenProposal().review!.url }),
+    ]));
+  });
+
+  it("records the rejection when an edit is repeated before a refresh noticed the closed pull request", async () => {
+    const storageDir = await createStorageDir();
+    const publication = new PublicationRunner(githubProjectConfig(storageDir).checkoutPath);
+    const { service, collaborationStore } = createService(storageDir, withResponses(publication, (command) => {
+      if (command.args[0] === "api") return { exitCode: 0, stdout: "octocat\n", stderr: "" };
+      return command.args[0] === "pr" && command.args[1] === "view" ? closedPullRequest() : undefined;
+    }));
+    await collaborationStore.saveProjectConfig(githubProjectConfig(storageDir));
+    await collaborationStore.saveProposal(existingOpenProposal());
+
+    await expect(service.updateProposal("mem_1", acceptedMemory())).resolves.toMatchObject({
+      kind: "published",
+      proposal: { review: { id: "1" } },
+    });
+
+    await expect(collaborationStore.listEvents("project-a")).resolves.toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: "review_closed", reviewUrl: existingOpenProposal().review!.url, closedBy: "octocat" }),
+    ]));
+  });
+
   it("serializes concurrent publications for the same checkout", async () => {
     const storageDir = await createStorageDir();
     const runner = new QueuedPublicationRunner(githubProjectConfig(storageDir).checkoutPath);
@@ -2447,6 +2542,24 @@ describe("GitHubTeamService refreshBeforeRetrieval", () => {
     await expect(collaborationStore.listEvents("project-a")).resolves.toEqual(expect.arrayContaining([
       expect.objectContaining({ type: "memory_quarantined", memoryId: "mem_1" }),
     ]));
+  });
+
+  it("keeps a memory when the manifest lists it under a malformed ID", async () => {
+    const storageDir = await createStorageDir();
+    const runner = new ExpectedCommandRunner();
+    const shared = remoteFile(sharedMemory());
+    addRefreshTransport(runner, storageDir, [manifest([{ id: "mem_1/", contentHash: shared.contentHash }])]);
+    runner.respond("git", ["-C", githubProjectConfig(storageDir).checkoutPath, "show", "origin/main:.openmembrane/memories/mem_1/.json"], {
+      exitCode: 1, stdout: "", stderr: "",
+    });
+    const { service, collaborationStore, memoryStore } = createService(storageDir, runner);
+    await collaborationStore.saveProjectConfig(githubProjectConfig(storageDir));
+    await memoryStore.save(acceptedMemory({ source: { kind: "import", tool: "github" } }));
+
+    await service.refreshBeforeRetrieval("project-a");
+
+    await expect(memoryStore.findById("project-a", "mem_1")).resolves.toMatchObject({ status: "active" });
+    await expect(collaborationStore.getCheckpoint("project-a")).resolves.toBeUndefined();
   });
 
   it("uses only read-only GitHub operations before retrieval", async () => {
