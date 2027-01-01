@@ -60,8 +60,8 @@ export const defaultAdvisoryReviewLimits = { timeoutMs: 30_000, maxDiffCharacter
 const withheldRationale = "The reviewer flagged this line; its explanation was withheld because it could expose source or unsafe text.";
 const maxQuotedCharacters = 24;
 const minCodeCharacters = 8;
-/** Any character that prose does not use, or sentence punctuation directly followed by more text as in `input.amount`. */
-const codePunctuation = /[^\p{L}\p{N}\p{M}\s_.,;:!?'"`\u2018\u2019\u201c\u201d\u2013\u2014-]|[.:?!][^\s.'"`\u2019\u201d]/u;
+/** Symbols prose does not use, calls, spaced or doubled minus signs, or sentence punctuation directly followed by text as in `input.amount`. */
+const codePunctuation = /[^\p{L}\p{N}\p{M}\s_(),.;:!?'"`\u2018\u2019\u201c\u201d\u2013\u2014-]|[\p{L}\p{N}\p{M}_)\]]\(| - |--|[.:?!][^\s.'"`\u2019\u201d]/u;
 const unsafeText = /https?:\/\/|[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/i;
 const secretDetector = new SecretDetector();
 const classifier = new MemoryClassifier(secretDetector);

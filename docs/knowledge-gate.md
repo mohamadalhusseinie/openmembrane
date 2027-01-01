@@ -504,7 +504,8 @@ rule revision, and counts of discarded suggestions. A rationale that repeats
 a line, a longer fragment, or at least eight characters of code such as
 `input.amount` or `total ?? 0` from the diff,
 resembles a credential, or contains a link or hidden characters is replaced.
-Single identifiers, hyphenated words, and shorter expressions can remain. Treat remaining rationale text as untrusted and escape it when
+Single identifiers, plain words such as `await refund`, and shorter
+expressions can remain. Treat remaining rationale text as untrusted and escape it when
 rendering.
 
 Diff text can try to manipulate the model. It is passed as JSON data separate
