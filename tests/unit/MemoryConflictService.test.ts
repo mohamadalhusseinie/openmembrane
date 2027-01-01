@@ -318,13 +318,15 @@ describe("MemoryConflictService", () => {
     await expect(merge("New screens follow the accessibility checklist.")).resolves.toMatchObject({ sensitivity: "confidential" });
   });
 
-  it("refuses a decision after only the classification of a side changed", async () => {
+  it("refuses a decision after only the metadata of a side changed", async () => {
     const { conflicts, memoryStore, token } = await setUp();
     const conflictToken = await token();
     const shown = (await memoryStore.findById("project-a", "mem_old"))!;
-    await memoryStore.save({ ...shown, sensitivity: "confidential" });
-    await expect(conflicts.resolve("project-a", { candidateId: "cand_new", conflictToken, resolution: "replace_existing" }))
-      .rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+    for (const change of [{ sensitivity: "confidential" }, { tags: ["ui"] as string[] }, { reason: "Agreed by the team." }, { confidence: "low" }] as const) {
+      await memoryStore.save({ ...shown, ...change });
+      await expect(conflicts.resolve("project-a", { candidateId: "cand_new", conflictToken, resolution: "replace_existing" }))
+        .rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+    }
   });
 });
 
@@ -397,5 +399,13 @@ describe("contradictions through an edit of a saved memory", () => {
     await expect(updates.update("project-a", "mem_edit", { content: "Use Vue for the frontend UI framework." },
       { resolution: "replace_existing", conflictToken: conflictToken! })).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
     expect(await status()).toMatchObject({ [react]: "active" });
+  });
+
+  it("refuses a decision when the team changed the edited memory meanwhile", async () => {
+    const { updates, memoryStore } = await setUpEdit();
+    const { conflictToken, existing } = await updates.preview("project-a", "mem_edit", { content: angular });
+    await memoryStore.save({ ...existing, content: "Keep files small and focused." });
+    await expect(updates.update("project-a", "mem_edit", { content: angular }, { resolution: "keep_both", conflictToken: conflictToken! }))
+      .rejects.toMatchObject({ code: "VALIDATION_ERROR" });
   });
 });

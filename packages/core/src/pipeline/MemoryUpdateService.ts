@@ -1,6 +1,6 @@
 import { createId, nowIso } from "@openmembrane/shared";
 import { ConflictDetector, type ConflictResult } from "../deduplication/ConflictDetector";
-import { assertConflictToken, conflictResolvedEvent, conflictToken, recordedReplacements, supersedeReplaced } from "../deduplication/conflictResolution";
+import { assertConflictToken, conflictResolvedEvent, conflictToken, memoryVersion, recordedReplacements, supersedeReplaced } from "../deduplication/conflictResolution";
 import { OpenMembraneError } from "../errors/OpenMembraneError";
 import { SecretDetector } from "../filtering/SecretDetector";
 import { PolicyEngine } from "../policy/PolicyEngine";
@@ -219,7 +219,7 @@ export class MemoryUpdateService {
       previousSnapshot,
       conflicts,
       ...(conflicts.length === 0 ? {} : {
-        conflictToken: conflictToken([memoryId, existing.updatedAt, updated.content, updated.type, updated.scope, updated.tags, updated.sensitivity], conflicts),
+        conflictToken: conflictToken([memoryVersion(existing), updated.content, updated.type, updated.scope, updated.tags, updated.sensitivity], conflicts),
       }),
     };
   }

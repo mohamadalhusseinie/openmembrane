@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { createId, nowIso } from "@openmembrane/shared";
 import { OpenMembraneError } from "../errors/OpenMembraneError";
+import type { MemoryEntry } from "../types/MemoryEntry";
 import type { AuditEvent, AuditLogStore, MemoryStore } from "../types/Storage";
 import type { ConflictKind, ConflictResult } from "./ConflictDetector";
 
@@ -8,12 +9,19 @@ import type { ConflictKind, ConflictResult } from "./ConflictDetector";
 export const conflictResolutions = ["keep_existing", "replace_existing", "merge", "keep_both"] as const;
 export type ConflictResolution = (typeof conflictResolutions)[number];
 
-/** Binds a decision to exactly what was shown. A shared memory can change without a new `updatedAt`. */
+/** Everything that a reviewer can change. A shared memory can change without a new `updatedAt`. */
+export function memoryVersion(memory: MemoryEntry): readonly unknown[] {
+  return [
+    memory.id, memory.updatedAt, memory.content, memory.type, memory.scope, memory.sensitivity,
+    memory.confidence, memory.reason, memory.tags,
+  ];
+}
+
+/** Binds a decision to exactly what was shown. */
 export function conflictToken(subject: readonly unknown[], conflicts: readonly ConflictResult[]): string {
-  const memories = conflicts.map(({ memory, kind }) => [
-    memory.id, memory.updatedAt, kind, memory.content, memory.type, memory.scope, memory.sensitivity,
-  ])
-    .sort((left, right) => left[0]! < right[0]! ? -1 : 1);
+  const memories = [...conflicts]
+    .sort((left, right) => left.memory.id < right.memory.id ? -1 : 1)
+    .map(({ memory, kind }) => [kind, memoryVersion(memory)]);
   return createHash("sha256").update(JSON.stringify([subject, memories])).digest("hex");
 }
 
