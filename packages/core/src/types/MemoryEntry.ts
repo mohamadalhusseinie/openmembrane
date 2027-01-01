@@ -38,13 +38,18 @@ export type StageMemory = (memory: MemoryEntry, replaces: string[]) => Promise<v
 
 /** Returns the accepted memory. With `stage`, the stored copy is never active, so an interruption cannot expose it unreviewed. */
 export async function saveAcceptedMemory(
-  store: { save(entry: MemoryEntry): Promise<MemoryEntry> },
+  store: {
+    save(entry: MemoryEntry): Promise<MemoryEntry>;
+    findById(projectId: string, memoryId: string): Promise<MemoryEntry | undefined>;
+  },
   memory: MemoryEntry,
   replaces: string[],
   stage: StageMemory | undefined,
 ): Promise<MemoryEntry> {
   if (stage === undefined) return store.save(memory);
   await stage(memory, replaces);
+  // An approval repeated after an interruption can meet the reviewed version, which stays in use until the review decides.
+  if ((await store.findById(memory.projectId, memory.id))?.status === "active") return memory;
   await store.save({ ...memory, status: "superseded", supersededAt: memory.updatedAt });
   return memory;
 }

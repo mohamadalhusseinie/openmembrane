@@ -2418,6 +2418,24 @@ describe("GitHubTeamService refreshBeforeRetrieval", () => {
     ]));
   });
 
+  it("still refreshes local memories when the closure of a pull request cannot be recorded", async () => {
+    const storageDir = await createStorageDir();
+    const runner = new ExpectedCommandRunner();
+    addPullRequestInspection(runner, closedPullRequest());
+    addPullRequestCloser(runner, { exitCode: 0, stdout: "octocat\n", stderr: "" });
+    addFullRefreshCommands(runner, storageDir, []);
+    const diagnostics = new InMemoryDiagnosticsLogStore();
+    const { service, collaborationStore } = createService(storageDir, runner, diagnostics);
+    await collaborationStore.saveProjectConfig(githubProjectConfig(storageDir));
+    await collaborationStore.saveProposal(existingOpenProposal());
+    vi.spyOn(collaborationStore, "appendEvent").mockRejectedValue(new Error("locked"));
+
+    await expect(service.refreshBeforeRetrieval("project-a")).resolves.toBeUndefined();
+
+    expect((await collaborationStore.getProposal("project-a", "mem_1"))?.state).toBe("proposed");
+    await expect(diagnostics.list("project-a")).resolves.toMatchObject([{ code: "GITHUB_REVIEW_STATE_NOT_SAVED" }]);
+  });
+
   it("preserves a conflict recorded during import when its pull request is closed", async () => {
     const storageDir = await createStorageDir();
     const runner = new ExpectedCommandRunner();

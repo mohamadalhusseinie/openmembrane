@@ -115,6 +115,11 @@ const publicationFailed: SyncProblem = {
   message: "OpenMembrane could not publish the memory proposal; a retry has been scheduled.",
 };
 
+const reviewStateNotSaved: SyncProblem = {
+  code: "GITHUB_REVIEW_STATE_NOT_SAVED",
+  message: "OpenMembrane could not save the review state of a memory proposal; the next refresh tries again.",
+};
+
 const memoryLimitExceeded: SyncProblem = {
   code: "GITHUB_MEMORY_LIMIT_EXCEEDED",
   message: `The shared repository has more than ${maxSharedMemories} memories, so synchronization stopped and existing memories stay in use. ` +
@@ -458,8 +463,8 @@ export class GitHubTeamService {
     }
     if (await this.connectedProjectConfig(entry.projectId) === undefined) return false;
     const existing = await this.collaborationStore.getProposal(entry.projectId, entry.id);
-    // Accepting the candidate of a withdrawn or rejected proposal again starts over.
-    if (existing !== undefined && existing.state !== "rejected") return false;
+    // Accepting the candidate of a finished or withdrawn proposal again starts over.
+    if (existing !== undefined && existing.state !== "rejected" && existing.state !== "active") return false;
     const timestamp = this.now();
     const proposal = acceptedAt(onBranch(
       this.proposalForAttempt(undefined, memory, timestamp, false, "upsert", removalMemoryIds),
@@ -607,29 +612,34 @@ export class GitHubTeamService {
       if (result.errorCode === commandTimedOutErrorCode) timedOut = true;
       const view = parsePullRequestView(result);
       if (view === undefined) continue;
-      const timestamp = this.now();
-      if (view.state === "MERGED") {
-        const current = await this.collaborationStore.getProposal(config.projectId, proposal.memory.id);
-        if (current === undefined || current.state !== "proposed" || current.review === undefined) continue;
-        const applied = await this.isMergeApplied(config, current, view.mergeCommit, syncedCommit);
-        if (applied === "timed_out") timedOut = true;
-        if (applied !== true) continue;
-        // Written first: once the proposal is finished, no later refresh would add a missing event.
-        await this.appendEvent(config.projectId, proposal.memory.id, "review_merged", { reviewUrl: current.review.url });
-        await this.collaborationStore.saveProposal({
-          ...current,
-          state: "active",
-          review: mergedReview(current.review, view),
-          updatedAt: timestamp,
-        });
-      } else if (view.state === "CLOSED") {
-        const current = await this.collaborationStore.getProposal(config.projectId, proposal.memory.id);
-        if (current === undefined || (current.state !== "proposed" && current.state !== "sync_failed") || current.review === undefined) continue;
-        // The next publication retry records the rejection and proposes the content that was accepted afterwards.
-        if (current.state === "sync_failed" && acceptedAfter(current, view.closedAt)) continue;
-        if (await this.rejectProposal(config, current, current.review, view.closedAt) === "timed_out") timedOut = true;
-      } else if (view.reviewDecision === "CHANGES_REQUESTED") {
-        await this.appendEvent(config.projectId, proposal.memory.id, "review_changes_requested", { reviewUrl: proposal.review.url });
+      try {
+        const timestamp = this.now();
+        if (view.state === "MERGED") {
+          const current = await this.collaborationStore.getProposal(config.projectId, proposal.memory.id);
+          if (current === undefined || current.state !== "proposed" || current.review === undefined) continue;
+          const applied = await this.isMergeApplied(config, current, view.mergeCommit, syncedCommit);
+          if (applied === "timed_out") timedOut = true;
+          if (applied !== true) continue;
+          // Written first: once the proposal is finished, no later refresh would add a missing event.
+          await this.appendEvent(config.projectId, proposal.memory.id, "review_merged", { reviewUrl: current.review.url });
+          await this.collaborationStore.saveProposal({
+            ...current,
+            state: "active",
+            review: mergedReview(current.review, view),
+            updatedAt: timestamp,
+          });
+        } else if (view.state === "CLOSED") {
+          const current = await this.collaborationStore.getProposal(config.projectId, proposal.memory.id);
+          if (current === undefined || (current.state !== "proposed" && current.state !== "sync_failed") || current.review === undefined) continue;
+          // The next publication retry records the rejection and proposes the content that was accepted afterwards.
+          if (current.state === "sync_failed" && acceptedAfter(current, view.closedAt)) continue;
+          if (await this.rejectProposal(config, current, current.review, view.closedAt) === "timed_out") timedOut = true;
+        } else if (view.reviewDecision === "CHANGES_REQUESTED") {
+          await this.appendEvent(config.projectId, proposal.memory.id, "review_changes_requested", { reviewUrl: proposal.review.url });
+        }
+      } catch {
+        // The proposal keeps its state, so the next refresh tries again. Local memories must stay available meanwhile.
+        await this.recordRefreshProblem(config.projectId, reviewStateNotSaved);
       }
     }
   }

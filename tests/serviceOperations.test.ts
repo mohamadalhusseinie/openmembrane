@@ -342,6 +342,21 @@ describe("Project service operations", () => {
     await expect(context.collaborationStore.getProposal("project-a", "mem_manual")).resolves.toMatchObject({ state: "sync_failed" });
   });
 
+  it("keeps the reviewed version in use when its candidate is approved again", async () => {
+    const { context, handlers } = await createHandlers({ githubRunner: new GitHubModeRunner() });
+    await configureGitHubMode(handlers);
+    await context.pendingCandidateStore.save(candidate({ id: "cand_manual", projectId: "project-a", content: "Use standalone route components." }));
+    const reviewed = entry({ id: "mem_manual", projectId: "project-a", content: "Prefer signals over observables in templates.", status: "active" });
+    await context.memoryStore.save(reviewed);
+
+    await expect(handlers.approveMemoryCandidate({ candidateId: "cand_manual" })).resolves.toMatchObject({ kind: "published" });
+
+    await expect(context.memoryStore.findById("project-a", "mem_manual")).resolves.toMatchObject({ content: reviewed.content, status: "active" });
+    await expect(context.collaborationStore.getProposal("project-a", "mem_manual")).resolves.toMatchObject({
+      memory: { content: "Use standalone route components." },
+    });
+  });
+
   it("keeps the queued proposal when editing its candidate fails and withdraws it when the edit is saved", async () => {
     const { context, handlers } = await createHandlers({ githubRunner: new GitHubModeRunner() });
     await configureGitHubMode(handlers);

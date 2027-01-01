@@ -239,6 +239,9 @@ Failure behavior:
   becomes a `conflict`. The local content is not overwritten. A new memory that
   only waits for its review is not in use, so the merged version is imported even
   when reviewers edited it.
+- If the closure or merge of a pull request cannot be saved, refresh records
+  `GITHUB_REVIEW_STATE_NOT_SAVED`, existing memories stay available, and the
+  next refresh tries again.
 - A publication is refused if the current default-branch snapshot is invalid.
   Failures are stored as `sync_failed` with a safe diagnostic and retried with
   exponential backoff from one minute to one hour.
