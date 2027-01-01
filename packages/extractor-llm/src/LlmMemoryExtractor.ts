@@ -38,6 +38,10 @@ export class LlmMemoryExtractor implements MemoryExtractor {
       new OpenAI({
         apiKey: config.apiKey ?? "",
         ...(config.baseUrl !== undefined ? { baseURL: config.baseUrl } : {}),
+        // OPENAI_LOG=debug would otherwise print the transcript and the response.
+        logLevel: "off",
+        // Transcripts go to the configured endpoint only, not to one it redirects to.
+        fetchOptions: { redirect: "error" },
       });
     this.model = config.model ?? "gpt-4o";
     this.jsonMode = config.jsonMode !== false;

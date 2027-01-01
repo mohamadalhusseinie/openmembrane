@@ -533,11 +533,10 @@ request, and 20 requests per evaluator instance; create one instance per
 evaluation. Files that do not fit are omitted whole and, like withheld files,
 listed in `unevaluatedPaths`. OpenMembrane does not store or log prompts, raw
 responses, or provider error text, and the reviewers keep the provider SDKs from
-logging them: OpenAI SDK logging is turned off, and the Anthropic reviewer
-refuses to send anything while `DEBUG=true` is set, which reports
-`review_provider_error`. Both reviewers also refuse redirects, so data only
-reaches the configured endpoint. The provider's own retention policy applies
-to what it receives.
+logging them, even when `OPENAI_LOG` or `ANTHROPIC_LOG` is set, and from
+recording them in OpenTelemetry spans. Both reviewers also refuse redirects, so
+data only reaches the configured endpoint. The provider's own retention policy
+applies to what it receives.
 
 ## Migration
 

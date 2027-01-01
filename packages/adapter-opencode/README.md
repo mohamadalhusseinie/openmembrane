@@ -65,11 +65,11 @@ the system context.
 
 ## Verified OpenCode API
 
-Verified against the published **`@opencode-ai/plugin@1.19.3`** declarations and
-its matching **`@opencode-ai/sdk@1.19.3`** declarations at implementation time:
+Verified against the published **`@opencode-ai/plugin@1.19.6`** declarations and
+its matching **`@opencode-ai/sdk@1.19.6`** declarations at implementation time:
 
-- [Plugin types](https://unpkg.com/@opencode-ai/plugin@1.19.3/dist/index.d.ts)
-  and [SDK types](https://unpkg.com/@opencode-ai/sdk@1.19.3/dist/gen/types.gen.d.ts).
+- [Plugin types](https://unpkg.com/@opencode-ai/plugin@1.19.6/dist/index.d.ts)
+  and [SDK types](https://unpkg.com/@opencode-ai/sdk@1.19.6/dist/gen/types.gen.d.ts).
 - [Official plugin documentation](https://opencode.ai/docs/plugins/).
 - The module exports exactly one default `Plugin` function. OpenCode passes
   `directory` (cwd) and its SDK `client` and receives a `Hooks` object.

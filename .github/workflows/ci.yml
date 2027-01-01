@@ -61,3 +61,21 @@ jobs:
 
       - name: Package VS Code extension
         run: npm run package -w packages/adapter-vscode
+
+      - name: Build npm package
+        run: npm run build -w apps/mcp-server
+
+      - name: Smoke test installed npm package
+        timeout-minutes: 5
+        run: node scripts/smoke-installed-package.mjs
+
+      - name: Setup oldest supported Node.js
+        if: runner.os == 'Linux'
+        uses: actions/setup-node@v6
+        with:
+          node-version: 18
+
+      - name: Smoke test installed npm package (oldest supported Node.js)
+        if: runner.os == 'Linux'
+        timeout-minutes: 5
+        run: node scripts/smoke-installed-package.mjs

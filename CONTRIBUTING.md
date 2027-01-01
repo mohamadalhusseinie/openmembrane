@@ -2,7 +2,8 @@
 
 ## Prerequisites
 
-- Node.js >= 18
+- Node.js 22.12 or newer for development (the test runner and packaging tools
+  need it); the published npm packages support Node.js 18 and newer
 - npm (included with Node.js)
 
 ## Setup
@@ -33,6 +34,13 @@ Build the publishable bundle:
 
 ```sh
 npm run build
+```
+
+Check that the built `openmembrane` package installs and starts outside this
+repository (CI runs this too):
+
+```sh
+node scripts/smoke-installed-package.mjs
 ```
 
 ## Project Structure

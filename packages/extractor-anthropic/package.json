@@ -10,6 +10,6 @@
   "dependencies": {
     "@openmembrane/core": "*",
     "@openmembrane/shared": "*",
-    "@anthropic-ai/sdk": "^0.39.0"
+    "@anthropic-ai/sdk": "^1.25.0"
   }
 }

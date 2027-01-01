@@ -52,6 +52,12 @@ export class AnthropicMemoryExtractor implements MemoryExtractor {
       (new Anthropic({
         apiKey: config.apiKey ?? "",
         ...(config.baseUrl === undefined ? {} : { baseURL: config.baseUrl }),
+        // ANTHROPIC_LOG=debug would otherwise print the transcript and the response.
+        logLevel: "off",
+        // The SDK can otherwise copy transcripts and responses into the host's trace spans.
+        openTelemetry: false,
+        // Transcripts go to the configured endpoint only, not to one it redirects to.
+        fetchOptions: { redirect: "error" },
       }) as unknown as AnthropicClient);
     this.model = config.model ?? "claude-sonnet-4-20250514";
     this.maxChunkCharacters = config.maxChunkCharacters;
