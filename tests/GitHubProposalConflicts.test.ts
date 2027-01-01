@@ -395,11 +395,30 @@ describe("conflicts between open memory pull requests", () => {
     await team.service.publishAcceptedMemory(memory("mem_3", "Use effects."));
     team.squashMerge(1);
 
-    team.state.now += 24 * 60 * 60_000;
-    await team.retrieve();
+    for (const resolved of [false, true]) {
+      team.state.now += 24 * 60 * 60_000;
+      await team.retrieve();
+      expect(team.mergeable(secondBranch)).toBe(resolved);
+      await expect(team.collaborationStore.getProposal("project-a", "mem_3")).resolves.toMatchObject({ state: "sync_failed" });
+    }
+  }, 120_000);
 
-    await expect(team.collaborationStore.getProposal("project-a", "mem_3")).resolves.toMatchObject({ state: "sync_failed" });
-    expect(team.mergeable(secondBranch)).toBe(true);
+  it("reports an undecided conflict only once although GitHub could not be asked in between", async () => {
+    const team = await setUp();
+    await team.service.publishAcceptedMemory(memory("mem_1", "Use signals."));
+    await team.service.publishAcceptedMemory(memory("mem_2", "Use stores."));
+    await team.commitAsReviewer(secondBranch, { "notes.txt": "Reviewer note.\n" });
+    team.squashMerge(1);
+
+    for (const failViews of [0, 2, 0]) {
+      team.state.failViews = failViews;
+      team.state.now += 24 * 60 * 60_000;
+      await team.retrieve();
+    }
+
+    const codes = (await team.diagnostics.list("project-a")).map(({ code }) => code);
+    expect(codes.filter((code) => code.startsWith("GITHUB_PROPOSAL_CONFLICT")).sort())
+      .toEqual(["GITHUB_PROPOSAL_CONFLICT", "GITHUB_PROPOSAL_CONFLICT_NOT_RESOLVED"]);
   }, 120_000);
 
   it("does not recreate a branch that was deleted while the conflict was resolved", async () => {

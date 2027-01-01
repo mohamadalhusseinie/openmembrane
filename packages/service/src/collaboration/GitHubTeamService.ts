@@ -178,6 +178,8 @@ export class GitHubTeamService {
   private readonly reportedRefreshProblems = new Map<string, Set<string>>();
   /** Open pull requests that GitHub reported as conflicting, by project and memory. Every refresh finds them again. */
   private readonly conflictingProposals = new Map<string, Map<string, TrackedConflict>>();
+  /** Projects whose last retry pass published something, so that conflicts go first in the next one. */
+  private readonly conflictsGoFirst = new Set<string>();
 
   constructor(options: GitHubTeamServiceOptions) {
     this.collaborationStore = options.collaborationStore;
@@ -599,10 +601,13 @@ export class GitHubTeamService {
   private async retryProjectPublications(projectId: string): Promise<void> {
     if (await this.connectedProjectConfig(projectId) === undefined) return;
 
+    // The next retrieval waits until this is finished, so publications and conflicts take turns when both are due.
+    if (this.conflictsGoFirst.delete(projectId) && await this.resolveNextProposalConflict(projectId)) return;
     const now = this.now();
     const proposals = await this.collaborationStore.listProposals(projectId);
     for (const proposal of proposals) {
       if (proposal.state !== "sync_failed" || proposal.retry.nextAttemptAt === undefined || proposal.retry.nextAttemptAt > now) continue;
+      this.conflictsGoFirst.add(projectId);
       await this.publishProjectMemory(
         projectId,
         proposal.memory.id,
@@ -612,18 +617,18 @@ export class GitHubTeamService {
         true,
       );
     }
-    await this.resolveNextProposalConflict(projectId);
+    if (!this.conflictsGoFirst.has(projectId)) await this.resolveNextProposalConflict(projectId);
   }
 
   /**
    * Every proposal changes the manifest, so merging one pull request can make the others conflict. They are brought up to
    * date after retrieval, unless only a person can decide what the result should be. Only one is handled at a time, because
-   * the next retrieval waits until this is finished.
+   * the next retrieval waits until this is finished. Returns whether one was due.
    */
-  private async resolveNextProposalConflict(projectId: string): Promise<void> {
+  private async resolveNextProposalConflict(projectId: string): Promise<boolean> {
     const conflicting = this.conflictingProposals.get(projectId);
-    if (conflicting === undefined) return;
-    for (const [memoryId, { attempts, nextAttemptAt, reportedCode }] of [...conflicting]) {
+    if (conflicting === undefined) return false;
+    for (const [memoryId, { attempts, nextAttemptAt, reportedCodes }] of [...conflicting]) {
       const now = this.now();
       if (nextAttemptAt > now) continue;
       const config = await this.connectedProjectConfig(projectId);
@@ -636,18 +641,19 @@ export class GitHubTeamService {
       const problem = await this.resolveProposalConflict(config, proposal, review);
       if (problem === undefined) {
         conflicting.delete(memoryId);
-        return;
+        return true;
       }
       // Goes to the end, so that a conflict nobody decides does not keep the others waiting.
       conflicting.delete(memoryId);
       conflicting.set(memoryId, {
         attempts: attempts + 1,
         nextAttemptAt: new Date(Date.parse(now) + retryDelayMs(attempts + 1)).toISOString(),
-        reportedCode: problem.code,
+        reportedCodes: [...reportedCodes, problem.code],
       });
-      if (reportedCode !== problem.code) await this.recordSyncProblem(projectId, problem, "resolve_github_proposal_conflict");
-      return;
+      if (!reportedCodes.includes(problem.code)) await this.recordSyncProblem(projectId, problem, "resolve_github_proposal_conflict");
+      return true;
     }
+    return false;
   }
 
   private async resolveProposalConflict(
@@ -764,7 +770,7 @@ export class GitHubTeamService {
     const conflicting = this.conflictingProposals.get(projectId) ?? new Map<string, TrackedConflict>();
     this.conflictingProposals.set(projectId, conflicting);
     if (!conflicts) conflicting.delete(memoryId);
-    else if (!conflicting.has(memoryId)) conflicting.set(memoryId, { attempts: 0, nextAttemptAt: "" });
+    else if (!conflicting.has(memoryId)) conflicting.set(memoryId, { attempts: 0, nextAttemptAt: "", reportedCodes: [] });
   }
 
   private async refreshProposalReviews(
@@ -1623,7 +1629,7 @@ function parsePullRequests(result: CommandResult): GitHubPullRequestView[] | und
 interface TrackedConflict {
   attempts: number;
   nextAttemptAt: string;
-  reportedCode?: string;
+  reportedCodes: readonly string[];
 }
 
 interface PullRequestRefreshView {

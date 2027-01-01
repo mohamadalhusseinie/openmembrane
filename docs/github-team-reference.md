@@ -93,7 +93,8 @@ another conflict. The client that opened the other one notices this when memorie
 are retrieved, and then merges the default branch into the proposal branch. It
 adds a commit to the version it read and pushes nothing if the branch changed or was
 deleted meanwhile. Each retrieval updates at most one pull request, so several
-conflicts take several retrievals. Edits that reviewers made to the proposed
+conflicts take several retrievals. Publications that are due for a retry and
+conflicts take turns. Edits that reviewers made to the proposed
 memory are kept. GitHub can require a new approval after this commit, depending on
 the repository's branch rules.
 
