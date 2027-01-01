@@ -63,7 +63,64 @@ function isNotDirectoryError(error: unknown): boolean {
   return typeof error === "object" && error !== null && "code" in error && error.code === "ENOTDIR";
 }
 
-export async function listEntries<T extends HasTypeAndScope>(baseDir: string): Promise<T[]> {
+/** A move to another type or scope that was interrupted leaves the old file behind. Only the newest version counts. */
+export async function listEntries<T extends IndexableEntry>(baseDir: string): Promise<T[]> {
+  const newest = new Map<string, T>();
+  for (const data of await listFiles<T>(baseDir)) {
+    const key = JSON.stringify([data.projectId, data.id]);
+    const known = newest.get(key);
+    if (known === undefined || data.updatedAt > known.updatedAt) newest.set(key, data);
+  }
+  return [...newest.values()];
+}
+
+export async function findEntry<T extends IndexableEntry>(baseDir: string, projectId: string, id: string): Promise<T | undefined> {
+  return (await findVersions<T>(baseDir, projectId, id))
+    .reduce<T | undefined>((newest, { data }) => newest === undefined || data.updatedAt > newest.updatedAt ? data : newest, undefined);
+}
+
+/** Saves an entry and then removes versions of it that are stored under another type or scope. */
+export async function saveEntry<T extends IndexableEntry>(baseDir: string, data: T): Promise<void> {
+  const versions = await findVersions<T>(baseDir, data.projectId, data.id);
+  await writeEntry(baseDir, data);
+  await updateIndexesForEntry(baseDir, data);
+  for (const { type, scope } of versions) {
+    if (type === data.type && scope === data.scope) continue;
+    await removeEntry(baseDir, type, scope, data.id);
+    // Each type has one index, which already has the new version if only the scope changed.
+    if (type !== data.type) await removeFromIndexes(baseDir, type, data.id);
+  }
+}
+
+export async function deleteEntry(baseDir: string, projectId: string, id: string): Promise<void> {
+  const versions = await findVersions(baseDir, projectId, id);
+  // Oldest first, so that an interruption cannot bring an older version back.
+  versions.sort((left, right) => left.data.updatedAt < right.data.updatedAt ? -1 : 1);
+  for (const { type, scope } of versions) {
+    await removeEntry(baseDir, type, scope, id);
+    await removeFromIndexes(baseDir, type, id);
+  }
+}
+
+async function findVersions<T extends IndexableEntry>(
+  baseDir: string,
+  projectId: string,
+  id: string,
+): Promise<Array<{ type: MemoryType; scope: MemoryScope; data: T }>> {
+  const versions: Array<{ type: MemoryType; scope: MemoryScope; data: T }> = [];
+  for (const type of await safeReaddir(baseDir)) {
+    if (type.endsWith(".json") || type.startsWith("_")) continue;
+    for (const scope of await safeReaddir(join(baseDir, type))) {
+      if (scope.endsWith(".json") || scope.startsWith("_")) continue;
+      if (!(await safeReaddir(join(baseDir, type, scope))).includes(`${id}.json`)) continue;
+      const data = await readEntry<T>(baseDir, type as MemoryType, scope as MemoryScope, id);
+      if (data?.projectId === projectId) versions.push({ type: type as MemoryType, scope: scope as MemoryScope, data });
+    }
+  }
+  return versions;
+}
+
+async function listFiles<T>(baseDir: string): Promise<T[]> {
   const results: T[] = [];
   const typeDirs = await safeReaddir(baseDir);
   for (const typeDir of typeDirs) {

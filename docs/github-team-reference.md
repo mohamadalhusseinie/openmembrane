@@ -77,7 +77,9 @@ evidence data is never written.
 
 Each memory is proposed in its own pull request. An edit updates the pull request
 that is still open for the same memory, or opens a new one. Approving a memory
-that replaces others also removes those in the same pull request.
+that replaces others also removes those in the same pull request, but only in the
+version you decided about. If the default branch has a newer version by then, that
+memory stays, the description says so, and `GITHUB_REMOVAL_SKIPPED` is recorded.
 **Pull requests are the shared history**, including rejections. The repository
 files contain no proposal data.
 

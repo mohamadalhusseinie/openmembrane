@@ -55,6 +55,8 @@ export class MemoryUpdateService {
   async update(projectId: string, memoryId: string, fields: MemoryUpdateFields, resolution?: MemoryUpdateResolution): Promise<MemoryEntry> {
     const { updated, previousSnapshot, conflicts } = await this.prepare(projectId, memoryId, fields, resolution);
     const now = updated.updatedAt;
+    // Recorded first: once the edit is saved, its conflicts are no longer new and the decision could not be repeated.
+    if (resolution !== undefined) await this.recordResolution(projectId, memoryId, resolution, conflicts);
     await this.memoryStore.save(updated);
     await this.auditLogStore.append({
       id: createId("audit"),
@@ -64,17 +66,14 @@ export class MemoryUpdateService {
       createdAt: now,
       details: previousSnapshot
     });
-    if (resolution !== undefined) {
-      if (resolution.resolution === "replace_existing") {
-        for (const { memory } of conflicts) {
-          await this.memoryStore.supersede(projectId, memory.id, memoryId);
-          await this.auditLogStore.append({
-            id: createId("audit"), projectId, type: "memory_superseded", entityId: memory.id, createdAt: nowIso(),
-            details: { supersededBy: memoryId, reason: "Replaced when a conflict was resolved." },
-          });
-        }
+    if (resolution?.resolution === "replace_existing") {
+      for (const { memory } of conflicts) {
+        await this.memoryStore.supersede(projectId, memory.id, memoryId);
+        await this.auditLogStore.append({
+          id: createId("audit"), projectId, type: "memory_superseded", entityId: memory.id, createdAt: nowIso(),
+          details: { supersededBy: memoryId, reason: "Replaced when a conflict was resolved." },
+        });
       }
-      await this.recordResolution(projectId, memoryId, resolution, conflicts);
     }
 
     return updated;

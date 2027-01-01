@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { CollaborationProjectConfig, MemoryEntry } from "@openmembrane/core";
 import { JsonCollaborationStore, JsonDiagnosticsLogStore, JsonMemoryStore } from "@openmembrane/storage";
 import { GitHubCli, type CommandResult } from "../packages/service/src/collaboration/GitHubCli";
+import { createMemoryFile, sharedMemoryContentHash } from "../packages/service/src/collaboration/GitHubRepository";
 import { GitHubTeamService } from "../packages/service/src/collaboration/GitHubTeamService";
 import { entry } from "./unit/helpers";
 
@@ -13,6 +14,7 @@ const startedAt = "2026-09-12T12:00:00.000Z";
 const url = "https://github.example.test/team/project-memory";
 const firstBranch = "openmembrane/memory/mem_1";
 const secondBranch = "openmembrane/memory/mem_2";
+const firstFile = ".openmembrane/memories/mem_1.json";
 const secondFile = ".openmembrane/memories/mem_2.json";
 const manifest = ".openmembrane/manifest.json";
 const tempDirs: string[] = [];
@@ -136,7 +138,7 @@ async function setUp(options: { empty?: boolean } = {}) {
   return {
     service, collaborationStore, memoryStore, diagnostics, state, pullRequests, onRemote, mergeable, checkoutPath,
     read: (revision: string, path: string) => JSON.parse(onRemote("show", `${revision}:${path}`)),
-    changedFiles: (branch: string) => onRemote("diff", "--name-only", `main...${branch}`).split("\n"),
+    changedFiles: (branch: string) => onRemote("diff", "--no-renames", "--name-only", `main...${branch}`).split("\n"),
     squashMerge(number: number): void {
       const pullRequest = pullRequests[number - 1]!;
       const tree = onRemote("merge-tree", "--write-tree", "main", pullRequest.branch);
@@ -266,7 +268,6 @@ describe("conflicts between open memory pull requests", () => {
     await team.retrieve();
     await team.service.publishAcceptedMemory(memory("mem_2", "Use stores."), ["mem_1"]);
     await team.service.publishAcceptedMemory(memory("mem_3", "Use effects."));
-    const firstFile = ".openmembrane/memories/mem_1.json";
     const proposedManifest = team.read(secondBranch, manifest);
     const reviewCommit = await team.commitAsReviewer(secondBranch, {
       [firstFile]: team.onRemote("show", `main:${firstFile}`) + "\n",
@@ -280,6 +281,57 @@ describe("conflicts between open memory pull requests", () => {
     await team.retrieve();
 
     expect(team.onRemote("rev-parse", secondBranch)).toBe(reviewCommit);
+  }, 120_000);
+
+  it("restores the file of a memory that an open proposal no longer replaces", async () => {
+    const team = await setUp();
+    await team.service.publishAcceptedMemory(memory("mem_1", "Use signals."));
+    team.squashMerge(1);
+    await team.retrieve();
+    await team.service.publishAcceptedMemory(memory("mem_2", "Use stores."), ["mem_1"]);
+    expect(team.changedFiles(secondBranch)).toContain(firstFile);
+    await team.service.publishAcceptedMemory(memory("mem_3", "Use effects."));
+    team.squashMerge(3);
+
+    await team.service.updateProposal("mem_2", memory("mem_2", "Use stores for shared state."), []);
+
+    expect(team.changedFiles(secondBranch)).toEqual([manifest, secondFile]);
+    expect(team.read(secondBranch, firstFile)).toMatchObject({ content: "Use signals." });
+    expect(team.read(secondBranch, manifest).memories.map(({ id }: { id: string }) => id)).toEqual(["mem_1", "mem_2", "mem_3"]);
+    expect(team.mergeable(secondBranch)).toBe(true);
+  }, 120_000);
+
+  it.each([false, true])("does not remove a version that the user has not seen (first attempt failed: %s)", async (firstAttemptFails) => {
+    const team = await setUp();
+    await team.service.publishAcceptedMemory(memory("mem_1", "Use signals."));
+    team.squashMerge(1);
+    await team.retrieve();
+    const change = () => {
+      const changed = { ...team.read("main", firstFile), content: "Use signals everywhere." };
+      return team.commitAsReviewer("main", {
+        [firstFile]: createMemoryFile(changed).content,
+        [manifest]: JSON.stringify({
+          ...team.read("main", manifest), memories: [{ id: "mem_1", contentHash: sharedMemoryContentHash(changed) }],
+        }, null, 2) + "\n",
+      });
+    };
+    if (firstAttemptFails) team.state.failPushes = 1;
+    else await change();
+
+    await team.service.publishAcceptedMemory(memory("mem_2", "Use stores."), ["mem_1"]);
+    if (firstAttemptFails) {
+      await change();
+      team.state.now += 24 * 60 * 60_000;
+      // The refresh imports the new version, which must not count as the one that was replaced.
+      await team.retrieve();
+    }
+
+    expect(team.read(secondBranch, firstFile)).toMatchObject({ content: "Use signals everywhere." });
+    expect(team.read(secondBranch, manifest).memories.map(({ id }: { id: string }) => id)).toEqual(["mem_1", "mem_2"]);
+    expect((await team.collaborationStore.getProposal("project-a", "mem_2"))?.removalMemoryIds).toBeUndefined();
+    const reported = (await team.diagnostics.list("project-a")).filter(({ code }) => code === "GITHUB_REMOVAL_SKIPPED");
+    expect(reported).toHaveLength(1);
+    expect(reported[0]?.message).toContain("mem_1");
   }, 120_000);
 
   it("does not overwrite an unreadable manifest in a removal", async () => {

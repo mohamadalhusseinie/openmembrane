@@ -63,23 +63,23 @@ export class MemoryConflictService {
     }
     assertConflictToken(input.conflictToken, current);
 
-    let memory: MemoryEntry | undefined;
-    if (input.resolution === "keep_existing") {
-      await options.beforeChange?.();
-      await approvalService.reject(projectId, candidate.id, input.reason ?? "The existing memory was kept.");
-    } else {
-      let accepted = candidate;
-      if (input.content !== undefined) {
-        accepted = await this.merge(candidate, conflicts, input.content);
-        await options.beforeChange?.();
-      }
-      const replaces = input.resolution === "keep_both" ? [] : conflicts.map((conflict) => conflict.memory.id);
-      memory = await approvalService.accept(accepted, replaces, options.stage === undefined ? {} : { stage: options.stage });
-    }
-    await auditLogStore.append(conflictResolvedEvent(projectId, input.resolution, conflicts, {
+    // Recorded before anything is retired or the candidate is removed, so that a failure leaves the decision to be repeated.
+    const record = (memory?: MemoryEntry): Promise<void> => auditLogStore.append(conflictResolvedEvent(projectId, input.resolution, conflicts, {
       ...(memory === undefined ? {} : { memoryId: memory.id }), candidateId: candidate.id,
     }));
-    return memory;
+    if (input.resolution === "keep_existing") {
+      await options.beforeChange?.();
+      await record();
+      await approvalService.reject(projectId, candidate.id, input.reason ?? "The existing memory was kept.");
+      return undefined;
+    }
+    let accepted = candidate;
+    if (input.content !== undefined) {
+      accepted = await this.merge(candidate, conflicts, input.content);
+      await options.beforeChange?.();
+    }
+    const replaces = input.resolution === "keep_both" ? [] : conflicts.map((conflict) => conflict.memory.id);
+    return approvalService.accept(accepted, replaces, { onSaved: record, ...(options.stage === undefined ? {} : { stage: options.stage }) });
   }
 
   private async describe(candidate: MemoryCandidate): Promise<MemoryConflict> {

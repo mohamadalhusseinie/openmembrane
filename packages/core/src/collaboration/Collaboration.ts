@@ -94,6 +94,8 @@ export interface CollaborationProposal {
   memory: SharedMemoryEntry;
   operation?: "upsert" | "remove";
   removalMemoryIds?: string[];
+  /** Content hashes, by memory ID, of the versions whose removal was decided. Another shared version is not removed. */
+  removalHashes?: Record<string, string>;
   state: ProposalState;
   review?: CollaborationReview;
   retry: ProposalRetryState;

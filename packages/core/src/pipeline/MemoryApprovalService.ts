@@ -1,6 +1,6 @@
 import { createId, nowIso } from "@openmembrane/shared";
 import { MemoryClassifier } from "../classification/MemoryClassifier";
-import { Deduplicator, sessionCandidateFingerprint } from "../deduplication/Deduplicator";
+import { Deduplicator, normalizeMemoryContent, sessionCandidateFingerprint } from "../deduplication/Deduplicator";
 import { ConflictDetector, type ConflictResult } from "../deduplication/ConflictDetector";
 import { OpenMembraneError } from "../errors/OpenMembraneError";
 import { SecretDetector } from "../filtering/SecretDetector";
@@ -99,7 +99,14 @@ export class MemoryApprovalService {
   }
 
   /** Saves a candidate whose conflicts are already decided and retires the memories it replaces. */
-  async accept(candidate: MemoryCandidate, replaces: readonly string[], options: MemoryApprovalOptions = {}): Promise<MemoryEntry> {
+  async accept(
+    candidate: MemoryCandidate,
+    replaces: readonly string[],
+    options: MemoryApprovalOptions & {
+      /** Runs once the memory is saved. If it fails, nothing is retired and the candidate stays pending. */
+      onSaved?: (memory: MemoryEntry) => Promise<void>;
+    } = {},
+  ): Promise<MemoryEntry> {
     const { projectId, id: candidateId } = candidate;
     if (candidate.sensitivity === "secret" || this.secretDetector.containsSecret(candidate.content)) {
       throw new OpenMembraneError({
@@ -114,8 +121,11 @@ export class MemoryApprovalService {
     // A duplicate is not staged, which would lose the replacements that the reviewer must see.
     const duplicate = options.stage !== undefined && replaces.length > 0 ? undefined : this.deduplicator.findDuplicate(candidate,
       (await this.memoryStore.list(projectId)).filter((memory) =>
-        // A retired memory cannot take over from the ones being replaced.
-        (replaces.length === 0 || memory.status === "active") && !replaces.includes(memory.id) && !detector.contradicts(candidate, memory)));
+        !detector.contradicts(candidate, memory) && (replaces.length === 0 || (
+          // Only a memory in use that says exactly the same can take over from the ones being replaced.
+          memory.status === "active" && !replaces.includes(memory.id) && memory.scope === candidate.scope &&
+          normalizeMemoryContent(memory.content) === normalizeMemoryContent(candidate.content) &&
+          sensitivityRank(memory.sensitivity) >= sensitivityRank(candidate.sensitivity)))));
     const fingerprint = sessionCandidateFingerprint(candidate);
     const approvedAt = nowIso();
     const memory = duplicate ?? await saveAcceptedMemory(
@@ -136,6 +146,7 @@ export class MemoryApprovalService {
         ...(fingerprint ? { sessionFingerprint: fingerprint } : {})
       }
     }, options.stage !== undefined);
+    await options.onSaved?.(memory);
     if (options.stage === undefined) {
       for (const conflictId of replaces) {
         const conflict = await this.memoryStore.findById(projectId, conflictId);
@@ -275,7 +286,7 @@ export class MemoryApprovalService {
       entityId: candidateId,
       createdAt: nowIso(),
       details: {
-        reason: reason ?? "Rejected by user.",
+        reason: this.secretDetector.redactForAudit(reason ?? "Rejected by user."),
         rejectedByUser: true,
         ...(fingerprint ? { sessionFingerprint: fingerprint } : {})
       }

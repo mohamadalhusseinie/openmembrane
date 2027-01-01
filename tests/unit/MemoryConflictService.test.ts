@@ -56,6 +56,47 @@ describe("MemoryConflictService", () => {
     ]));
   });
 
+  it("can be repeated when the decision cannot be recorded", async () => {
+    for (const resolution of ["keep_existing", "replace_existing"] as const) {
+      const { conflicts, pendingCandidateStore, memoryStore, auditLogStore, token } = await setUp();
+      const append = auditLogStore.append.bind(auditLogStore);
+      const spy = vi.spyOn(auditLogStore, "append").mockImplementation(async (event) => {
+        if (event.type === "conflict_resolved") throw new Error("Disk full.");
+        return append(event);
+      });
+      await expect(conflicts.resolve("project-a", { candidateId: "cand_new", conflictToken: await token(), resolution })).rejects.toThrow("Disk full.");
+      expect(await pendingCandidateStore.list("project-a")).toHaveLength(1);
+      await expect(memoryStore.findById("project-a", "mem_old")).resolves.toMatchObject({ status: "active" });
+      spy.mockRestore();
+      await conflicts.resolve("project-a", { candidateId: "cand_new", conflictToken: await token(), resolution });
+      expect(await pendingCandidateStore.list("project-a")).toEqual([]);
+    }
+  });
+
+  it.each([
+    ["a less sensitive one", { content: merged, sensitivity: "internal" as const }],
+    ["a merely similar one", { content: "New frontend screens follow the shared component guide always.", sensitivity: "confidential" as const }],
+  ])("does not let another memory take over from a merge: %s", async (_name, other) => {
+    const { conflicts, memoryStore, token } = await setUp({ sensitivity: "confidential" });
+    await memoryStore.save(entry({ id: "mem_other", ...other }));
+    const memory = await conflicts.resolve("project-a", {
+      candidateId: "cand_new", conflictToken: await token(), resolution: "merge", content: merged,
+    });
+    expect(memory).toMatchObject({ content: merged, sensitivity: "confidential" });
+    expect(memory!.id).not.toBe("mem_other");
+  });
+
+  it("does not write a secret in the reason to the audit log", async () => {
+    const secret = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8";
+    for (const reason of [`Leaked ${secret} here`, `Leaked ${secret.toUpperCase()} here`]) {
+      const { conflicts, token, auditLogStore } = await setUp();
+      await conflicts.resolve("project-a", { candidateId: "cand_new", conflictToken: await token(), resolution: "keep_existing", reason });
+      const log = JSON.stringify(await auditLogStore.list("project-a"));
+      expect(log.toLowerCase()).not.toContain(secret.toLowerCase());
+      expect(log).toContain("[REDACTED");
+    }
+  });
+
   it("replaces the existing memory, which stays in the history", async () => {
     const { conflicts, memoryStore, pendingCandidateStore, token, status, auditLogStore } = await setUp();
     const memory = await conflicts.resolve("project-a", { candidateId: "cand_new", conflictToken: await token(), resolution: "replace_existing" });

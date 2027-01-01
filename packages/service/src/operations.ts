@@ -507,7 +507,7 @@ export function createProjectOperations(context: ProjectState) {
           entityId: input.memoryId,
           createdAt: nowIso(),
           details: {
-            reason: input.reason ?? "Superseded via tool.",
+            reason: new SecretDetector().redactForAudit(input.reason ?? "Superseded via tool."),
             replacementId: input.replacementId
           }
         });

@@ -180,6 +180,12 @@ export class SecretDetector {
     );
   }
 
+  /** For free text written to the audit log. What cannot be redacted precisely is left out. */
+  redactForAudit(text: string): string {
+    const { redactedText } = this.redact(text);
+    return this.containsSecretInAnyCase(redactedText.replace(/\[REDACTED:[^\]]+\]/g, "")) ? "[REDACTED]" : redactedText;
+  }
+
   redact(text: string): RedactionResult {
     const findings = this.scan(text);
     if (findings.length === 0) {

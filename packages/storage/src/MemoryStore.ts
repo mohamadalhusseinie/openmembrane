@@ -1,11 +1,8 @@
-import { readdir } from "node:fs/promises";
 import { join } from "node:path";
-import type { MemoryEntry, MemoryListOptions, MemorySearchOptions, MemoryStore, MemoryType } from "@openmembrane/core";
+import type { MemoryEntry, MemoryListOptions, MemorySearchOptions, MemoryStore } from "@openmembrane/core";
 import { OpenMembraneError } from "@openmembrane/core";
 import { nowIso } from "@openmembrane/shared";
-import type { TypeIndex } from "./indexTypes";
-import { readJsonObject } from "./jsonFile";
-import { listEntries, readEntry, removeEntry, removeFromIndexes, updateIndexesForEntry, writeEntry } from "./directoryStore";
+import { findEntry, listEntries, saveEntry } from "./directoryStore";
 import { migrateMemories } from "./migrate";
 import { searchEntries } from "./searchEntries";
 
@@ -34,39 +31,12 @@ export class JsonMemoryStore implements MemoryStore {
 
   async findById(projectId: string, memoryId: string): Promise<MemoryEntry | undefined> {
     await this.ensureMigrated();
-    let typeDirs: string[];
-    try {
-      typeDirs = await readdir(this.baseDir);
-    } catch {
-      return undefined;
-    }
-
-    for (const typeDir of typeDirs) {
-      if (typeDir.endsWith(".json") || typeDir.startsWith("_")) continue;
-      const typeIndex = await readJsonObject<TypeIndex>(join(this.baseDir, typeDir, "_index.json"));
-      if (typeIndex === undefined) continue;
-      const match = typeIndex.entries.find((e) => e.id === memoryId && e.projectId === projectId);
-      if (match !== undefined) {
-        return readEntry<MemoryEntry>(this.baseDir, typeDir as MemoryType, match.scope, memoryId);
-      }
-    }
-
-    return undefined;
+    return findEntry<MemoryEntry>(this.baseDir, projectId, memoryId);
   }
 
   async save(entry: MemoryEntry): Promise<MemoryEntry> {
     await this.ensureMigrated();
-
-    // If the entry already exists at a different type/scope path, remove the old
-    // file and its index entry so we don't leave stale duplicates behind.
-    const existing = await this.findById(entry.projectId, entry.id);
-    if (existing && (existing.type !== entry.type || existing.scope !== entry.scope)) {
-      await removeEntry(this.baseDir, existing.type, existing.scope, existing.id);
-      await removeFromIndexes(this.baseDir, existing.type, existing.id);
-    }
-
-    await writeEntry(this.baseDir, entry);
-    await updateIndexesForEntry(this.baseDir, entry);
+    await saveEntry(this.baseDir, entry);
     return entry;
   }
 
@@ -97,8 +67,7 @@ export class JsonMemoryStore implements MemoryStore {
       supersededAt: nowIso(),
       ...(supersededBy !== undefined ? { supersededBy } : {}),
     };
-    await writeEntry(this.baseDir, updated);
-    await updateIndexesForEntry(this.baseDir, updated);
+    await saveEntry(this.baseDir, updated);
     return updated;
   }
 

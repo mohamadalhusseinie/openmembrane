@@ -422,20 +422,21 @@ contradiction.
 **Reject** (`reject(projectId, candidateId, reason?)`):
 
 1. Finds the pending candidate by ID.
-2. Removes the candidate and logs a `candidate_rejected` audit event.
-
+2. Removes the candidate and logs a `candidate_rejected` audit event. Secrets in
+   the reason are redacted first.
 
 ## Contradictions
 
 `ConflictDetector` compares a text with the active memories of the project
-that have the same scope, or where either side is `global`. It knows a few sets of alternatives (Angular, React, Vue, and Svelte; npm, pnpm,
-Yarn, and Bun; tabs and spaces; Docker and bare metal; runtime environment and
-compile time), different Node.js versions, and a negated version of a similar
-statement. Other contradictions are not recognized. A match is a reason to ask,
-not proof that one side is wrong.
+that have the same scope, or where either side is `global`. It knows a few sets of
+alternatives (Angular, React, Vue, and Svelte; npm, pnpm, Yarn, and Bun; tabs and
+spaces; Docker and bare metal; runtime environment and compile time), different
+Node.js versions, and a negated version of a similar statement. Other
+contradictions are not recognized. A match is a reason to ask, not proof that one
+side is wrong.
 
 The pipeline queues a contradicting candidate for review even if its type and
-confidence would allow saving it automatically, and it does not treat a nearly
+confidence would allow saving it automatically or reject it, and it does not treat a nearly
 identical text as a duplicate when it contradicts the saved one. The saved
 memory stays active meanwhile.
 
@@ -457,10 +458,13 @@ pending and listed.
 - **Safety checks still apply.** Candidates classified as secret can only be
   rejected. Merged text passes the same secret, policy, and duplicate checks as
   an edited proposal, keeps the highest sensitivity of all sides, and is refused
-  if it contradicts yet another memory.
+  if it contradicts yet another memory. An existing memory takes the place of the
+  accepted text only if it says exactly the same and is at least as sensitive.
 - **Bulk approval skips contradictions** and reports them.
 - **Every decision is audited** as `conflict_resolved`, next to the usual
-  `memory_saved`, `candidate_rejected`, and `memory_superseded` events.
+  `memory_saved`, `candidate_rejected`, and `memory_superseded` events. It is
+  recorded before any memory is superseded or the candidate is removed, so if
+  recording fails, the decision can be repeated.
 
 Editing a saved memory (`updateMemory`) runs the same check, but only for
 contradictions that the edit introduces. Such an edit is refused with
@@ -470,7 +474,8 @@ to merge, save different content.
 
 In GitHub Team mode, accepted text becomes a pull request, and replaced memories
 are proposed for removal in the same pull request. They stay active until it is
-merged. Listing contradictions reads local state only; teammates' changes are
+merged. A replaced memory that a teammate changed in the meantime is not removed;
+see [Proposals](github-team-reference.md#proposals). Listing contradictions reads local state only; teammates' changes are
 imported by normal retrieval.
 
 ## Memory Policy
