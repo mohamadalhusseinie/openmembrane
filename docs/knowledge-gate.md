@@ -348,6 +348,7 @@ name: Knowledge check
 on:
   pull_request_target:
     types: [opened, synchronize, reopened, edited]
+    branches: [main]
 permissions:
   contents: read
   checks: write
@@ -379,26 +380,30 @@ jobs:
 `--github-check` needs openmembrane 2.0.0 or later. If `npx` reports that no
 matching version exists, that release is not published yet.
 
+The job's exit code follows the mode too, and the **job** is what branch protection
+should require; the published check is the readable report.
+
 | Result | `advisory` | `required` |
 | --- | --- | --- |
 | `clean` | success | success |
 | `advisory`, `advisory_incomplete` | neutral | neutral |
-| `violation` | neutral | failure |
-| `unable_to_evaluate`, including a missing or invalid snapshot | neutral | failure |
+| `violation` | neutral | failure, and the job fails |
+| `unable_to_evaluate`, including a missing or invalid snapshot | neutral | failure, and the job fails |
 
 - **Findings.** A finding on an added line is annotated there. At most 50 are,
   violations first. The summary holds the text report, with the base commit
-  that supplied the rules and every finding's ID, and is cut off at 60,000 characters. An ID stays
+  that supplied the rules and every finding's ID, and is cut off at 60,000 bytes. An ID stays
   the same as long as rule revision, location, and evidence do.
 - **What is sent to GitHub.** Only what the text report contains: file paths, line numbers,
   and approved rule text, never changed source lines. Confidential memories
-  cannot be in the snapshot. Anyone who can read the repository can read the
+  cannot be in the snapshot. In the check and the text report, a file name that
+  looks like a credential is hidden. `--output json` shows file names as they are. Anyone who can read the repository can read the
   check.
 - **Reruns.** A rerun with the same result adds nothing. A different result is
   published as a new run of the same name, and GitHub shows the newest. New
   commits get their own check. No comments are posted.
-- **Exit codes.** The command exits `0` once the check is published, whatever it
-  says. If GitHub refuses or cannot be reached, it prints the report, exits `1`,
+- **Exit codes.** Once the check is published, `required` exits with the code of the
+  [report](#checking-a-pull-request) and `advisory` with `0`. If GitHub refuses or cannot be reached, it prints the report, exits `1`,
   and the job fails. If the revisions cannot be read, it exits `2`. Nothing
   is retried; rerun the job.
 - **Not combinable** with `--diff`, `--snapshot`, or `--review-with`.
@@ -417,17 +422,25 @@ a checkout of the head, an install or build step for it, or other secrets to thi
 2. Run `--github-check advisory` for a while. Nothing is blocked.
 3. Mark rules that proved right as `--enforceable` and switch to
    `--github-check required`.
-4. Only then add both **OpenMembrane knowledge check** and the job
-   **knowledge-check** to the required checks of the branch. The job covers the
-   case that a rerun fails and leaves an older result in place.
+4. Only then require the job **knowledge-check** on the branch, together with
+   "Require branches to be up to date before merging". Without the latter, a
+   result from before a rule was approved still counts.
+
+Do not require **OpenMembrane knowledge check** itself. GitHub may attach a check
+created with the workflow token to an older workflow run and then [does not count
+it](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks#check-runs-created-with-github_token-stay-expected).
 
 **Limits**
 
 - The rules come from the base commit that the event names, and a rerun keeps
-  it. After the base branch gets new rules, push to the pull request, or close and
-  reopen it, to check against them.
-- Anyone with write access can publish a check of this name from another workflow.
-  It guards against mistakes, not against your own maintainers.
+  it. After the base branch gets new rules, update the pull request's branch to
+  check against them.
+- A pull request can add a workflow with a job of the same name that always passes, and
+  anyone with write access can publish a check of this name. Review changes under
+  `.github/workflows/`; the check guards against mistakes, not against your own
+  maintainers.
+- Keep `branches` limited to protected branches. Results belong to the head commit, so a second
+  pull request from it into a branch with weaker rules could supply a passing one.
 - Merge queues are not supported, because they check a commit that has no result.
 
 ## Evaluating Changes

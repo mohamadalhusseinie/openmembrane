@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { KnowledgeGateFinding } from "@openmembrane/core";
-import { formatCheckPrText, printable } from "./checkPr";
+import { formatCheckPrText, hasSecret, printable } from "./checkPr";
 import type { CheckPrReport, CheckPrStatus } from "./checkPr";
 import type { GitHubCheckMode } from "./parseArgs";
 
@@ -10,8 +10,8 @@ const apiUrl = "https://api.github.com";
 const timeoutMs = 30_000;
 /** GitHub accepts this many annotations per request; further requests could only add to them, not replace them. */
 const maxAnnotations = 50;
-/** GitHub rejects a longer summary at 65,535 characters. */
-const maxSummaryCharacters = 60_000;
+/** GitHub rejects a summary of more than 65,535 bytes. */
+const maxSummaryBytes = 60_000;
 const maxAnnotationCharacters = 4_000;
 
 type Conclusion = "success" | "neutral" | "failure";
@@ -75,12 +75,12 @@ export function createCheckRun(report: CheckPrReport, mode: GitHubCheckMode): Gi
 
 /**
  * Errors first, so the limit never hides why the check failed. Findings without a changed line, or in a file
- * whose name has control characters, stay in the summary.
+ * whose name cannot be shown as it is, stay in the summary.
  */
 function annotate(findings: readonly KnowledgeGateFinding[]): GitHubAnnotation[] {
   return [...findings]
     .sort((left, right) => Number(right.severity === "error") - Number(left.severity === "error"))
-    .flatMap(({ location, ...finding }) => location.kind !== "line" || location.path !== printable(location.path) ? [] : [{
+    .flatMap(({ location, ...finding }) => location.kind !== "line" || location.path !== printable(location.path) || hasSecret(location.path) ? [] : [{
       path: location.path,
       start_line: location.line,
       end_line: location.line,
@@ -95,7 +95,7 @@ function annotate(findings: readonly KnowledgeGateFinding[]): GitHubAnnotation[]
 
 /** File names and rule text must not become Markdown, links, or mentions, so the fence outlasts any backticks inside. */
 function fenced(text: string): string {
-  const content = truncate(text, maxSummaryCharacters);
+  const content = truncateBytes(text, maxSummaryBytes);
   const longest = Math.max(2, ...[...content.matchAll(/`+/g)].map(([run]) => run.length));
   // A huge run of backticks would otherwise push the fences past the limit.
   if (longest > 100) return fenced(content.replace(/`+/g, "'"));
@@ -103,8 +103,15 @@ function fenced(text: string): string {
   return `${fence}text\n${content}\n${fence}`;
 }
 
+const notice = "... (truncated)";
+
+function truncateBytes(text: string, maxBytes: number): string {
+  const bytes = Buffer.from(text, "utf8");
+  // A character cut in half decodes to a replacement character.
+  return bytes.length <= maxBytes ? text : bytes.subarray(0, maxBytes - notice.length).toString("utf8").replace(/\ufffd$/, "") + notice;
+}
+
 function truncate(text: string, maxCharacters: number): string {
-  const notice = "... (truncated)";
   return text.length <= maxCharacters ? text : text.slice(0, maxCharacters - notice.length).replace(/[\ud800-\udbff]$/, "") + notice;
 }
 

@@ -568,8 +568,8 @@ Check-pr options:
                             Also send rules classified as confidential
   --github-check <mode>     Publish the result as a check on the head commit (GitHub.com only, for
                             GitHub Actions). advisory: never fails. required: fails on a violation
-                            of an enforceable rule or if the change could not be evaluated. Exits 0
-                            once the check is published, whatever its result.
+                            of an enforceable rule or if the change could not be evaluated. The exit
+                            code follows; advisory exits 0 once the check is published.
 
 Start the daemon with "openmembrane start" before using client commands
 (gate validate and check-pr do not need it).

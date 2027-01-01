@@ -103,6 +103,32 @@ describe("GitHub check content", () => {
     expect(Math.max(...output.annotations.map((annotation) => annotation.message.length))).toBeLessThanOrEqual(4_000);
   });
 
+  it("counts the summary limit in bytes", async () => {
+    const report = await violating();
+    const [finding] = report.evaluation.findings;
+    if (!finding) throw new Error("The fixture has no finding.");
+    const { summary } = createCheckRun(withFindings(report, [{ ...finding, rationale: "\u8a18".repeat(30_000) }]), "advisory").output;
+    expect(Buffer.byteLength(summary)).toBeLessThan(65_535);
+    expect(summary).toMatch(/\u8a18\.\.\. \(truncated\)\n```$/);
+  });
+
+  it("neither shows a file name that looks like a credential nor lets one start a runner command", async () => {
+    const report = await violating();
+    const [finding] = report.evaluation.findings;
+    if (!finding) throw new Error("The fixture has no finding.");
+    const secret = "ghp_" + "a1B2".repeat(9);
+    const run = createCheckRun(withFindings(report, [
+      { ...finding, id: "finding_secret", location: { kind: "line", path: `src/${secret}.ts`, line: 1 } },
+      { ...finding, id: "finding_command", location: { kind: "line", path: "src/##[error]x.ts", line: 1 } },
+    ]), "advisory");
+
+    expect(JSON.stringify(run)).not.toContain(secret);
+    expect(JSON.stringify(run)).not.toContain("##[");
+    expect(run.output.annotations).toEqual([]);
+    expect(run.output.summary).toContain("finding_secret");
+    expect(run.output.summary).toContain("finding_command");
+  });
+
   it.each(["````", "`".repeat(70_000)])("does not let text from the change leave the code block", async (ticks) => {
     const report = await violating();
     const [finding] = report.evaluation.findings;
@@ -175,19 +201,20 @@ describe("publishing a GitHub check", () => {
 describe("check-pr --github-check", () => {
   const command = { command: "check-pr", base: "HEAD", output: "json", githubCheck: "required" } as const;
 
-  it("exits 0 once the check is published, even if it failed, and 1 if it was not", async () => {
+  it("fails the job in required mode only, and in both modes if the check was not published", async () => {
     for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value);
     const stdout = vi.spyOn(process.stdout, "write").mockReturnValue(true);
     vi.spyOn(process.stderr, "write").mockReturnValue(true);
 
     // This repository has no snapshot, which a required check must not treat as a pass.
     const calls = stubGitHub();
-    expect(await runCheckPr(command)).toEqual({ exitCode: 0 });
+    expect(await runCheckPr({ ...command, githubCheck: "advisory" })).toEqual({ exitCode: 0 });
+    expect(await runCheckPr(command)).toEqual({ exitCode: 5 });
     expect(calls.at(-1)?.body).toMatchObject({ conclusion: "failure", output: { title: "Unable to evaluate; this is not a pass" } });
 
     stubGitHub([], () => new Response("", { status: 403 }));
-    expect(await runCheckPr(command)).toMatchObject({ exitCode: 1, error: { code: "GITHUB_CHECK_NOT_PUBLISHED" } });
+    expect(await runCheckPr({ ...command, githubCheck: "advisory" })).toMatchObject({ exitCode: 1, error: { code: "GITHUB_CHECK_NOT_PUBLISHED" } });
     expect(stdout.mock.calls.every(([text]) => (JSON.parse(String(text)) as CheckPrReport).status === "unable_to_evaluate")).toBe(true);
-    expect(stdout).toHaveBeenCalledTimes(2);
+    expect(stdout).toHaveBeenCalledTimes(3);
   }, 30_000);
 });
