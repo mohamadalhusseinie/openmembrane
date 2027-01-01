@@ -1,5 +1,5 @@
 import { resolve } from "node:path";
-import { memoryIdForCandidate, rankMemories, annotateConflicts, SecretDetector, OpenMembraneError, mapPipelineResult, normalizeOpenMembraneError, type Confidence, type DiagnosticSeverity, type IngestionRequest, type IngestionResult, type MemoryCandidate, type MemoryScope, type MemorySearchOptions, type MemoryType, type SecretFinding } from "@openmembrane/core";
+import { memoryIdForCandidate, rankMemories, annotateConflicts, SecretDetector, OpenMembraneError, mapPipelineResult, normalizeOpenMembraneError, type Confidence, type ConflictResolution, type ConflictResult, type MemoryUpdateFields, type MemoryUpdateResolution, type DiagnosticSeverity, type IngestionRequest, type IngestionResult, type MemoryCandidate, type MemoryScope, type MemorySearchOptions, type MemoryType, type SecretFinding } from "@openmembrane/core";
 import type { ExportTarget } from "@openmembrane/exporters";
 import { createId, nowIso } from "@openmembrane/shared";
 import type { CollaborationProposal, MemoryEntry, StageMemory } from "@openmembrane/core";
@@ -103,6 +103,14 @@ export interface ApproveMemoryCandidateInput extends ProjectScopedInput {
   candidateId: string;
 }
 
+export interface ResolveMemoryConflictInput extends ProjectScopedInput {
+  candidateId: string;
+  conflictToken: string;
+  resolution: ConflictResolution;
+  content?: string | undefined;
+  reason?: string | undefined;
+}
+
 export interface RejectMemoryCandidateInput extends ProjectScopedInput {
   candidateId: string;
   reason?: string | undefined;
@@ -138,6 +146,7 @@ export interface UpdateMemoryInput extends ProjectScopedInput {
   type?: MemoryType | undefined;
   scope?: MemoryScope | undefined;
   tags?: string[] | undefined;
+  conflictResolution?: MemoryUpdateResolution | undefined;
 }
 
 export interface ReviewStaleMemoriesInput extends ProjectScopedInput {
@@ -392,6 +401,39 @@ export function createProjectOperations(context: ProjectState) {
         approveCandidateInGitHubMode(context, projectId, input.candidateId)));
     },
 
+    listMemoryConflicts: async (input: ListMemoryCandidatesInput) => {
+      const projectId = resolveProjectId(context, input.projectId);
+      const freshness = new EvidenceFreshnessChecker(context.projectRoot);
+      const items = (await context.conflictService.list(projectId))
+        .filter(({ candidate }) => input.runId === undefined || candidate.source.repository?.runId === input.runId);
+      return Promise.all(items.slice(0, input.limit === null ? undefined : input.limit ?? 50).map(async (item) => ({
+        candidate: await freshness.annotate(item.candidate),
+        conflicts: await annotateConflictingMemories(freshness, item.conflicts),
+        conflictToken: item.conflictToken,
+      })));
+    },
+
+    resolveMemoryConflict: async (input: ResolveMemoryConflictInput) => {
+      const projectId = resolveProjectId(context, input.projectId);
+      return withInferredRelationshipRefresh(context, projectId, async () => {
+        const staging = await githubStaging(context, projectId);
+        const memory = await context.conflictService.resolve(projectId, {
+          candidateId: input.candidateId, conflictToken: input.conflictToken, resolution: input.resolution,
+          ...(input.content === undefined ? {} : { content: input.content }),
+          ...(input.reason === undefined ? {} : { reason: input.reason }),
+        }, {
+          ...staging?.options,
+          beforeChange: () => withdrawQueuedProposals(context, projectId, [input.candidateId]),
+        });
+        return {
+          projectId, candidateId: input.candidateId, resolution: input.resolution,
+          ...(memory === undefined ? {} : {
+            memory: await new EvidenceFreshnessChecker(context.projectRoot).annotate(await publishStaged(context, projectId, memory, staging)),
+          }),
+        };
+      });
+    },
+
     rejectMemoryCandidate: async (input: RejectMemoryCandidateInput) => {
       const projectId = resolveProjectId(context, input.projectId);
       return withInferredRelationshipRefresh(context, projectId, async () => {
@@ -465,7 +507,7 @@ export function createProjectOperations(context: ProjectState) {
           entityId: input.memoryId,
           createdAt: nowIso(),
           details: {
-            reason: input.reason ?? "Superseded via tool.",
+            reason: new SecretDetector().redactForAudit(input.reason ?? "Superseded via tool."),
             replacementId: input.replacementId
           }
         });
@@ -477,21 +519,26 @@ export function createProjectOperations(context: ProjectState) {
       const projectId = resolveProjectId(context, input.projectId);
       return withInferredRelationshipRefresh(context, projectId, async () => {
         if (await isGitHubTeamMode(context, projectId)) {
-          const { updated } = await context.updateService.preview(projectId, input.memoryId, {
-            content: input.content,
-            type: input.type,
-            scope: input.scope,
-            tags: input.tags,
-          });
-          return { ...updated, ...await context.githubTeamService.updateProposal(input.memoryId, updated) };
+          const { existing, updated, conflicts } = await context.updateService.prepare(projectId, input.memoryId, updateFields(input), input.conflictResolution);
+          const removals = input.conflictResolution?.resolution === "replace_existing" ? conflicts.map(({ memory }) => memory.id) : [];
+          if (input.conflictResolution !== undefined) {
+            await context.updateService.recordResolution(projectId, input.memoryId, input.conflictResolution, conflicts);
+          }
+          return { ...updated, ...await context.githubTeamService.updateProposal(existing, updated, removals) };
         }
-        return new EvidenceFreshnessChecker(context.projectRoot).annotate(await context.updateService.update(projectId, input.memoryId, {
-          content: input.content,
-          type: input.type,
-          scope: input.scope,
-          tags: input.tags
-        }));
+        return new EvidenceFreshnessChecker(context.projectRoot).annotate(await context.updateService.update(
+          projectId, input.memoryId, updateFields(input), input.conflictResolution));
       });
+    },
+
+    previewMemoryUpdate: async (input: Omit<UpdateMemoryInput, "conflictResolution">) => {
+      const projectId = resolveProjectId(context, input.projectId);
+      const { conflicts, conflictToken } = await context.updateService.preview(projectId, input.memoryId, updateFields(input));
+      return {
+        projectId, memoryId: input.memoryId,
+        conflicts: await annotateConflictingMemories(new EvidenceFreshnessChecker(context.projectRoot), conflicts),
+        ...(conflictToken === undefined ? {} : { conflictToken }),
+      };
     },
 
     listAuditLog: async (input: ListAuditLogInput) => {
@@ -529,7 +576,7 @@ export function createProjectOperations(context: ProjectState) {
           try {
             approved.push(await approveCandidateInGitHubMode(context, projectId, candidate.id));
           } catch (error) {
-            if (error instanceof OpenMembraneError && (error.code === "CANDIDATE_NOT_FOUND" || error.code === "SECRET_CANDIDATE" || error.code === "REPOSITORY_CONFLICT")) {
+            if (error instanceof OpenMembraneError && (error.code === "CANDIDATE_NOT_FOUND" || error.code === "SECRET_CANDIDATE" || error.code === "MEMORY_CONFLICT")) {
               skipped.push({ candidateId: candidate.id, reason: error.safeMessage });
             } else {
               throw error;
@@ -622,6 +669,14 @@ export function createProjectOperations(context: ProjectState) {
   };
 }
 
+function updateFields({ content, type, scope, tags }: UpdateMemoryInput): MemoryUpdateFields {
+  return { content, type, scope, tags };
+}
+
+async function annotateConflictingMemories(freshness: EvidenceFreshnessChecker, conflicts: readonly ConflictResult[]) {
+  return Promise.all(conflicts.map(async ({ memory, kind }) => ({ memory: await freshness.annotate(memory), kind })));
+}
+
 type GitHubModeIngestionResult = IngestionResult & {
   proposalCount?: number;
   proposals?: Array<{ memoryId: string; state: string; nextAttemptAt?: string }>;
@@ -649,7 +704,15 @@ async function approveCandidateInGitHubMode(
   candidateId: string,
 ): Promise<MemoryEntry | (MemoryEntry & PublishAcceptedMemoryResult)> {
   const staging = await githubStaging(context, projectId);
-  const memory = await context.approvalService.approve(projectId, candidateId, staging?.options);
+  return publishStaged(context, projectId, await context.approvalService.approve(projectId, candidateId, staging?.options), staging);
+}
+
+async function publishStaged(
+  context: OpenMembraneMcpContext,
+  projectId: string,
+  memory: MemoryEntry,
+  staging: GitHubStaging | undefined,
+): Promise<MemoryEntry | (MemoryEntry & PublishAcceptedMemoryResult)> {
   // A duplicate of an active memory is not staged.
   const staged = staging?.accepted[0];
   if (staged === undefined) return memory;
@@ -670,7 +733,7 @@ async function withdrawQueuedProposals(context: OpenMembraneMcpContext, projectI
 }
 
 interface GitHubStaging {
-  options: { preserveExistingConflicts: true; stage: StageMemory };
+  options: { stage: StageMemory };
   accepted: Array<{ memory: MemoryEntry; removals: string[]; recorded: boolean }>;
 }
 
@@ -684,7 +747,6 @@ async function githubStaging(context: OpenMembraneMcpContext, projectId: string)
   return {
     accepted,
     options: {
-      preserveExistingConflicts: true,
       stage: async (memory, removals) => {
         accepted.push({ memory, removals, recorded: await context.githubTeamService.recordAcceptedMemory(memory, removals) });
       },

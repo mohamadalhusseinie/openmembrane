@@ -87,6 +87,8 @@ export interface ProposalRetryState {
   acceptedAt?: string;
   /** Commits with the accepted content, one per attempt, saved before each push. A merged pull request that lists one contained it. */
   commits?: string[];
+  /** The content was pushed and only the description of the pull request is missing, so a retry leaves the branch alone. */
+  descriptionPending?: boolean;
 }
 
 export interface CollaborationProposal {
@@ -94,6 +96,14 @@ export interface CollaborationProposal {
   memory: SharedMemoryEntry;
   operation?: "upsert" | "remove";
   removalMemoryIds?: string[];
+  /** Content hashes, by memory ID, of the versions whose removal was decided. Another shared version is not removed. */
+  removalHashes?: Record<string, string>;
+  /** Memories that stay because their shared version was not the one whose removal was decided. */
+  skippedRemovalIds?: string[];
+  /** Content hashes of the versions that an edit was based on. Another shared version is not overwritten. */
+  baseHashes?: string[];
+  /** The edited memory came from the default branch. If it is missing there now, the team removed it. */
+  baseShared?: boolean;
   state: ProposalState;
   review?: CollaborationReview;
   retry: ProposalRetryState;

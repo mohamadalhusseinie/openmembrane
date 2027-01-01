@@ -1,5 +1,4 @@
 import { normalizeMemoryContent } from "./Deduplicator";
-import type { MemoryCandidate } from "../types/MemoryCandidate";
 import type { MemoryEntry } from "../types/MemoryEntry";
 
 export const conflictKinds = ["version_mismatch", "alternative", "negation"] as const;
@@ -15,14 +14,14 @@ export interface ConflictAnnotation {
   readonly kind: ConflictKind;
 }
 
-interface Comparable {
+export interface Comparable {
   readonly projectId: string;
   readonly scope: string;
   readonly content: string;
 }
 
 export class ConflictDetector {
-  findConflicts(candidate: MemoryCandidate, existing: MemoryEntry[]): ConflictResult[] {
+  findConflicts(candidate: Comparable, existing: readonly MemoryEntry[]): ConflictResult[] {
     const candidateTokens = importantTokens(candidate.content);
     const candidateNegated = hasNegation(candidate.content);
     const results: ConflictResult[] = [];
@@ -35,6 +34,10 @@ export class ConflictDetector {
     }
 
     return results;
+  }
+
+  contradicts(left: Comparable, right: Comparable): boolean {
+    return detectConflictKind(left, importantTokens(left.content), hasNegation(left.content), right) !== undefined;
   }
 
   /**

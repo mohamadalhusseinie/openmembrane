@@ -13,6 +13,8 @@ import {
   getRelevantContextSchema,
   rememberSchema,
   listMemoryCandidatesSchema,
+  listMemoryConflictsSchema,
+  resolveMemoryConflictSchema,
   rejectMemoryCandidateSchema,
   searchMemorySchema
 } from "./tools/schemas";
@@ -80,11 +82,31 @@ export function createOpenMembraneMcpServer(context: OpenMembraneMcpContext): Mc
     "approve_memory_candidate",
     {
       title: "Approve Memory Candidate",
-      description: "Approve a pending candidate and persist it as local project memory.",
+      description: "Approve a pending candidate and persist it as project memory. A candidate that contradicts a saved memory is refused; use list_memory_conflicts.",
       inputSchema: approveMemoryCandidateSchema
     },
     async (input) =>
       safeJsonResult("approve_memory_candidate", () => handlers.approveMemoryCandidate(input), tracker)
+  );
+
+  server.registerTool(
+    "list_memory_conflicts",
+    {
+      title: "List Memory Conflicts",
+      description: "List pending candidates that contradict saved memories, each with the memories in question. Show the developer both sides before anything is resolved. Leaving a conflict unresolved is safe: the saved memory stays in use.",
+      inputSchema: listMemoryConflictsSchema
+    },
+    async (input) => safeJsonResult("list_memory_conflicts", () => handlers.listMemoryConflicts(input), tracker)
+  );
+
+  server.registerTool(
+    "resolve_memory_conflict",
+    {
+      title: "Resolve Memory Conflict",
+      description: "Carry out the developer's decision on one conflict from list_memory_conflicts. Call this only after the developer has seen both sides and chosen; never choose for them.",
+      inputSchema: resolveMemoryConflictSchema
+    },
+    async (input) => safeJsonResult("resolve_memory_conflict", () => handlers.resolveMemoryConflict(input), tracker)
   );
 
   server.registerTool(

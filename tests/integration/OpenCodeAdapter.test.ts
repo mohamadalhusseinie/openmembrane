@@ -46,6 +46,10 @@ describe("OpenCode adapter through the real daemon", () => {
     expect((await client.listMemories()).map((memory) => memory.content)).toEqual([text]);
     text = "This project uses Angular for frontend components.";
     await hooks.event?.({ event: { type: "session.idle", properties: { sessionID: "ses_B" } } });
+    const [conflict] = await client.listMemoryConflicts({});
+    await client.resolveMemoryConflict({
+      candidateId: conflict!.candidate.id, conflictToken: conflict!.conflictToken, resolution: "replace_existing",
+    });
     expect((await client.listMemories()).map((memory) => memory.content)).toEqual([text]);
     text = "This project uses React for frontend components.";
     await hooks.event?.({ event: { type: "session.idle", properties: { sessionID: "ses_A" } } });

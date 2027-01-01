@@ -230,17 +230,12 @@ files) and adds a response-only `evidenceFreshness` of `unchanged`, `changed`,
 `missing` or `unavailable`. Freshness is never persisted. Both this checker and
 the scanner's working-tree reads allocate at most the size cap plus one byte,
 so a file growing after its size check cannot force an unbounded read.
-Approval recomputes conflicts against current active memory: a repository
-proposal is blocked only while a conflict still exists, and recorded links
-resolved by later edits are neither superseded locally nor sent as GitHub Team
-removals.
 User-rejected repository evidence has a durable disposition fingerprint over
 the snapshot, location, evidence hash and content, so replaying the same
 evidence does not resurrect it while changed file contents at the same
 location are proposed again.
-Approval rechecks repository proposals against active memories and blocks
-unresolved conflicts; bulk approval reports and skips them rather than
-superseding existing knowledge without a separate resolution.
+Proposals that contradict active memory need an explicit decision, like every
+other candidate; see [Contradictions](#contradictions).
 
 Each run receives a durable run ID, which lets the review UI filter its pending
 proposals separately from the ordinary candidate queue. The service supports
@@ -303,7 +298,7 @@ Each extracted candidate should include:
 - `updatedAt`
 - `rejectionReason` (optional) — set when the candidate is rejected; describes why
 - `duplicateOf` (optional) — ID of the existing memory this candidate duplicates
-- `conflictWith` (optional) — IDs of existing memories this candidate conflicts with
+- `conflictWith` (optional) — IDs of memories this candidate contradicted when it was queued. Review recomputes them
 
 Memory types:
 
@@ -390,7 +385,7 @@ Ask approval for:
 - workflow rules
 - broad coding conventions
 - memory that may affect many future AI outputs
-- memory that conflicts with existing memory
+- memory that contradicts existing memory (always, whatever its type or confidence)
 
 Reject:
 
@@ -417,14 +412,84 @@ Reject:
 2. Blocks if the candidate is classified as `secret` sensitivity.
 3. Runs `SecretDetector.containsSecret()` on the content as a safety net.
 4. Checks for duplicates via `Deduplicator.findDuplicate()`.
-5. Converts the candidate to a `MemoryEntry` via `memoryEntryFromCandidate()`.
-6. Saves the entry, removes the candidate from pending, and logs a `memory_saved` audit event.
-7. If the candidate had `conflictWith` entries, supersedes those conflicting memories.
+5. Refuses with `MEMORY_CONFLICT` if the candidate contradicts an active memory.
+6. Converts the candidate to a `MemoryEntry` via `memoryEntryFromCandidate()`.
+7. Saves the entry, removes the candidate from pending, and logs a `memory_saved` audit event.
+
+Approval never retires another memory. That needs a decision on the
+contradiction.
 
 **Reject** (`reject(projectId, candidateId, reason?)`):
 
 1. Finds the pending candidate by ID.
-2. Removes the candidate and logs a `candidate_rejected` audit event.
+2. Removes the candidate and logs a `candidate_rejected` audit event. Secrets in
+   the reason are redacted first.
+
+## Contradictions
+
+`ConflictDetector` compares a text with the active memories of the project
+that have the same scope, or where either side is `global`. It knows a few sets of
+alternatives (Angular, React, Vue, and Svelte; npm, pnpm, Yarn, and Bun; tabs and
+spaces; Docker and bare metal; runtime environment and compile time), different
+Node.js versions, and a negated version of a similar statement. Other
+contradictions are not recognized. A match is a reason to ask, not proof that one
+side is wrong.
+
+The pipeline queues a contradicting candidate for review even if its type and
+confidence would allow saving it automatically or reject it, and it does not treat a nearly
+identical text as a duplicate when it contradicts the saved one. The saved
+memory stays active meanwhile.
+
+`MemoryConflictService` lists these candidates and applies one decision:
+
+| Resolution | New candidate | Contradicted memories |
+| --- | --- | --- |
+| `keep_existing` | Rejected, with an optional reason | Unchanged |
+| `replace_existing` | Saved | Superseded |
+| `merge` | Saved with the supplied `content` | Superseded |
+| `keep_both` | Saved | Unchanged |
+
+If an earlier decision saved the candidate but could
+not finish, `keep_existing` is refused: repeat the earlier decision, then edit or
+remove the saved memory if needed.
+
+There is no operation for deferring: a candidate without a decision stays
+pending and listed.
+
+- **Decisions apply to what was shown.** Each listed contradiction carries a
+  `conflictToken` over the candidate and the contradicted memories, including
+  everything a reviewer can change, such as tags and reason. If either changed in the meantime, the decision is refused and has to be made again.
+- **Safety checks still apply.** Candidates classified as secret can only be
+  rejected. Merged text passes the same secret, policy, and duplicate checks as
+  an edited proposal, keeps the highest sensitivity of all sides, and is refused
+  if it contradicts yet another memory. An existing memory takes the place of the
+  accepted text only if it says exactly the same and is at least as sensitive.
+- **Bulk approval skips contradictions** and reports them.
+- **Every decision is audited** as `conflict_resolved`, next to the usual
+  `memory_saved`, `candidate_rejected`, and `memory_superseded` events. It is
+  recorded before anything is saved, superseded, or proposed to a team, so if
+  recording fails, the decision can be repeated. The event also marks the
+  original proposal as handled: processing the same session again does not bring
+  it back after a merge.
+
+If a merge is interrupted, the candidate stays pending with the merged text, and
+stays listed until every memory it replaces is superseded, also if the candidate
+is edited meanwhile. If the memory that an interrupted decision saved was edited
+or superseded since, that change wins: repeating the decision is refused with `MEMORY_CONFLICT`.
+Edit or supersede the saved memories directly, then reject the candidate.
+
+Editing a saved memory (`updateMemory`) runs the same check. Contradictions that
+were there before are asked about again only if the edit changes the text, or if
+an interrupted replacement left them behind. Such an edit is refused with
+`MEMORY_CONFLICT` unless it carries `replace_existing` or `keep_both` with the
+token from `previewMemoryUpdate`. To keep the other memory, do not save the edit;
+to merge, save different content.
+
+In GitHub Team mode, accepted text becomes a pull request, and replaced memories
+are proposed for removal in the same pull request. They stay active until it is
+merged. Edits and removals apply only to the version you saw; see
+[Proposals](github-team-reference.md#proposals). Listing contradictions reads
+local state only; teammates' changes are imported by normal retrieval.
 
 ## Memory Policy
 
@@ -448,6 +513,7 @@ Audit event types:
 - `candidate_rejected`
 - `candidate_updated` (a pending repository proposal was edited before review)
 - `memory_superseded`
+- `conflict_resolved` (a decision on a contradiction: `resolution`, `conflicts`, `candidateId`, `memoryId`)
 - `memory_updated`
 
 Each `AuditEvent` includes `id`, `projectId`, `type`, `entityId` (optional), `createdAt`, and `details` (optional).
@@ -472,8 +538,10 @@ Current tools:
 - `list_memory_candidates`
 - `approve_memory_candidate`
 - `reject_memory_candidate`
+- `list_memory_conflicts`
+- `resolve_memory_conflict`
 
-Exactly seven tools are registered. Maintenance and transcript ingestion stay
+Exactly nine tools are registered. Maintenance and transcript ingestion stay
 on daemon endpoints and the CLI/review UI, not in every AI session's tool
 descriptions. See [MCP migration](mcp-migration.md) for replacements.
 

@@ -1,9 +1,9 @@
 import { isAbsolute } from "node:path";
 import { z } from "zod";
 import {
-  bootstrapOutcomes, bootstrapRunStates, bootstrapStates, collaborationEventTypes, collaborationModes, collaborationReviewProviders, confidenceValues, conflictKinds,
+  bootstrapOutcomes, bootstrapRunStates, bootstrapStates, collaborationEventTypes, collaborationModes, collaborationReviewProviders, confidenceValues, conflictKinds, conflictResolutions,
   diagnosticSeverities, entityKinds, evidenceFreshnessStates, knowledgeFeedbackKinds, knowledgeGateChanges, knowledgeGateLevels,
-  knowledgeGateRuleStatuses, knowledgeGateRuleTypes, MAX_SUMMARY_LENGTH, MAX_TRANSCRIPT_LENGTH, maxAssertionListEntries, memoryScopes,
+  knowledgeGateRuleStatuses, knowledgeGateRuleTypes, MAX_SUMMARY_LENGTH, MAX_TRANSCRIPT_LENGTH, maxAssertionListEntries, memoryScopes, memoryUpdateResolutions,
   memoryStatuses, memoryTypes, proposalStates, recommendedActions, relationshipOrigins, relationshipStatuses,
   relationshipTypes, retryStatuses, sensitivityValues,
 } from "@openmembrane/core";
@@ -157,7 +157,8 @@ export const collaborationConfigSchema = z.object({
 });
 export const collaborationProposalSchema = z.object({
   projectId: text, memory: sharedMemoryEntrySchema, operation: z.enum(["upsert", "remove"]).optional(),
-  removalMemoryIds: z.array(text).optional(), state: z.enum(proposalStates),
+  removalMemoryIds: z.array(text).optional(), removalHashes: z.record(text, text).optional(),
+  skippedRemovalIds: z.array(text).optional(), baseHashes: z.array(text).optional(), baseShared: z.boolean().optional(), state: z.enum(proposalStates),
   review: z.object({
     provider: z.enum(collaborationReviewProviders), id: text, url: text, branch: text,
     mergedAt: text.optional(), mergedCommit: text.optional(), closedAt: text.optional(), closedBy: text.optional(),
@@ -165,7 +166,7 @@ export const collaborationProposalSchema = z.object({
   retry: z.object({
     status: z.enum(retryStatuses), attempts: count, lastAttemptAt: text.optional(),
     nextAttemptAt: text.optional(), failureCode: text.optional(), branch: text.optional(), acceptedAt: text.optional(),
-    commits: z.array(text).optional(),
+    commits: z.array(text).optional(), descriptionPending: z.boolean().optional(),
   }),
   createdAt: text, updatedAt: text,
 });
@@ -173,7 +174,7 @@ const publicationShapes = [
   { kind: z.literal("published"), proposal: collaborationProposalSchema },
   { kind: z.literal("retry_scheduled"), code: z.literal("GITHUB_PUBLICATION_FAILED"), nextAttemptAt: text },
   { kind: z.literal("retry_deferred"), nextAttemptAt: text },
-  { kind: z.literal("rejected"), code: z.enum(["GITHUB_TEAM_NOT_CONFIGURED", "GITHUB_MEMORY_INVALID"]), message: text },
+  { kind: z.literal("rejected"), code: z.enum(["GITHUB_TEAM_NOT_CONFIGURED", "GITHUB_MEMORY_INVALID", "GITHUB_PROPOSAL_REJECTED"]), message: text },
 ] as const;
 export const memoryMutationResponseSchema = z.union([
   memoryEntrySchema.extend(publicationShapes[0]).strict(),
@@ -253,6 +254,25 @@ export const candidatesRequestSchema = projectRequestSchema.extend({ limit: limi
 export const candidatesResponseSchema = z.array(memoryCandidateSchema);
 export const approveCandidateRequestSchema = projectRequestSchema.extend({ candidateId: text });
 export const approveCandidateResponseSchema = memoryMutationResponseSchema;
+const conflictingMemorySchema = z.object({ memory: memoryEntrySchema, kind: z.enum(conflictKinds) });
+export const memoryConflictsRequestSchema = candidatesRequestSchema;
+export const memoryConflictsResponseSchema = z.array(z.object({
+  candidate: memoryCandidateSchema, conflicts: z.array(conflictingMemorySchema), conflictToken: text,
+}));
+const resolveMemoryConflictFields = approveCandidateRequestSchema.extend({
+  conflictToken: text, resolution: z.enum(conflictResolutions), content: text.optional(), reason: text.optional(),
+});
+const hasMergedContent = (input: { resolution: string; content?: string | undefined }): boolean =>
+  (input.resolution === "merge") === (input.content !== undefined);
+const mergedContentProblem = "Provide the merged content for a merge, and only for a merge.";
+export const resolveMemoryConflictRequestSchema = resolveMemoryConflictFields.refine(hasMergedContent, mergedContentProblem);
+// Derived before refining for the same reason as updateMemoryCandidateInputSchema.
+export const resolveMemoryConflictInputSchema = resolveMemoryConflictFields
+  .omit({ projectRoot: true, projectId: true, storageDir: true, storageBackend: true, candidateId: true })
+  .refine(hasMergedContent, mergedContentProblem);
+export const resolveMemoryConflictResponseSchema = z.object({
+  projectId: text, candidateId: text, resolution: z.enum(conflictResolutions), memory: memoryMutationResponseSchema.optional(),
+});
 export const rejectCandidateRequestSchema = approveCandidateRequestSchema.extend({ reason: text.optional() });
 export const rejectCandidateResponseSchema = z.object({ projectId: text, candidateId: text, rejected: z.literal(true) });
 export const approveAllRequestSchema = projectRequestSchema.extend({ runId: text.optional() });
@@ -275,9 +295,15 @@ export const updateMemoryCandidateInputSchema = updateMemoryCandidateFields
   .omit({ projectRoot: true, projectId: true, storageDir: true, storageBackend: true, candidateId: true })
   .refine(hasCandidateEdit, "Provide at least one proposal field to update.");
 export const rejectAllResponseSchema = z.object({ projectId: text, rejectedCount: count });
-export const updateMemoryRequestSchema = projectRequestSchema.extend({
+export const previewMemoryUpdateRequestSchema = projectRequestSchema.extend({
   memoryId: text, content: text.optional(), type: z.enum(memoryTypes).optional(),
   scope: z.enum(memoryScopes).optional(), tags: z.array(text).optional(),
+});
+export const previewMemoryUpdateResponseSchema = z.object({
+  projectId: text, memoryId: text, conflicts: z.array(conflictingMemorySchema), conflictToken: text.optional(),
+});
+export const updateMemoryRequestSchema = previewMemoryUpdateRequestSchema.extend({
+  conflictResolution: z.object({ resolution: z.enum(memoryUpdateResolutions), conflictToken: text }).optional(),
 });
 export const updateMemoryResponseSchema = memoryMutationResponseSchema;
 export const supersedeMemoryRequestSchema = projectRequestSchema.extend({
@@ -353,7 +379,7 @@ export const auditEventSchema = z.object({
   id: text, projectId: text,
   type: z.enum([
     "session_ingested", "candidate_extracted", "memory_saved", "candidate_queued", "candidate_rejected", "candidate_updated",
-    "memory_superseded", "memory_proposed", "memory_updated", "relationship_created", "relationship_removed",
+    "memory_superseded", "memory_proposed", "memory_updated", "conflict_resolved", "relationship_created", "relationship_removed",
   ] satisfies [AuditEvent["type"], ...AuditEvent["type"][]]),
   entityId: text.optional(), createdAt: text, details: z.record(z.string(), z.unknown()).optional(),
 });
@@ -370,7 +396,7 @@ export const knowledgeGraphNodeSchema = z.object({
   severity: z.enum(diagnosticSeverities).optional(),
   eventType: z.enum([
     "session_ingested", "candidate_extracted", "memory_saved", "candidate_queued", "candidate_rejected", "candidate_updated",
-    "memory_superseded", "memory_proposed", "memory_updated", "relationship_created", "relationship_removed",
+    "memory_superseded", "memory_proposed", "memory_updated", "conflict_resolved", "relationship_created", "relationship_removed",
   ] satisfies [AuditEvent["type"], ...AuditEvent["type"][]]).optional(),
   sourceTool: z.string().max(100).optional(), sourceExcerpt: z.string().max(280).optional(),
   tags: z.array(z.string().min(1).max(200)).max(32).optional(),

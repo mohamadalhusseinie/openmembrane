@@ -62,8 +62,8 @@ class ExpectedCommandRunner {
         (command.args[3]?.endsWith(":.openmembrane/manifest.json") || command.args[3]?.endsWith(":.openmembrane/project.json"))) {
         return { exitCode: 1, stdout: "", stderr: "path does not exist" };
       }
-      // By default, an open proposal already contains the default branch, and nothing is left to clean up.
-      if (command.executable === "git" && ["clean", "read-tree", "update-ref", "merge-base"].includes(command.args[2] ?? "")) return success();
+      // By default, an open proposal already contains the default branch, has no changes by reviewers, and nothing is left to clean up.
+      if (command.executable === "git" && ["clean", "read-tree", "update-ref", "merge-base", "log"].includes(command.args[2] ?? "")) return success();
       throw new Error(`Unexpected command: ${command.executable} ${command.args.join(" ")}`);
     }
     return result;
@@ -885,7 +885,7 @@ describe("GitHubTeamService proposal publication", () => {
       review: { ...existingOpenProposal().review!, mergedAt: "2026-09-12T12:05:00.000Z", mergedCommit: mergeCommit },
     });
 
-    await expect(service.updateProposal("mem_1", acceptedMemory({ content: "Use updated standalone components." }))).resolves.toMatchObject({
+    await expect(service.updateProposal(acceptedMemory(), acceptedMemory({ content: "Use updated standalone components." }))).resolves.toMatchObject({
       kind: "published",
       proposal: { review: { id: "1", branch: "openmembrane/memory-update/mem_1/2026-09-12T12-00-00-000Z" } },
     });
@@ -913,7 +913,7 @@ describe("GitHubTeamService proposal publication", () => {
       retry: { status: "scheduled", attempts: 1, nextAttemptAt: "2026-09-12T11:00:00.000Z" },
     });
 
-    await expect(service.updateProposal("mem_1", acceptedMemory())).resolves.toMatchObject({
+    await expect(service.updateProposal(acceptedMemory(), acceptedMemory())).resolves.toMatchObject({
       kind: "published",
       proposal: { review: { url: "https://github.example.test/team/project-memory/pull/1" } },
     });
@@ -953,7 +953,7 @@ describe("GitHubTeamService proposal publication", () => {
     await collaborationStore.saveProjectConfig(githubProjectConfig(storageDir));
     await collaborationStore.saveProposal({ ...existingOpenProposal(), state: "rejected" });
 
-    await expect(service.updateProposal("mem_1", acceptedMemory({ content: "Use signals." }))).resolves.toMatchObject({ kind: "retry_scheduled" });
+    await expect(service.updateProposal(acceptedMemory(), acceptedMemory({ content: "Use signals." }))).resolves.toMatchObject({ kind: "retry_scheduled" });
     const branch = (await collaborationStore.getProposal("project-a", "mem_1"))?.retry.branch;
     expect(branch).toContain("openmembrane/memory-update/mem_1/");
 
@@ -1048,7 +1048,7 @@ describe("GitHubTeamService proposal publication", () => {
     await collaborationStore.saveProjectConfig(githubProjectConfig(storageDir));
     await collaborationStore.saveProposal(existingOpenProposal());
 
-    await expect(service.updateProposal("mem_1", acceptedMemory())).resolves.toMatchObject({
+    await expect(service.updateProposal(acceptedMemory(), acceptedMemory())).resolves.toMatchObject({
       kind: "published",
       proposal: { review: { id: "1" } },
     });
@@ -1083,7 +1083,7 @@ describe("GitHubTeamService proposal publication", () => {
     }, undefined, () => now);
     await collaborationStore.saveProjectConfig(githubProjectConfig(storageDir));
     await collaborationStore.saveProposal(existingOpenProposal());
-    await expect(service.updateProposal("mem_1", acceptedMemory({ content: "Use signals." }))).resolves.toMatchObject({ kind: "retry_scheduled" });
+    await expect(service.updateProposal(acceptedMemory(), acceptedMemory({ content: "Use signals." }))).resolves.toMatchObject({ kind: "retry_scheduled" });
     now = "2026-09-12T13:00:00.000Z";
     await service.retryEligiblePublications("project-a");
 
@@ -1110,7 +1110,7 @@ describe("GitHubTeamService proposal publication", () => {
     }), undefined, () => now);
     await collaborationStore.saveProjectConfig(githubProjectConfig(storageDir));
     await collaborationStore.saveProposal(existingOpenProposal());
-    await service.updateProposal("mem_1", acceptedMemory({ content: "Use signals." }));
+    await service.updateProposal(acceptedMemory(), acceptedMemory({ content: "Use signals." }));
     readable = true;
     const appendEvent = collaborationStore.appendEvent.bind(collaborationStore);
     const failing = vi.spyOn(collaborationStore, "appendEvent").mockImplementation(async (event) => {
@@ -1144,11 +1144,11 @@ describe("GitHubTeamService proposal publication", () => {
     }), undefined, () => now);
     await collaborationStore.saveProjectConfig(githubProjectConfig(storageDir));
     await collaborationStore.saveProposal(existingOpenProposal());
-    await service.updateProposal("mem_1", acceptedMemory({ content: "Use signals." }));
+    await service.updateProposal(acceptedMemory(), acceptedMemory({ content: "Use signals." }));
     const scheduled = await collaborationStore.getProposal("project-a", "mem_1");
 
     now = "2026-09-12T12:11:00.000Z";
-    await expect(service.updateProposal("mem_1", acceptedMemory({ content: "Use computed signals." }))).resolves.toEqual({
+    await expect(service.updateProposal(acceptedMemory(), acceptedMemory({ content: "Use computed signals." }))).resolves.toEqual({
       kind: "retry_deferred", nextAttemptAt: scheduled?.retry.nextAttemptAt,
     });
     await expect(collaborationStore.getProposal("project-a", "mem_1")).resolves.toMatchObject({
@@ -1228,7 +1228,7 @@ describe("GitHubTeamService proposal publication", () => {
     }), undefined, () => now);
     await collaborationStore.saveProjectConfig(githubProjectConfig(storageDir));
     await collaborationStore.saveProposal(existingOpenProposal());
-    await service.updateProposal("mem_1", acceptedMemory({ content: "Use signals." }));
+    await service.updateProposal(acceptedMemory(), acceptedMemory({ content: "Use signals." }));
     readable = true;
     now = "2026-09-12T13:00:00.000Z";
     const failing = vi.spyOn(collaborationStore, "appendEvent").mockRejectedValue(new Error("locked"));
@@ -1342,7 +1342,7 @@ describe("GitHubTeamService proposal publication", () => {
       updatedAt: configuredAt,
     });
 
-    await expect(service.updateProposal("mem_1", acceptedMemory())).resolves.toMatchObject({
+    await expect(service.updateProposal(acceptedMemory(), acceptedMemory())).resolves.toMatchObject({
       kind: "published",
       proposal: {
         state: "proposed",
@@ -1366,7 +1366,7 @@ describe("GitHubTeamService proposal publication", () => {
       kind: "published",
       proposal: { review: { id: "42" } },
     });
-    await expect(service.updateProposal("mem_1", acceptedMemory({ content: "Use updated standalone components." }))).resolves.toMatchObject({
+    await expect(service.updateProposal(acceptedMemory(), acceptedMemory({ content: "Use updated standalone components." }))).resolves.toMatchObject({
       kind: "published",
       proposal: { review: { id: "42" }, memory: { content: "Use updated standalone components." } },
     });
@@ -1398,7 +1398,7 @@ describe("GitHubTeamService proposal publication", () => {
     await collaborationStore.saveProjectConfig(githubProjectConfig(storageDir));
     await collaborationStore.saveProposal(existingOpenProposal());
 
-    await expect(service.updateProposal("mem_1", acceptedMemory())).resolves.toMatchObject({
+    await expect(service.updateProposal(acceptedMemory(), acceptedMemory())).resolves.toMatchObject({
       kind: "published",
       proposal: { review: { id: "42", branch: "openmembrane/memory/mem_1" } },
     });
@@ -1420,7 +1420,7 @@ describe("GitHubTeamService proposal publication", () => {
     await collaborationStore.saveProjectConfig(githubProjectConfig(storageDir));
     await collaborationStore.saveProposal(existingOpenProposal());
 
-    await expect(service.updateProposal("mem_1", acceptedMemory())).resolves.toMatchObject({ kind: "retry_scheduled" });
+    await expect(service.updateProposal(acceptedMemory(), acceptedMemory())).resolves.toMatchObject({ kind: "retry_scheduled" });
     await expect(collaborationStore.getProposal("project-a", "mem_1")).resolves.toMatchObject({
       state: "sync_failed",
       memory: { content: acceptedMemory().content },
@@ -2201,7 +2201,7 @@ describe("GitHubTeamService refreshBeforeRetrieval", () => {
     expect(duringCreation).toMatchObject({ state: "sync_failed", retry: { attempts: 1, commits: ["c0ffee2"] } });
     await expect(collaborationStore.getProposal("project-a", "mem_1")).resolves.toMatchObject({ retry: { commits: ["c0ffee2"] } });
 
-    await service.updateProposal("mem_1", acceptedMemory({ content: "Use signals." }));
+    await service.updateProposal(acceptedMemory(), acceptedMemory({ content: "Use signals." }));
     expect((await collaborationStore.getProposal("project-a", "mem_1"))?.retry).not.toHaveProperty("commits");
   });
 
@@ -2737,7 +2737,7 @@ describe("GitHubTeamService refreshBeforeRetrieval", () => {
     await expect(collaborationStore.getProposal("project-a", "mem_1")).resolves.toMatchObject({ state: "active" });
 
     mergedAs = undefined;
-    await expect(service.updateProposal("mem_1", acceptedMemory({ content: "Use signals." }))).resolves.toMatchObject({ kind: "published" });
+    await expect(service.updateProposal(acceptedMemory(), acceptedMemory({ content: "Use signals." }))).resolves.toMatchObject({ kind: "published" });
 
     // GitHub reports the merge, but it happened after the default branch was fetched.
     mergedAs = await branchTip();
@@ -2750,7 +2750,7 @@ describe("GitHubTeamService refreshBeforeRetrieval", () => {
     await expect(memoryStore.findById("project-a", "mem_1")).resolves.toMatchObject({ content: "Use signals." });
 
     mergedAs = undefined;
-    await expect(service.updateProposal("mem_1", acceptedMemory({ content: "Use stores." }))).resolves.toMatchObject({ kind: "published" });
+    await expect(service.updateProposal(acceptedMemory({ content: "Use signals." }), acceptedMemory({ content: "Use stores." }))).resolves.toMatchObject({ kind: "published" });
     closed = true;
     await service.refreshBeforeRetrieval("project-a");
     const rejected = await collaborationStore.getProposal("project-a", "mem_1");
@@ -2758,7 +2758,7 @@ describe("GitHubTeamService refreshBeforeRetrieval", () => {
     await service.refreshBeforeRetrieval("project-a");
     expect(pullRequests).toBe(3);
 
-    const proposedAgain = await service.updateProposal("mem_1", acceptedMemory({ content: "Use stores." }));
+    const proposedAgain = await service.updateProposal(acceptedMemory({ content: "Use signals." }), acceptedMemory({ content: "Use stores." }));
     expect(proposedAgain).toMatchObject({ kind: "published", proposal: { state: "proposed", review: { id: "4" } } });
     if (proposedAgain.kind !== "published") return;
     expect(proposedAgain.proposal.review).not.toHaveProperty("closedAt");

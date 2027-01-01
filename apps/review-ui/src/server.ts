@@ -96,13 +96,16 @@ export function createReviewServer(ctx: ReviewUiContext, options: ReviewServerOp
   router.get("/api/memories/stale", memoryRoutes.staleMemories);
   router.get("/api/memories/:id", memoryRoutes.getMemory);
   router.register("PATCH", "/api/memories/:id", memoryRoutes.updateMemory);
+  router.post("/api/memories/:id/preview", memoryRoutes.previewUpdate);
   router.post("/api/memories/:id/supersede", memoryRoutes.supersedeMemory);
   router.get("/api/candidates", candidateRoutes.listCandidates);
+  router.get("/api/candidates/conflicts", candidateRoutes.listConflicts);
   router.register("PATCH", "/api/candidates/:id", candidateRoutes.updateCandidate);
   // Register literal paths before parameterized to avoid conflicts
   router.post("/api/candidates/approve-all", candidateRoutes.approveAll);
   router.post("/api/candidates/reject-all", candidateRoutes.rejectAll);
   router.post("/api/candidates/:id/approve", candidateRoutes.approveCandidate);
+  router.post("/api/candidates/:id/resolve", candidateRoutes.resolveConflict);
   router.post("/api/candidates/:id/reject", candidateRoutes.rejectCandidate);
   router.get("/api/audit", auditRoutes.listAudit);
   router.get("/api/diagnostics", diagnosticsRoutes.listDiagnostics);

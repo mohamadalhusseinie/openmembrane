@@ -1,6 +1,6 @@
 import { basename, resolve } from "node:path";
 import { env } from "node:process";
-import { IngestionService, RelationshipService, MemoryApprovalService, MemoryPipeline, MemoryUpdateService, MockMemoryExtractor, createExtractor, loadExtractionConfig } from "@openmembrane/core";
+import { IngestionService, RelationshipService, MemoryApprovalService, MemoryConflictService, MemoryPipeline, MemoryUpdateService, MockMemoryExtractor, createExtractor, loadExtractionConfig } from "@openmembrane/core";
 import type { AuditLogStore, CollaborationStore, DiagnosticsLogStore, ExtractionDiagnostics, MemoryExtractor, MemoryStore, PendingCandidateStore, RepositoryBootstrapRunStore } from "@openmembrane/core";
 import { LlmMemoryExtractor } from "@openmembrane/extractor-llm";
 import { AnthropicMemoryExtractor } from "@openmembrane/extractor-anthropic";
@@ -32,6 +32,7 @@ export interface ProjectState {
   pipeline: MemoryPipeline;
   approvalService: MemoryApprovalService;
   updateService: MemoryUpdateService;
+  conflictService: MemoryConflictService;
   ingestionService: IngestionService;
   localIngestionService: IngestionService;
   exportService: StaticMemoryExportService;
@@ -132,6 +133,7 @@ export async function createProjectState(
     memoryStore,
     auditLogStore
   });
+  const conflictService = new MemoryConflictService({ approvalService, memoryStore, pendingCandidateStore, auditLogStore });
   const ingestionService = new IngestionService({ pipeline });
   const localIngestionService = new IngestionService({
     pipeline: new MemoryPipeline({ ...pipelineStores, extractor: new MockMemoryExtractor() }),
@@ -161,6 +163,7 @@ export async function createProjectState(
     pipeline,
     approvalService,
     updateService,
+    conflictService,
     ingestionService,
     localIngestionService,
     exportService,

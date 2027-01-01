@@ -206,6 +206,16 @@ describe("daemon HTTP protocol", { timeout: process.platform === "win32" ? 15_00
     expect(bulk.skipped).toMatchObject([{ candidateId: "bulk-secret" }]);
     expect((await call("rejectAllCandidates", {})).rejectedCount).toBe(1);
     expect((await call("updateMemory", { memoryId, content: "Use isolated integration fixtures for the alpha subsystem." })).content).toContain("isolated");
+    await call("remember", { content: "Use pnpm to install packages.", type: "coding_rule", confidence: "high" });
+    const yarn = { content: "Use yarn to install packages." };
+    expect(await call("remember", { ...yarn, type: "coding_rule", confidence: "high" })).toMatchObject({ savedCount: 0, pendingCount: 1 });
+    await expect(api.call("updateMemory", { memoryId, ...yarn })).rejects.toMatchObject({ code: "MEMORY_CONFLICT" });
+    expect((await call("previewMemoryUpdate", { memoryId, ...yarn })).conflicts).toHaveLength(1);
+    const [conflict] = await call("listMemoryConflicts", {});
+    expect(await call("resolveMemoryConflict", {
+      candidateId: conflict!.candidate.id, conflictToken: conflict!.conflictToken, resolution: "replace_existing",
+    })).toMatchObject({ resolution: "replace_existing" });
+    expect((await call("searchMemory", { query: "install packages" })).map(({ content }) => content)).toEqual([yarn.content]);
     expect((await call("reviewStaleMemories", { staleAfterMonths: 6 })).map((memory) => memory.id)).toContain("old-memory");
     expect((await call("supersedeMemory", { memoryId, reason: "Obsolete" })).status).toBe("superseded");
     const exported = await call("exportStaticMemoryFiles", { targets: ["agents"] });

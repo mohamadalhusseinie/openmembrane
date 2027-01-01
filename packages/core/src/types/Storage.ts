@@ -41,6 +41,7 @@ export interface AuditEvent {
     | "candidate_rejected"
     | "candidate_updated"
     | "memory_superseded"
+    | "conflict_resolved"
     | "memory_proposed"
     | "memory_updated"
     | "relationship_created"

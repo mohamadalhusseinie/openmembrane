@@ -22,6 +22,8 @@ describe("candidate routes", () => {
     updateMemoryCandidate: vi.fn().mockResolvedValue({ id: "cand_1", content: "Updated" }),
     rejectMemoryCandidate: vi.fn().mockResolvedValue(undefined),
     approveAllCandidates: vi.fn().mockResolvedValue({ approved: [{ id: "mem_1" }], skipped: [] }),
+    listMemoryConflicts: vi.fn().mockResolvedValue([]),
+    resolveMemoryConflict: vi.fn().mockResolvedValue({ resolution: "keep_existing" }),
     rejectAllCandidates: vi.fn().mockResolvedValue({ rejectedCount: 1 }),
   };
 
@@ -60,6 +62,16 @@ describe("candidate routes", () => {
     expect(mockProject.updateMemoryCandidate).toHaveBeenCalledWith({ ...body, candidateId: "cand_1" });
     await expect(routes.updateCandidate(mockContext({ id: "cand_1" }, new URLSearchParams(),
       { runId: "run_1", expectedUpdatedAt: "2026-01-01T00:00:00Z" }))).rejects.toThrow("at least one proposal field");
+  });
+
+  it("lists conflicts for one scan and sends a decision for the candidate in the route", async () => {
+    await routes.listConflicts(mockContext({}, new URLSearchParams("runId=run_1")));
+    expect(mockProject.listMemoryConflicts).toHaveBeenCalledWith({ limit: null, runId: "run_1" });
+    const body = { conflictToken: "a".repeat(64), resolution: "keep_existing" };
+    await routes.resolveConflict(mockContext({ id: "cand_1" }, new URLSearchParams(), { ...body, candidateId: "cand_other" }));
+    expect(mockProject.resolveMemoryConflict).toHaveBeenCalledWith({ ...body, candidateId: "cand_1" });
+    await expect(routes.resolveConflict(mockContext({ id: "cand_1" }, new URLSearchParams(), { ...body, resolution: "merge" })))
+      .rejects.toThrow();
   });
 
   it("approveAll returns count of approved", async () => {

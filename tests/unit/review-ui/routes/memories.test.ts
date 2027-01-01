@@ -33,6 +33,7 @@ describe("memory routes", () => {
     listMemories: vi.fn().mockResolvedValue([fakeMemory]),
     getMemory: vi.fn().mockResolvedValue(fakeMemory),
     updateMemory: vi.fn().mockResolvedValue(fakeMemory),
+    previewMemoryUpdate: vi.fn().mockResolvedValue({ memory: fakeMemory, conflicts: [] }),
     reviewStaleMemories: vi.fn().mockResolvedValue([fakeMemory]),
     supersedeMemory: vi.fn().mockResolvedValue({ ...fakeMemory, status: "superseded" }),
   };
@@ -74,6 +75,12 @@ describe("memory routes", () => {
     mockProject.getMemory.mockResolvedValueOnce(null);
     const result = await routes.getMemory(mockContext({ id: "mem_999" }));
     expect(result.status).toBe(404);
+  });
+
+  it("previews an edit of the memory in the route", async () => {
+    const result = await routes.previewUpdate({ ...mockContext({ id: "mem_1" }), body: { content: "Use CommonJS", memoryId: "mem_other" } });
+    expect(result.status).toBe(200);
+    expect(mockProject.previewMemoryUpdate).toHaveBeenCalledWith({ memoryId: "mem_1", content: "Use CommonJS" });
   });
 
   it("supersedeMemory marks memory as superseded", async () => {

@@ -152,7 +152,7 @@ describe("MemoryPipeline", () => {
     await expect(pendingCandidateStore.list("project-a")).resolves.toHaveLength(1);
   });
 
-  it("auto-supersedes clear-cut alternative conflict and saves new memory", async () => {
+  it("queues a clear-cut alternative and keeps the saved memory active", async () => {
     const { pipeline, memoryStore, pendingCandidateStore, auditLogStore } = await createPipeline();
 
     const first = await pipeline.process({
@@ -165,16 +165,12 @@ describe("MemoryPipeline", () => {
     });
 
     expect(first.saved).toHaveLength(1);
-    expect(second.saved).toHaveLength(1);
-    expect(second.pending).toHaveLength(0);
-    expect(second.superseded).toHaveLength(1);
-    expect(second.superseded[0]?.id).toBe(first.saved[0]?.id);
-    await expect(memoryStore.list("project-a")).resolves.toHaveLength(1);
-    await expect(pendingCandidateStore.list("project-a")).resolves.toHaveLength(0);
-
-    const auditEvents = await auditLogStore.list("project-a");
-    const supersessionEvents = auditEvents.filter((e) => e.type === "memory_superseded");
-    expect(supersessionEvents).toHaveLength(1);
+    expect(second.saved).toHaveLength(0);
+    expect(second.superseded).toHaveLength(0);
+    expect(second.pending).toMatchObject([{ conflictWith: [first.saved[0]?.id] }]);
+    await expect(memoryStore.list("project-a")).resolves.toMatchObject([{ id: first.saved[0]?.id, status: "active" }]);
+    await expect(pendingCandidateStore.list("project-a")).resolves.toHaveLength(1);
+    expect((await auditLogStore.list("project-a")).filter((event) => event.type === "memory_superseded")).toEqual([]);
   });
 
   it("queues ambiguous negation conflicts for user review", async () => {

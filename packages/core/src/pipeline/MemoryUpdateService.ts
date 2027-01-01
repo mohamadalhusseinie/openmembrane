@@ -1,4 +1,6 @@
 import { createId, nowIso } from "@openmembrane/shared";
+import { ConflictDetector, type ConflictResult } from "../deduplication/ConflictDetector";
+import { assertConflictToken, conflictResolvedEvent, conflictToken, memoryVersion, recordedReplacements, supersedeReplaced } from "../deduplication/conflictResolution";
 import { OpenMembraneError } from "../errors/OpenMembraneError";
 import { SecretDetector } from "../filtering/SecretDetector";
 import { PolicyEngine } from "../policy/PolicyEngine";
@@ -12,6 +14,23 @@ export interface MemoryUpdateFields {
   type?: MemoryType | undefined;
   scope?: MemoryScope | undefined;
   tags?: string[] | undefined;
+}
+
+/** Keeping the existing memory needs no resolution: leave the edit out. Merging is an edit with other content. */
+export const memoryUpdateResolutions = ["replace_existing", "keep_both"] as const;
+
+export interface MemoryUpdateResolution {
+  resolution: (typeof memoryUpdateResolutions)[number];
+  conflictToken: string;
+}
+
+export interface MemoryUpdatePreview {
+  existing: MemoryEntry;
+  updated: MemoryEntry;
+  previousSnapshot: Record<string, unknown>;
+  /** Conflicts with other active memories that the edit introduces or whose text it changes, and those of an unfinished replacement. */
+  conflicts: ConflictResult[];
+  conflictToken?: string;
 }
 
 export interface MemoryUpdateServiceOptions {
@@ -34,9 +53,11 @@ export class MemoryUpdateService {
     this.policyEngine = options.policyEngine ?? new PolicyEngine();
   }
 
-  async update(projectId: string, memoryId: string, fields: MemoryUpdateFields): Promise<MemoryEntry> {
-    const { updated, previousSnapshot } = await this.preview(projectId, memoryId, fields);
+  async update(projectId: string, memoryId: string, fields: MemoryUpdateFields, resolution?: MemoryUpdateResolution): Promise<MemoryEntry> {
+    const { updated, previousSnapshot, conflicts } = await this.prepare(projectId, memoryId, fields, resolution);
     const now = updated.updatedAt;
+    // Recorded first, so that an interrupted replacement can be recognized and repeated.
+    if (resolution !== undefined) await this.recordResolution(projectId, memoryId, resolution, conflicts);
     await this.memoryStore.save(updated);
     await this.auditLogStore.append({
       id: createId("audit"),
@@ -46,14 +67,38 @@ export class MemoryUpdateService {
       createdAt: now,
       details: previousSnapshot
     });
+    if (resolution?.resolution === "replace_existing") {
+      for (const { memory } of conflicts) {
+        await supersedeReplaced(this.memoryStore, this.auditLogStore, projectId, memory.id, memoryId);
+      }
+    }
 
     return updated;
   }
 
-  async preview(projectId: string, memoryId: string, fields: MemoryUpdateFields): Promise<{
-    updated: MemoryEntry;
-    previousSnapshot: Record<string, unknown>;
-  }> {
+  async recordResolution(
+    projectId: string, memoryId: string, { resolution }: MemoryUpdateResolution, conflicts: readonly ConflictResult[],
+  ): Promise<void> {
+    await this.auditLogStore.append(conflictResolvedEvent(projectId, resolution, conflicts, { memoryId }));
+  }
+
+  /** Like `preview`, but refuses an edit whose new conflicts are not decided for exactly this edit. */
+  async prepare(projectId: string, memoryId: string, fields: MemoryUpdateFields, resolution?: MemoryUpdateResolution): Promise<MemoryUpdatePreview> {
+    const preview = await this.preview(projectId, memoryId, fields);
+    if (resolution !== undefined) {
+      assertConflictToken(resolution.conflictToken, preview.conflictToken);
+    } else if (preview.conflicts.length > 0) {
+      throw new OpenMembraneError({
+        code: "MEMORY_CONFLICT",
+        message: "This edit would contradict another saved memory, so nothing was changed. " +
+          "Preview the update to see the conflict, then repeat it with a resolution or change the edit.",
+        details: { memoryId },
+      });
+    }
+    return preview;
+  }
+
+  async preview(projectId: string, memoryId: string, fields: MemoryUpdateFields): Promise<MemoryUpdatePreview> {
     const existing = await this.memoryStore.findById(projectId, memoryId);
     if (!existing) {
       throw new OpenMembraneError({
@@ -159,6 +204,23 @@ export class MemoryUpdateService {
       updatedAt: now
     };
 
-    return { updated, previousSnapshot };
+    // A conflict that was there before was accepted for the text it has now. Other edits must not ask about it again.
+    const others = (await this.memoryStore.list(projectId)).filter((memory) => memory.status === "active" && memory.id !== memoryId);
+    const detector = new ConflictDetector();
+    const key = ({ memory, kind }: ConflictResult): string => `${memory.id}:${kind}`;
+    const before = detector.findConflicts(existing, others);
+    const known = new Set(existing.content === updated.content ? before.map(key) : []);
+    const unfinished = before.length === 0 ? new Map() : recordedReplacements(await this.auditLogStore.list(projectId), ({ entityId }) => entityId === memoryId);
+    const conflicts = detector.findConflicts(updated, others)
+      .filter((conflict) => unfinished.has(conflict.memory.id) || !known.has(key(conflict)));
+    return {
+      existing,
+      updated,
+      previousSnapshot,
+      conflicts,
+      ...(conflicts.length === 0 ? {} : {
+        conflictToken: conflictToken([memoryVersion(existing), updated.content, updated.type, updated.scope, updated.tags, updated.sensitivity], conflicts),
+      }),
+    };
   }
 }

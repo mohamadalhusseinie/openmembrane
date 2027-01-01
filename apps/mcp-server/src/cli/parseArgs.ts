@@ -39,6 +39,7 @@ export interface HelpCommand {
 }
 
 export type ManagementOperation = "listMemoryCandidates" | "approveMemoryCandidate" | "rejectMemoryCandidate"
+  | "listMemoryConflicts" | "resolveMemoryConflict" | "previewMemoryUpdate"
   | "approveAllCandidates" | "rejectAllCandidates" | "updateMemory" | "supersedeMemory"
   | "reviewStaleMemories" | "exportStaticMemoryFiles" | "getDiagnostics" | "listAuditLog"
   | "configureGitHubTeamMode" | "getCollaborationStatus" | "listCollaborationProposals"
@@ -358,9 +359,11 @@ function parseManagement(args: readonly string[]): ParseResult {
     "candidates update": { name: "updateMemoryCandidate", id: "candidateId", flags: ["run-id", "expected-updated-at", "content", "type", "scope", "reason", "tags"] },
     "candidates approve": { name: "approveMemoryCandidate", id: "candidateId" },
     "candidates reject": { name: "rejectMemoryCandidate", id: "candidateId", flags: ["reason"] },
+    "candidates conflicts": { name: "listMemoryConflicts", flags: ["limit", "run-id"] },
+    "candidates resolve": { name: "resolveMemoryConflict", id: "candidateId", flags: ["resolution", "conflict-token", "content", "reason"] },
     "candidates approve-all": { name: "approveAllCandidates", flags: ["run-id"] },
     "candidates reject-all": { name: "rejectAllCandidates", flags: ["reason", "run-id"] },
-    "memory update": { name: "updateMemory", id: "memoryId", flags: ["content", "type", "scope", "tags"] },
+    "memory update": { name: "updateMemory", id: "memoryId", flags: ["content", "type", "scope", "tags", "preview", "resolution", "conflict-token"] },
     "memory supersede": { name: "supersedeMemory", id: "memoryId", flags: ["reason", "replacement-id"] },
     "memory stale": { name: "reviewStaleMemories", flags: ["stale-after-months"] },
     export: { name: "exportStaticMemoryFiles", flags: ["targets", "output-dir", "include-confidential", "preview"] },
@@ -399,7 +402,7 @@ function parseManagement(args: readonly string[]): ParseResult {
       return { ok: false, error: "--timeout-ms requires an integer between 1 and 2147483647." };
     }
     if (positionals.length !== (operation.id ? 1 : 0)) return { ok: false, error: operation.id ? `${key} requires exactly one ID.` : `${key} does not accept positional arguments.` };
-    const input: Record<string, unknown> = { projectRoot: process.cwd() };
+    let input: Record<string, unknown> = { projectRoot: process.cwd() };
     if (values.project !== undefined) input.projectId = values.project;
     if (operation.id) input[operation.id] = positionals[0];
     const fields: Record<string, string> = {
@@ -410,6 +413,7 @@ function parseManagement(args: readonly string[]): ParseResult {
       "selection-token": "selectionToken",       files: "selectedPaths", budget: "budget", source: "source",
       "confirm-expanded-budget": "confirmExpandedBudget",
       "run-id": "runId",
+      "conflict-token": "conflictToken",
       "expected-updated-at": "expectedUpdatedAt",
       "rule-revision": "ruleRevision", finding: "findingId", head: "headRevision", "expires-on": "expiresOn",
     };
@@ -441,11 +445,21 @@ function parseManagement(args: readonly string[]): ParseResult {
     if (operation.name === "updateMemory" && !["content", "type", "scope", "tags"].some((field) => field in input)) {
       return { ok: false, error: "memory update requires --content, --type, --scope, or --tags." };
     }
-    const parsed = endpoints[operation.name].request.safeParse(input);
+    let { name } = operation;
+    if (name === "updateMemory") {
+      const { preview, resolution, conflictToken, ...update } = input;
+      if (resolution !== undefined || conflictToken !== undefined) {
+        if (preview === true) return { ok: false, error: "memory update --preview does not accept --resolution or --conflict-token." };
+        update.conflictResolution = { resolution, conflictToken };
+      }
+      if (preview === true) name = "previewMemoryUpdate";
+      input = update;
+    }
+    const parsed = endpoints[name].request.safeParse(input);
     if (!parsed.success) {
       return { ok: false, error: `Invalid ${key} options: ${parsed.error.issues.map((issue) => `${issue.path.join(".")}: ${issue.message}`).join("; ")}`, output };
     }
-    return { ok: true, value: { command: "manage", operation: operation.name, input: parsed.data, output, ...(timeoutMs === undefined ? {} : { timeoutMs }) } };
+    return { ok: true, value: { command: "manage", operation: name, input: parsed.data, output, ...(timeoutMs === undefined ? {} : { timeoutMs }) } };
   } catch (error) {
     if (error instanceof TypeError) return { ok: false, error: error.message };
     throw error;
@@ -482,6 +496,8 @@ Commands:
   ingest                    Submit a session transcript for memory extraction
   context                   Retrieve relevant memories for a project
   candidates list | update <id> | approve <id> | reject <id> | approve-all | reject-all
+             conflicts | resolve <id>
+                            Show proposals that contradict saved memories and decide them
   memory update <id> | supersede <id> | stale
   export                    Export static memory files (or --preview without writes)
   diagnostics               List local diagnostic events
@@ -527,9 +543,12 @@ Management options:
   --timeout-ms <ms>         Request deadline (default: 1800000, or 30 minutes)
   --project <id>            Override the project ID
   --output <format>         text, json, markdown (default: text)
-  --limit <number>          candidates list, diagnostics, audit
+  --limit <number>          candidates list, candidates conflicts, diagnostics, audit
   --reason <text>           Reject candidates or supersede a memory
-  --content <text>          memory update: replacement content
+  --resolution <choice>     candidates resolve: keep_existing, replace_existing, merge, keep_both
+                            memory update: replace_existing, keep_both
+  --conflict-token <token>  The "conflictToken" from candidates conflicts or memory update --preview
+  --content <text>          memory update: replacement content; candidates resolve: merged content
   --type <type>             memory update: memory type
   --scope <scope>           memory update: memory scope
   --tags <a,b>              memory update: comma-separated tags
@@ -538,7 +557,7 @@ Management options:
   --targets <a,b>           export: agents,claude,copilot,cursor,project_memory
   --output-dir <path>       export: directory relative to the caller's project
   --include-confidential    export: explicitly include confidential memories
-  --preview                 export: render files without writing them
+  --preview                 export: render files without writing them; memory update: show conflicts only
   --severity <severity>     diagnostics: debug,info,warning,error
   --code <code>             diagnostics: filter by code
   --host <host>             team configure: GitHub host (default: github.com)

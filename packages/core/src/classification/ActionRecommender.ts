@@ -7,12 +7,16 @@ export interface RecommendationContext {
 
 export class ActionRecommender {
   recommend(candidate: MemoryCandidate, context: RecommendationContext): RecommendedAction {
-    if (candidate.sensitivity === "secret" || candidate.confidence === "low" || context.isDuplicate) {
+    if (candidate.sensitivity === "secret" || context.isDuplicate) {
       return "reject";
     }
 
     if (context.hasConflict) {
       return "ask_user";
+    }
+
+    if (candidate.confidence === "low") {
+      return "reject";
     }
 
     if (

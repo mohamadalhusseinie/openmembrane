@@ -1,7 +1,5 @@
 import { join } from "node:path";
 import type { Relationship, RelationshipListOptions, RelationshipStore } from "@openmembrane/core";
-import { randomUUID } from "node:crypto";
-import { rename, rm } from "node:fs/promises";
 import { readJsonArray, writeJsonArray } from "./jsonFile";
 
 export class JsonRelationshipStore implements RelationshipStore {
@@ -40,13 +38,7 @@ export class JsonRelationshipStore implements RelationshipStore {
         if (index !== undefined) rows[index] = relationship;
         else positions.set(key, rows.push(relationship) - 1);
       }
-      const temporary = `${this.filePath}.${randomUUID()}.tmp`;
-      try {
-        await writeJsonArray(temporary, rows);
-        await rename(temporary, this.filePath);
-      } finally {
-        await rm(temporary, { force: true });
-      }
+      await writeJsonArray(this.filePath, rows);
       return relationships;
     });
     this.writes = write.catch(() => undefined);

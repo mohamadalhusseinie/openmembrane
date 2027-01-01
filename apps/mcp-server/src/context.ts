@@ -5,7 +5,8 @@ import { daemonEnvironment } from "../../daemon/src/environment";
 export interface OpenMembraneMcpContext {
   client: Pick<OpenMembraneClient,
     "remember" | "getProjectRules" | "getRelevantContext" | "searchMemory" |
-    "listMemoryCandidates" | "approveMemoryCandidate" | "rejectMemoryCandidate">;
+    "listMemoryCandidates" | "approveMemoryCandidate" | "rejectMemoryCandidate" |
+    "listMemoryConflicts" | "resolveMemoryConflict">;
 }
 
 export function createOpenMembraneContext(options: OpenMembraneClientOptions = {}): OpenMembraneMcpContext {

@@ -1,12 +1,12 @@
 # OpenMembrane
 
-OpenMembrane is the intelligent membrane for AI coding memory. It autonomously reads and learns from your coding sessions — you never have to tell it what to save. It selectively absorbs project knowledge, blocks secrets, filters noise, resolves conflicts, and persists only what matters.
+OpenMembrane is the intelligent membrane for AI coding memory. It autonomously reads and learns from your coding sessions — you never have to tell it what to save. It selectively absorbs project knowledge, blocks secrets, filters noise, catches contradictions, and persists only what matters.
 
 No manual effort. No data leaves your machine unless you choose it. Safe, private, and trustworthy by design.
 
 - **Zero-effort** — learns from sessions automatically, no commands or prompts needed
 - **Secure by default** — secrets are detected and rejected before they ever reach storage
-- **Self-managing** — deduplicates, resolves conflicts, and filters noise on its own
+- **Self-managing** — deduplicates, finds contradictions, and filters noise on its own; you decide which side of a contradiction is right
 - **Local Private by default** — memory is stored locally in git-ignored `.openmembrane/`
 - **Tool-agnostic** — works with any AI coding tool via MCP (Claude, Copilot, Cursor, OpenCode, and more)
 
@@ -143,8 +143,10 @@ By default, local memory is stored in `.openmembrane` under the current working 
 - `list_memory_candidates` — list pending memory candidates awaiting approval.
 - `approve_memory_candidate` — approve a pending candidate to save it as memory.
 - `reject_memory_candidate` — reject a pending candidate with an optional reason.
+- `list_memory_conflicts` — list pending candidates that contradict saved memories, with both sides.
+- `resolve_memory_conflict` — carry out the developer's decision on one contradiction.
 
-Only these seven mid-session tools are registered. Maintenance remains
+Only these nine mid-session tools are registered. Maintenance remains
 available through the CLI (`openmembrane --help`) and local review UI.
 See [MCP migration](../../docs/mcp-migration.md) for every removed tool's replacement.
 

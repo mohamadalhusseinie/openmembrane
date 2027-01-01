@@ -29,6 +29,10 @@ describe("ActionRecommender", () => {
       expect(result).toBe("ask_user");
     });
 
+    it("asks user about a contradiction even with low confidence", () => {
+      expect(recommender.recommend(candidate({ confidence: "low" }), { hasConflict: true, isDuplicate: false })).toBe("ask_user");
+    });
+
     it("asks user for architecture_decision type", () => {
       const result = recommender.recommend(candidate({ type: "architecture_decision" }), noFlags);
       expect(result).toBe("ask_user");

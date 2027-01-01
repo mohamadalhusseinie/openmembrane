@@ -77,7 +77,19 @@ evidence data is never written.
 
 Each memory is proposed in its own pull request. An edit updates the pull request
 that is still open for the same memory, or opens a new one. Approving a memory
-that replaces others also removes those in the same pull request.
+that replaces others also removes those in the same pull request, but only in the
+version you decided about. If the default branch has a newer version by then, that
+memory stays, the description says so, and `GITHUB_REMOVAL_SKIPPED` is recorded.
+If only that description cannot be saved, a later retry adds it without touching
+the branch. An edit that would overwrite a reviewer's change to another memory in
+the same pull request is not pushed and records `GITHUB_PROPOSAL_CONFLICT`.
+Editing or superseding a shared memory works the same way: if the default branch
+has a newer version than the local copy you changed, nothing is published and
+`GITHUB_MEMORY_CHANGED` is recorded. Retrieval imports the newer version; review
+it and repeat the change. If the team removed the memory meanwhile, the change is
+not published either and ends as `rejected`, unless its pull request is still open.
+An edit form that stays open during such an import is
+not detected: its text is published as a change of the imported version.
 **Pull requests are the shared history**, including rejections. The repository
 files contain no proposal data.
 
@@ -119,7 +131,7 @@ Each client also records the proposals it created, in its local store:
 | `proposed` | The pull request is open | Merge or close it |
 | `sync_failed` | Publishing failed. Reviewers may not have the latest version | Retried automatically with increasing delay, on the same branch. An edit accepted during the delay replaces the pending content. If the pull request was closed after you last accepted the content, it becomes `rejected` instead; if it was closed at least five minutes before that, the newer content gets a new pull request. With less time between them the order is uncertain, because your clock and GitHub's may differ, and it becomes `rejected`. If it was merged and the default branch has the pending content, or the merged pull request lists a commit with it (reviewers may have edited it afterwards), it becomes `proposed` and the next import makes it `active`; otherwise the pending content gets a new pull request. While GitHub cannot report the pull request, nothing is published |
 | `active` | The pull request was merged and the default branch was imported | None |
-| `rejected` | The pull request was closed without merging, or the candidate was rejected or edited locally before anything was sent | Never proposed again automatically. Repeat the edit, or save a new memory again, to open a new pull request |
+| `rejected` | The pull request was closed without merging, the candidate was rejected or edited locally before anything was sent, or the team removed the memory before an edit of it was published | Never proposed again automatically. Repeat the edit, or save a new memory again, to open a new pull request |
 | `conflict` | The default branch has other content than an active local memory | Compare both, then edit the memory |
 
 Only default-branch content is active for the team. Proposals are never

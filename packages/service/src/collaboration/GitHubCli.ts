@@ -189,6 +189,13 @@ export class GitHubCli {
     return this.runCheckoutGit(checkoutPath, ["show", `${revision}:${path}`], { objectsOnly: true });
   }
 
+  /** The subject of the last commit on HEAD, but not on the given branch, that changed the file or how often the text occurs in it. A merge counts if its version differs from that of any parent. */
+  lastChangeSubject(checkoutPath: string, branch: string, path: string, text?: string): Promise<CommandResult> {
+    return this.runCheckoutGit(checkoutPath, [
+      "log", "-1", "--format=%s", "--no-show-signature", "--full-history", "-m", "--no-patch", ...(text === undefined ? [] : [`-S${text}`]), `origin/${branch}..HEAD`, "--", path,
+    ], { objectsOnly: true });
+  }
+
   checkoutOrphanBranch(checkoutPath: string, branch: string): Promise<CommandResult> {
     return this.runCheckoutGit(checkoutPath, ["checkout", "--orphan", branch]);
   }

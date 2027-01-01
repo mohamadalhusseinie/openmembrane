@@ -15,6 +15,8 @@ const cases = [
   { tool: "list_memory_candidates", method: "listMemoryCandidates", input: { projectId: "other", limit: 3 } },
   { tool: "approve_memory_candidate", method: "approveMemoryCandidate", input: { projectId: "other", candidateId: "candidate with spaces" } },
   { tool: "reject_memory_candidate", method: "rejectMemoryCandidate", input: { projectId: "other", candidateId: "candidate with spaces", reason: "Obsolete" } },
+  { tool: "list_memory_conflicts", method: "listMemoryConflicts", input: { projectId: "other", limit: 3 } },
+  { tool: "resolve_memory_conflict", method: "resolveMemoryConflict", input: { projectId: "other", candidateId: "candidate with spaces", conflictToken: "a".repeat(64), resolution: "merge", content: "Use isolated test fixtures." } },
 ] as const;
 
 afterEach(() => {
@@ -31,6 +33,8 @@ function mockClient() {
     listMemoryCandidates: vi.fn<OpenMembraneMcpContext["client"]["listMemoryCandidates"]>().mockResolvedValue(protocolFixtures.listMemoryCandidates.response),
     approveMemoryCandidate: vi.fn<OpenMembraneMcpContext["client"]["approveMemoryCandidate"]>().mockResolvedValue(protocolFixtures.approveMemoryCandidate.response),
     rejectMemoryCandidate: vi.fn<OpenMembraneMcpContext["client"]["rejectMemoryCandidate"]>().mockResolvedValue(protocolFixtures.rejectMemoryCandidate.response),
+    listMemoryConflicts: vi.fn<OpenMembraneMcpContext["client"]["listMemoryConflicts"]>().mockResolvedValue(protocolFixtures.listMemoryConflicts.response),
+    resolveMemoryConflict: vi.fn<OpenMembraneMcpContext["client"]["resolveMemoryConflict"]>().mockResolvedValue(protocolFixtures.resolveMemoryConflict.response),
   };
 }
 

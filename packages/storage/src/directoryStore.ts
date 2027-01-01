@@ -1,4 +1,4 @@
-import { readdir, rm } from "node:fs/promises";
+import { readdir, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { MemoryScope, MemoryType } from "@openmembrane/core";
 import { readJsonObject, writeJsonObject } from "./jsonFile";
@@ -63,7 +63,75 @@ function isNotDirectoryError(error: unknown): boolean {
   return typeof error === "object" && error !== null && "code" in error && error.code === "ENOTDIR";
 }
 
-export async function listEntries<T extends HasTypeAndScope>(baseDir: string): Promise<T[]> {
+/** A move to another type or scope that was interrupted leaves the old file behind. Only the newest version counts. */
+export async function listEntries<T extends IndexableEntry>(baseDir: string): Promise<T[]> {
+  const newest = new Map<string, T>();
+  for (const data of await listFiles<T>(baseDir)) {
+    const key = JSON.stringify([data.projectId, data.id]);
+    const known = newest.get(key);
+    if (known === undefined || await compareVersions(baseDir, data, known) > 0) newest.set(key, data);
+  }
+  return [...newest.values()];
+}
+
+export async function findEntry<T extends IndexableEntry>(baseDir: string, projectId: string, id: string): Promise<T | undefined> {
+  let newest: T | undefined;
+  for (const { data } of await findVersions<T>(baseDir, projectId, id)) {
+    if (newest === undefined || await compareVersions(baseDir, data, newest) > 0) newest = data;
+  }
+  return newest;
+}
+
+/** Positive if the left version was written later. A shared memory can be older than the local copy it replaces, so its own timestamp only decides between equal write times. */
+async function compareVersions<T extends IndexableEntry>(baseDir: string, left: T, right: T): Promise<number> {
+  const [leftFile, rightFile] = await Promise.all([left, right].map(({ type, scope, id }) => stat(entryPath(baseDir, type, scope, id))));
+  return leftFile!.mtimeMs - rightFile!.mtimeMs || Number(left.updatedAt > right.updatedAt) - Number(left.updatedAt < right.updatedAt);
+}
+
+/** Saves an entry and then removes versions of it that are stored under another type or scope. */
+export async function saveEntry<T extends IndexableEntry>(baseDir: string, data: T): Promise<void> {
+  const versions = await findVersions<T>(baseDir, data.projectId, data.id);
+  await writeEntry(baseDir, data);
+  await updateIndexesForEntry(baseDir, data);
+  for (const { type, scope } of versions) {
+    if (type === data.type && scope === data.scope) continue;
+    await removeEntry(baseDir, type, scope, data.id);
+    // Each type has one index, which already has the new version if only the scope changed.
+    if (type !== data.type) await removeFromIndexes(baseDir, type, data.id);
+  }
+}
+
+export async function deleteEntry(baseDir: string, projectId: string, id: string): Promise<void> {
+  const versions = await findVersions(baseDir, projectId, id);
+  // The newest last, so that an interruption cannot bring an older version back.
+  const newest = await findEntry(baseDir, projectId, id);
+  const isNewest = ({ type, scope }: HasTypeAndScope): boolean => type === newest?.type && scope === newest.scope;
+  versions.sort((left, right) => Number(isNewest(left.data)) - Number(isNewest(right.data)));
+  for (const { type, scope } of versions) {
+    await removeEntry(baseDir, type, scope, id);
+    await removeFromIndexes(baseDir, type, id);
+  }
+}
+
+async function findVersions<T extends IndexableEntry>(
+  baseDir: string,
+  projectId: string,
+  id: string,
+): Promise<Array<{ type: MemoryType; scope: MemoryScope; data: T }>> {
+  const versions: Array<{ type: MemoryType; scope: MemoryScope; data: T }> = [];
+  for (const type of await safeReaddir(baseDir)) {
+    if (type.endsWith(".json") || type.startsWith("_")) continue;
+    for (const scope of await safeReaddir(join(baseDir, type))) {
+      if (scope.endsWith(".json") || scope.startsWith("_")) continue;
+      if (!(await safeReaddir(join(baseDir, type, scope))).includes(`${id}.json`)) continue;
+      const data = await readEntry<T>(baseDir, type as MemoryType, scope as MemoryScope, id);
+      if (data?.projectId === projectId) versions.push({ type: type as MemoryType, scope: scope as MemoryScope, data });
+    }
+  }
+  return versions;
+}
+
+async function listFiles<T>(baseDir: string): Promise<T[]> {
   const results: T[] = [];
   const typeDirs = await safeReaddir(baseDir);
   for (const typeDir of typeDirs) {

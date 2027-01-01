@@ -70,7 +70,10 @@ audit before retrying a mutation.
 | `candidates list [--limit <n>]` | `listMemoryCandidates` |
 | `candidates approve <id>` / `reject <id> [--reason <text>]` | `approveMemoryCandidate` / `rejectMemoryCandidate` |
 | `candidates approve-all` / `reject-all [--reason <text>]` | `approveAllCandidates` / `rejectAllCandidates` |
-| `memory update <id> [--content <text>] [--type <type>] [--scope <scope>] [--tags <a,b>]` | `updateMemory` |
+| `candidates conflicts [--limit <n>] [--run-id <id>]` | `listMemoryConflicts` |
+| `candidates resolve <id> --resolution <choice> --conflict-token <token> [--content <text>] [--reason <text>]` | `resolveMemoryConflict` |
+| `memory update <id> [--content <text>] [--type <type>] [--scope <scope>] [--tags <a,b>] [--resolution replace_existing\|keep_both --conflict-token <token>]` | `updateMemory` |
+| `memory update <id> ... --preview` | `previewMemoryUpdate` (lists contradictions, saves nothing) |
 | `memory supersede <id> [--reason <text>] [--replacement-id <id>]` | `supersedeMemory` |
 | `memory stale [--stale-after-months <n>]` | `reviewStaleMemories` |
 | `export [--targets <a,b>] [--output-dir <path>] [--include-confidential] [--preview]` | `exportStaticMemoryFiles` |
@@ -171,8 +174,8 @@ to these operations. Callers cannot enable or configure a provider over HTTP.
 MCP rules/context responses include optional `repositoryBootstrap` while a
 committed project awaits its initial consent decision. This is an invitation,
 not scan authorization. It omits the file-scope preview (`availableFiles` is
-empty) so retrieval stays fast; read the bootstrap status to preview files. The
-seven MCP tools remain unchanged; consent is a CLI or review-UI action.
+empty) so retrieval stays fast; read the bootstrap status to preview files.
+No MCP tool gives this consent; it is a CLI or review-UI action.
 
 Candidate and memory `source.repository` optionally contain `filePath`,
 `startLine`, `endLine`, `snapshotCommit`, `observedAt`,
@@ -204,9 +207,13 @@ decisions at `/api/repository/bootstrap`, run history at
 `/api/repository/bootstrap/runs`, using its bound project. It displays this
 evidence, its freshness and any user edit in the queue and saved-memory editor;
 changed, missing or unavailable evidence is labelled as unverified.
-Approving a repository proposal that conflicts with active memory fails with
-`REPOSITORY_CONFLICT` (HTTP 422) until the conflict is resolved. Whole-queue
-bulk approval skips those proposals and reports the reason.
+Approving a candidate that contradicts active memory, or saving an edit that
+introduces a contradiction, fails with `MEMORY_CONFLICT` (HTTP 422). Bulk
+approval skips those candidates and reports the reason. `listMemoryConflicts`
+and `previewMemoryUpdate` return the contradicted memories and a
+`conflictToken`; `resolveMemoryConflict` and `updateMemory` take the decision
+together with that token and refuse it with `VALIDATION_ERROR` if either side has
+changed. See [Contradictions](architecture.md#contradictions).
 
 Two gate commands do not use the daemon, so CI can run them without project
 memory. `gate validate [--ref <rev> | --file <path>]` reads and validates the
@@ -319,11 +326,14 @@ existing response shapes:
 | `GET /api/memories` | Active memories; `q`, `type`, `scope`, `limit` filters |
 | `GET /api/memories/stale` | Stale review; optional `staleAfterMonths` |
 | `GET /api/memories/:id` | Memory detail, or 404 |
-| `PATCH /api/memories/:id` | Update content, type, scope, tags |
+| `PATCH /api/memories/:id` | Update content, type, scope, tags; optional `conflictResolution` with `resolution` and `conflictToken` |
+| `POST /api/memories/:id/preview` | Contradictions an edit would introduce; saves nothing |
 | `POST /api/memories/:id/supersede` | Supersede with optional reason/replacement ID |
 | `GET /api/candidates` | Complete pending list |
 | `PATCH /api/candidates/:id` | Edit a pending proposal: `runId` and `expectedUpdatedAt` plus at least one of `content`, `type`, `scope`, `reason`, `tags`; project fields are bound by the server |
 | `POST /api/candidates/:id/approve` / `reject` | Individual review |
+| `GET /api/candidates/conflicts` | Pending candidates that contradict active memories, with both sides |
+| `POST /api/candidates/:id/resolve` | Decide one contradiction: `resolution`, `conflictToken`, `content` for a merge, optional `reason` |
 | `POST /api/candidates/approve-all` / `reject-all` | Bulk review; approval includes skipped IDs/reasons and per-memory publication outcomes |
 | `GET /api/audit` | Newest-appended audit entries, optional `limit` |
 | `GET /api/diagnostics` | Diagnostics; `severity`, `code`, `limit` filters |
