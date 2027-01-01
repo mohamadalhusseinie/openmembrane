@@ -313,6 +313,7 @@ describe("advisory review data boundaries", () => {
     ["authorize(order['amount'] ?? 0);", "Passes order['amount'] without a check."],
     ["authorize(\u0437\u0430\u043a\u0430\u0437.\u0441\u0443\u043c\u043c\u0430);", "Passes \u0437\u0430\u043a\u0430\u0437.\u0441\u0443\u043c\u043c\u0430 without a check."],
     ["authorize(total - discount);", "Uses total - discount without a check."],
+    ["  x = 1;", "The assignment x = 1; ignores the cap."],
     ["authorize(amount ?? 0);", "Passes amount  ?? 0 without a check."]
   ])("withholds a rationale that quotes a short expression from %s", async (line, rationale) => {
     const reviewer = new MockInvariantReviewer(response([suggestion({ line: 1, rationale })]));
@@ -419,6 +420,34 @@ describe("invariant reviewer adapters", () => {
   });
 
   const config = { apiKey: "k", model: "m" };
+
+  it.each([
+    ["OpenAI", { authorization: "Bearer k" }, () => new LlmInvariantReviewer({ ...config, baseUrl: "https://example.com/" })],
+    ["Anthropic", { "x-api-key": "k", "anthropic-version": "2023-06-01" }, () => new AnthropicInvariantReviewer({ ...config, baseUrl: "https://example.com/" })]
+  ])("takes no headers, credentials or endpoint for the %s reviewer from the environment", async (_name, headers, create) => {
+    for (const prefix of ["OPENAI", "ANTHROPIC"]) {
+      vi.stubEnv(`${prefix}_CUSTOM_HEADERS`, "Authorization: Bearer extraction\nX-Api-Key: extraction\nX-Extra: extraction");
+      vi.stubEnv(`${prefix}_API_KEY`, "extraction");
+      vi.stubEnv(`${prefix}_BASE_URL`, "https://extraction.example");
+    }
+    vi.stubEnv("ANTHROPIC_AUTH_TOKEN", "extraction");
+    const mock = stubFetch({});
+    expect(await create().review(request, { signal })).toBe("");
+    expect(mock.mock.calls[0]?.[1]?.headers).toEqual({ "content-type": "application/json", accept: "application/json", ...headers });
+    expect(String(mock.mock.calls[0]?.[0])).toMatch(/^https:\/\/example\.com\/(?!\/)/);
+  });
+
+  it("stops reading an oversized response and reports failures by status", async () => {
+    let chunks = 0;
+    vi.stubGlobal("fetch", async () => new Response(new ReadableStream({
+      pull(controller) { chunks += 1; controller.enqueue(new Uint8Array(100_000)); }
+    })));
+    await expect(new LlmInvariantReviewer(config).review(request, { signal })).rejects.toThrow("too large");
+    expect(chunks).toBeLessThan(20);
+
+    vi.stubGlobal("fetch", async () => new Response("slow down", { status: 429 }));
+    await expect(new LlmInvariantReviewer(config).review(request, { signal })).rejects.toMatchObject({ status: 429 });
+  });
   const session: SessionInput = { projectId: "p", transcript: "private transcript" };
   const anthropic = { content: [{ type: "text", text: "answer" }] };
 
@@ -427,7 +456,7 @@ describe("invariant reviewer adapters", () => {
     ["Anthropic reviewer", anthropic, () => new AnthropicInvariantReviewer(config).review(request, { signal })],
     ["OpenAI extractor", openAiAnswer, () => new LlmMemoryExtractor({ provider: "llm", enabled: true, ...config }).extract(session)],
     ["Anthropic extractor", anthropic, () => new AnthropicMemoryExtractor({ provider: "anthropic", enabled: true, ...config }).extract(session)]
-  ])("keeps the %s SDK from logging provider traffic", async (_name, answer, send) => {
+  ])("keeps the %s from logging provider traffic", async (_name, answer, send) => {
     for (const name of ["OPENAI_LOG", "ANTHROPIC_LOG"]) vi.stubEnv(name, "debug");
     vi.stubEnv("DEBUG", "true");
     const output = (["debug", "log", "info", "warn", "error"] as const).map((method) => vi.spyOn(console, method).mockImplementation(() => undefined));
@@ -440,7 +469,7 @@ describe("invariant reviewer adapters", () => {
   it.each([
     ["reviewer", () => new AnthropicInvariantReviewer(config).review(request, { signal })],
     ["extractor", () => new AnthropicMemoryExtractor({ provider: "anthropic", enabled: true, ...config }).extract(session)]
-  ])("keeps the Anthropic %s SDK from tracing provider traffic", async (_name, send) => {
+  ])("keeps the Anthropic %s from tracing provider traffic", async (_name, send) => {
     vi.stubEnv("ANTHROPIC_OPEN_TELEMETRY", "true");
     vi.stubEnv("ANTHROPIC_OPEN_TELEMETRY_TRACES_CONTENT_MODE", "content");
     const provider = { getTracer: vi.fn(() => { throw new Error("The SDK asked for a tracer."); }) };

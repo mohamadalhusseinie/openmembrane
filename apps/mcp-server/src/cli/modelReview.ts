@@ -13,28 +13,30 @@ export interface ModelReviewOptions {
   readonly includeConfidentialRules: boolean;
 }
 
-export type ReviewerFactory = (options: ModelReviewOptions) => Promise<InvariantReviewer | undefined>;
+export type ReviewerFactory = (options: ModelReviewOptions) => InvariantReviewer | undefined;
 
 /** Returns undefined without the review key. Keys meant for memory extraction are never used for a review. */
-export const createConfiguredReviewer: ReviewerFactory = async ({ provider, model, baseUrl }) => {
+export const createConfiguredReviewer: ReviewerFactory = ({ provider, model, baseUrl }) => {
   const apiKey = process.env[REVIEW_API_KEY_VARIABLE]?.trim();
   if (!apiKey) return undefined;
-  if (provider === "anthropic") {
-    const { AnthropicInvariantReviewer } = await import("@openmembrane/extractor-anthropic");
-    return new AnthropicInvariantReviewer({ apiKey, model, baseUrl });
-  }
-  const { LlmInvariantReviewer } = await import("@openmembrane/extractor-llm");
-  return new LlmInvariantReviewer({ apiKey, model, baseUrl });
+  const config = { apiKey, model, baseUrl };
+  const load = async (): Promise<InvariantReviewer> => provider === "anthropic"
+    ? new (await import("@openmembrane/extractor-anthropic")).AnthropicInvariantReviewer(config)
+    : new (await import("@openmembrane/extractor-llm")).LlmInvariantReviewer(config);
+  // Loading belongs to the review, so a failure there cannot prevent the deterministic verdict.
+  return { review: async (request, options) => (await load()).review(request, options) };
 };
 
 /** Diffs travel to this address, so plain HTTP is accepted only for a model on this machine. */
 export function isReviewBaseUrl(value: string): boolean {
+  // The API path is appended to this text, so even an empty query or fragment would swallow it.
+  if (/[?#\s\\]/.test(value)) return false;
   let url: URL;
   try {
     url = new URL(value);
   } catch {
     return false;
   }
-  if (url.username !== "" || url.password !== "" || url.search !== "" || url.hash !== "") return false;
+  if (url.username !== "" || url.password !== "") return false;
   return url.protocol === "https:" || (url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname));
 }

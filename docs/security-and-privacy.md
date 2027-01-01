@@ -119,7 +119,9 @@ supplied diff in memory, writes nothing, never adds the change to approved
 memory, and calls no external model unless the caller explicitly opts in to
 [advisory model review](#advisory-model-review). Findings reference rule IDs,
 file paths, and changed line numbers, and use the approved rule text as
-rationale; they never quote changed source lines.
+rationale; they never quote changed source lines. With the optional model review,
+a finding also carries the model's explanation, which is filtered but can mention
+single words or short fragments from the change.
 
 `openmembrane check-pr` runs this evaluation on local git revisions or a saved
 diff. It calls a model only when `--review-with` is passed for that run. It treats the change as untrusted data: it runs no code from it, disables

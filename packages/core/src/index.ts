@@ -28,6 +28,7 @@ export * from "./knowledgeGate/forbiddenImport";
 export * from "./knowledgeGate/InvariantReviewer";
 export * from "./knowledgeGate/KnowledgeGate";
 export * from "./knowledgeGate/parseAdvisoryReview";
+export * from "./knowledgeGate/postReviewRequest";
 export * from "./knowledgeGate/parseUnifiedDiff";
 export * from "./knowledgeGate/pathPattern";
 export * from "./knowledgeGate/RuleEvaluator";

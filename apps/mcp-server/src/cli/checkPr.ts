@@ -132,7 +132,7 @@ export async function checkPr(
     ? { ok: false as const, issues: [{ path: "$.diff", message: diff.message }] }
     : parseUnifiedDiff(diff, { baseRevision, headRevision });
   const reviews: AdvisoryReviewRecord[] = [];
-  const reviewer = cmd.review && await createReviewer(cmd.review);
+  const reviewer = cmd.review && createReviewer(cmd.review);
   let evaluation = await evaluateKnowledgeGate({
     baseline, baselineRevision: baseRevision, changeSet: parsed.ok ? parsed.changeSet : undefined,
     ...(cmd.review ? {

@@ -250,7 +250,7 @@ describe("check-pr model review", () => {
     return root;
   };
   const checkWith = (root: string, reviewer: InvariantReviewer | undefined): Promise<CheckPrReport> =>
-    checkPr({ command: "check-pr", base: "release/2.x", review, output: "json" }, root, async () => reviewer);
+    checkPr({ command: "check-pr", base: "release/2.x", review, output: "json" }, root, () => reviewer);
 
   afterEach(() => vi.unstubAllEnvs());
 
@@ -295,6 +295,17 @@ describe("check-pr model review", () => {
     }
   });
 
+  it("keeps the deterministic verdict when the configured reviewer cannot send a request", async () => {
+    const root = await reviewable();
+    await commit(root, { "src/b.ts": "console.log(1);\n" });
+    vi.stubEnv("OPENMEMBRANE_REVIEW_API_KEY", "invalid\nkey");
+    const report = await check(root, { review: { ...review, baseUrl: "http://127.0.0.1:9/v1" } });
+    expect(report).toMatchObject({
+      status: "violation", exitCode: 7,
+      modelReview: { available: true, reviews: [{ suggestions: [], reason: "review_provider_error" }] },
+    });
+  });
+
   it("sends only the rule and its redacted diff to the chosen endpoint, and only with the review key", async () => {
     const root = await reviewable();
     const token = `ghp_${"a1B2".repeat(9)}`;
@@ -314,6 +325,7 @@ describe("check-pr model review", () => {
       const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
       const run = (): Promise<CheckPrReport> => check(root, { review: { ...review, baseUrl } });
       vi.stubEnv("OPENAI_API_KEY", "extraction-key");
+      vi.stubEnv("OPENAI_CUSTOM_HEADERS", "Authorization: Bearer extraction-key");
       vi.stubEnv("OPENMEMBRANE_REVIEW_API_KEY", "");
 
       const withoutKey = await run();
@@ -347,7 +359,7 @@ describe("check-pr model review", () => {
       await checkPr({
         command: "check-pr", diff: join(root, "change.diff"), snapshot: join(root, "gate.json"),
         review: { ...review, includeConfidentialRules }, output: "json",
-      }, root, async () => reviewer);
+      }, root, () => reviewer);
       return reviewer.requests.length;
     };
 

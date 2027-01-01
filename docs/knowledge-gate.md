@@ -298,8 +298,9 @@ not fully evaluated. The JSON report on stdout is complete:
 
 Exit codes `1` and `2` leave stdout empty and write the error to stderr, as
 `{"error":{"code","message","exitCode"}}` with `--output json`. Neither report
-contains changed source lines (a model's explanation can still mention short
-expressions, see [Result](#advisory-model-review)), and the text report replaces control characters
+contains changed source lines (a model's explanation can still mention single
+words or short fragments of a line, see
+[Result](#advisory-model-review)), and the text report replaces control characters
 so that a file name cannot forge log lines. Reports do contain file paths and
 approved rule text.
 
@@ -323,10 +324,11 @@ exactly what is and is not sent.
 
 - Only the flag enables it, for that one run. There is no setting or environment
   variable that turns it on. The key is read only from
-  `OPENMEMBRANE_REVIEW_API_KEY`; `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, and the
-  daemon's extraction settings are not used.
+  `OPENMEMBRANE_REVIEW_API_KEY`. The `OPENAI_*` and `ANTHROPIC_*` variables and
+  the daemon's extraction settings are not used.
 - Without the key nothing is sent. The report says so, and all other checks run.
 - `--review-base-url` must use `https`, except for a model on this machine.
+  `/chat/completions` (`openai`) or `/v1/messages` (`anthropic`) is appended to it.
 - Suggestions are unverified. They appear as `[warning]` findings and never
   change the exit code; neither does a failed or empty review.
 - At most 20 rules are reviewed per run, one after another, for up to 30 seconds
@@ -537,7 +539,7 @@ suggestions become `warning` findings from the `advisory_model_review`
 evaluator; a removed-line citation is attached to the file, because findings
 address only added lines. `onReview` receives the exact citation, confidence,
 rule revision, and counts of discarded suggestions. A rationale that repeats
-a line, a longer fragment, or at least eight characters of code such as
+a line of code (from three characters), a longer fragment, or at least eight characters of code such as
 `input.amount` or `total ?? 0` from the diff,
 resembles a credential, or contains a link or hidden characters is replaced.
 This errs on the side of withholding, so prose that matches a code comment can
@@ -567,10 +569,11 @@ Defaults are a 30-second timeout, 60,000 serialized diff characters per
 request, and 20 requests per evaluator instance; create one instance per
 evaluation. Files that do not fit are omitted whole and, like withheld files,
 listed in `unevaluatedPaths`. OpenMembrane does not store or log prompts, raw
-responses, or provider error text, and the reviewers keep the provider SDKs from
-logging them, even when `OPENAI_LOG` or `ANTHROPIC_LOG` is set, and from
-recording them in OpenTelemetry spans. Both reviewers also refuse redirects, so
-data only reaches the configured endpoint. The provider's own retention policy
+responses, or provider error text. The reviewers call the endpoint directly
+instead of through the provider SDKs, so no SDK environment variable can add
+headers, credentials, logging, or tracing. They refuse redirects, so data only
+reaches the configured endpoint. A failed request is not retried, and a response
+above 1 MB counts as a failure. The provider's own retention policy
 applies to what it receives.
 
 ## Migration
