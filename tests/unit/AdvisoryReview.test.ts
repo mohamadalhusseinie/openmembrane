@@ -255,6 +255,19 @@ describe("advisory review data boundaries", () => {
     expect(result.rules[0]?.unevaluatedPaths).toEqual(["config/credentials/db.yml", "deploy/prod.yml"]);
   });
 
+  it.each([
+    ".docker/config.json", "deploy/.docker/config.json", ".yarnrc.yml", "apps/web/.yarnrc.yaml", ".aws/config",
+    ".kube/config", ".ssh/config", "_netrc", "infra/prod.tfvars", "infra/terraform.tfstate"
+  ])("withholds the credential store %s, also as a previous path", async (path) => {
+    const renamed: ChangedFile = { ...addedFile("src/example.ts", ["auth: dXNlcjpwYXNz"]), status: "renamed", previousPath: path };
+    for (const file of [addedFile(path, ["auth: dXNlcjpwYXNz"]), renamed]) {
+      const reviewer = new MockInvariantReviewer(response([]));
+      const { result } = await review({ reviewer }, { files: [file] });
+      expect(reviewer.requests).toHaveLength(0);
+      expect(result.rules[0]).toMatchObject({ outcome: "unable_to_evaluate", reason: "review_files_withheld" });
+    }
+  });
+
   it("redacts a private key completely when it directly follows a secret name", async () => {
     const reviewer = new MockInvariantReviewer(response([]));
     await review({ reviewer }, { files: [addedFile("src/keys.ts", ["password=-----BEGIN PRIVATE KEY-----", "bmV3LWtleQ==", "-----END PRIVATE KEY-----", "sign();"])] });

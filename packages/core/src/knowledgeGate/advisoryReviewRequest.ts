@@ -16,8 +16,11 @@ export interface PreparedAdvisoryReview {
   omittedPaths: string[];
 }
 
-/** Matches any part of a path, so files inside a folder such as `secrets/` are covered too. */
-const sensitivePath = /(?:^|\/)(?:\.env[^/]*|\.npmrc|\.netrc|\.pypirc|id_(?:rsa|dsa|ecdsa|ed25519)[^/]*|[^/]*\.(?:pem|key|p12|pfx|jks|keystore)|[^/]*(?:credential|secret|private[-_]?key)[^/]*)(?:\/|$)/i;
+/**
+ * Matches any part of a path, so files inside a folder such as `secrets/` are covered too. Includes stores whose
+ * values the redactor cannot recognize, such as the base64 `auth` in `.docker/config.json`.
+ */
+const sensitivePath = /(?:^|\/)(?:\.env[^/]*|\.npmrc|\.yarnrc(?:\.ya?ml)?|[._]netrc|\.pypirc|\.pgpass|\.htpasswd|\.terraformrc|\.docker(?:cfg|configjson)?|\.kube|\.aws|\.ssh|\.gnupg|id_(?:rsa|dsa|ecdsa|ed25519)[^/]*|[^/]*\.(?:pem|key|ppk|p12|pfx|jks|keystore|kdbx|tfvars|tfstate)|[^/]*(?:credential|secret|private[-_]?key)[^/]*)(?:\/|$)/i;
 const keyBegin = /-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----/i;
 const keyEnd = /-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----/i;
 /** Key material whose delimiters may lie outside the hunk. The lookaheads keep matching linear, because `+` fits every part. */

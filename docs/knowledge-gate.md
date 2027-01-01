@@ -483,9 +483,10 @@ Before sending, credentials the secret detector recognizes are replaced with
 `[REDACTED:...]`, including private keys that span lines or are cut off by the
 hunk, and long encoded lines. Detection is pattern-based, so an unrecognized
 secret in the diff can still be sent. Not sent: files whose
-current or previous path has a sensitive part (such as `.env*`, `*.pem`, or a
-file or folder name containing `secret` or `credential`), other files and rules, source memory IDs, path patterns, approval history, and
-commit revisions. Rules that contain a credential are never sent. Rules the
+current or previous path has a sensitive part (such as `.env*`, `*.pem`,
+`.yarnrc.yml`, `.docker/`, `.aws/`, `*.tfvars`, or a file or folder name
+containing `secret` or `credential`), other files and rules, source memory IDs,
+path patterns, approval history, and commit revisions. Rules that contain a credential are never sent. Rules the
 memory classifier considers confidential (for example security rules, or text
 mentioning customers or tokens) are withheld unless `includeConfidentialRules`
 is `true`. The snapshot does not record later sensitivity changes of the source
