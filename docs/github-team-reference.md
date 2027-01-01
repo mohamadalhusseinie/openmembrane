@@ -91,6 +91,8 @@ recorded, if your change would undo something a reviewer decided there, such as
 - keeping a memory that the proposal removes, or
 - adding or removing a memory in the manifest.
 
+The same applies if a teammate already has an open pull request on the branch.
+
 Merge or close the pull request first. Repeat your change afterwards if it is
 still needed and was not proposed again. Merging the default branch into the
 proposal branch is not such a change, nor is an edit that already matches yours.

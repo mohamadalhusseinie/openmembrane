@@ -65,7 +65,7 @@ async function setUp(options: { empty?: boolean } = {}) {
   const pullRequests: { branch: string; body: string; mergeCommit?: string; closed?: true }[] = [];
   const mergeable = (branch: string): boolean => succeeds("merge-tree", "--write-tree", "main", branch);
   const github = new GitHubCli({
-    run: async ({ executable, args }) => {
+    run: async ({ executable, args, input }) => {
       if (executable === "git") {
         if (args.includes("push")) state.beforePush?.();
         if (args.includes("push") && state.failPushes > 0) {
@@ -109,7 +109,7 @@ async function setUp(options: { empty?: boolean } = {}) {
           state.failEdits -= 1;
           return failed;
         }
-        pullRequest.body = args[args.indexOf("--body") + 1]!;
+        pullRequest.body = input!;
         return ok();
       }
       if (args[1] !== "view" || pullRequest === undefined) return failed;
@@ -664,7 +664,7 @@ describe("conflicts between open memory pull requests", () => {
     expect(team.onRemote("rev-parse", firstBranch)).toBe(reviewed);
     expect(team.pullRequests).toEqual([{ branch: firstBranch, body }]);
     const reported = (await team.diagnostics.list("project-a")).find(({ code }) => code === "GITHUB_PROPOSAL_CONFLICT");
-    expect(reported?.message).toMatch(/pull\/1 contains changes by a reviewer.*Merge or close/);
+    expect(reported?.message).toMatch(/pull\/1 contains changes by someone else.*Merge or close/);
 
     await team.commitAsReviewer(firstBranch, { [firstFile]: JSON.stringify({ ...edited, content: "Use signals." }) });
     team.state.now += 24 * 60 * 60_000;
@@ -762,13 +762,15 @@ describe("conflicts between open memory pull requests", () => {
     const pullRequest = team.pullRequests[0]!;
     const generated = format === "marked" ? pullRequest.body : pullRequest.body.replace("\n<!-- /openmembrane:memory -->\n", "");
     pullRequest.body = `Please look at this first.\n\n${generated}\n- Decided in the meeting.\n`;
+    if (format === "older") pullRequest.body = pullRequest.body.replace("\n\n- Decided", "\n- Scope: server code only\n\n- Decided");
     if (format === "older with Windows line breaks") pullRequest.body = pullRequest.body.replaceAll("\n", "\r\n");
 
     for (const content of ["Use computed signals.", "Use effects."]) {
       await expect(team.service.updateProposal(memory("mem_1", "Use signals."), memory("mem_1", content)))
         .resolves.toMatchObject({ kind: "published" });
       expect(pullRequest.body).toMatch(/^Please look at this first\.\n\n<!-- openmembrane:memory=mem_1 -->\n/);
-      expect(pullRequest.body).toMatch(/<!-- \/openmembrane:memory -->\n\n- Decided in the meeting\.\n$/);
+      expect(pullRequest.body).toMatch(/<!-- \/openmembrane:memory -->\n(- Scope: server code only\n)?\n- Decided in the meeting\.\n$/);
+      expect(pullRequest.body.includes("server code only")).toBe(format === "older");
       expect(pullRequest.body.match(/Memory ID/g)).toHaveLength(1);
     }
   }, 120_000);
@@ -804,6 +806,33 @@ describe("conflicts between open memory pull requests", () => {
     await expect(team.service.updateProposal(memory("mem_2", "Use one store."), memory("mem_2", "Use two stores.")))
       .resolves.toMatchObject({ kind: "retry_scheduled" });
     expect(team.onRemote("rev-parse", secondBranch)).toBe(reviewed);
+  }, 120_000);
+
+  it("does not overwrite the pull request of a teammate for the same memory", async () => {
+    const team = await setUp();
+    await team.service.publishAcceptedMemory(memory("mem_1", "Use signals."));
+    // The teammate's client does not share its local records.
+    await rm(join(team.checkoutPath, "..", "..", "proposals"), { recursive: true });
+    const proposed = team.onRemote("rev-parse", firstBranch);
+
+    for (const _attempt of [1, 2]) {
+      await team.service.publishAcceptedMemory(memory("mem_1", "Use computed signals."));
+      team.state.now += 24 * 60 * 60_000;
+    }
+    expect(team.onRemote("rev-parse", firstBranch)).toBe(proposed);
+    expect((await team.collaborationStore.getProposal("project-a", "mem_1"))?.retry.failureCode).toBe("GITHUB_PROPOSAL_CONFLICT");
+  }, 120_000);
+
+  it("notices an edited memory next to a file with a similar name", async () => {
+    const team = await setUp();
+    await team.service.publishAcceptedMemory(memory("mem_1", "Use signals."));
+    await team.commitAsReviewer(firstBranch, { ".openmembrane/memories/mem_1.yaml": "note" });
+    const reviewed = await team.commitAsReviewer(firstBranch, {
+      [firstFile]: JSON.stringify({ ...team.read(firstBranch, firstFile), content: "Use signals in new code." }),
+    });
+    await expect(team.service.updateProposal(memory("mem_1", "Use signals."), memory("mem_1", "Use computed signals.")))
+      .resolves.toMatchObject({ kind: "retry_scheduled" });
+    expect(team.onRemote("rev-parse", firstBranch)).toBe(reviewed);
   }, 120_000);
 
   it("does not drop a memory that a reviewer added to the pull request", async () => {

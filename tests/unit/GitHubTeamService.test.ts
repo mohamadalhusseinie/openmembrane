@@ -23,6 +23,7 @@ afterEach(async () => {
 interface Command {
   executable: string;
   args: readonly string[];
+  input?: string;
   cwd?: string;
   timeoutMs?: number;
 }
@@ -48,7 +49,7 @@ class ExpectedCommandRunner {
 
   async run(command: Command): Promise<CommandResult> {
     this.commands.push(command);
-    const results = this.responses.get(commandKey(command.executable, command.args));
+    const results = this.responses.get(commandKey(command.executable, [...command.args, ...(command.input === undefined ? [] : [command.input])]));
     const result = results?.shift();
     if (result === undefined) {
       if (command.executable === "gh" && command.args[0] === "pr" && command.args[1] === "view") {
@@ -471,7 +472,7 @@ function addPublicationCommands(
       "gh",
       [
         "pr", "edit", "42", "--repo", "github.example.test/team/project-memory", "--base", "main",
-        "--title", "memory: update mem_1", "--body", proposalBody("update"),
+        "--title", "memory: update mem_1", "--body-file", "-", proposalBody("update"),
       ],
       success(),
     );
@@ -1392,7 +1393,7 @@ describe("GitHubTeamService proposal publication", () => {
       "gh",
       [
         "pr", "edit", "42", "--repo", "github.example.test/team/project-memory", "--base", "main",
-        "--title", "memory: update mem_1", "--body", proposalBody("update"),
+        "--title", "memory: update mem_1", "--body-file", "-", proposalBody("update"),
       ],
       success(),
     );
@@ -1479,7 +1480,7 @@ describe("GitHubTeamService proposal publication", () => {
       "gh",
       [
         "pr", "edit", "42", "--repo", "github.example.test/team/project-memory", "--base", "main",
-        "--title", "memory: update mem_1", "--body", proposalBody("update"),
+        "--title", "memory: update mem_1", "--body-file", "-", proposalBody("update"),
       ],
       success(),
     );

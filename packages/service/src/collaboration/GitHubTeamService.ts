@@ -129,7 +129,7 @@ function proposalConflict(review: CollaborationReview): SyncProblem {
 function reviewerChanges(review: CollaborationReview): SyncProblem {
   return {
     code: "GITHUB_PROPOSAL_CONFLICT",
-    message: `The pull request ${review.url} contains changes by a reviewer that your change would overwrite, so nothing was pushed. ` +
+    message: `The pull request ${review.url} contains changes by someone else that your change would overwrite, so nothing was pushed. ` +
       "Merge or close the pull request first. If your change is still needed afterwards and was not proposed again, repeat it.",
   };
 }
@@ -1109,7 +1109,7 @@ export class GitHubTeamService {
       const review = await this.pullRequestOnBranch(config, existing.retry.branch, memoryId, "all");
       if (review === "unavailable") return this.schedulePublicationRetry(attemptOf(false), timestamp, publicationFailed);
       if (review !== undefined) {
-        existing = { ...existing, review };
+        existing = { ...existing, review, branchCommits: existing.branchCommits ?? existing.retry.commits ?? [] };
         await this.appendEvent(projectId, memoryId, "proposal_created", { reviewUrl: review.url });
         await this.appendEvent(projectId, memoryId, "review_created", { reviewUrl: review.url });
       }
@@ -1162,6 +1162,8 @@ export class GitHubTeamService {
       ? await this.findExistingPullRequest(config, branch, memoryId)
       : undefined;
     const existingReview = prior?.review ?? discovered;
+    // A teammate who edits the same memory can have opened this pull request, so its commits are not taken for our own.
+    if (discovered !== undefined) proposal = { ...proposal, branchCommits: proposal.branchCommits ?? [] };
     const isUpdate = existingReview !== undefined;
     let pushed = false;
     try {
@@ -1570,7 +1572,7 @@ export class GitHubTeamService {
       revision,
       files: new Map(files.stdout.split("\0").flatMap((line): [string, string][] => {
         const [object = "", path = ""] = line.split("\t");
-        return path === "" ? [] : [[memoryIdFromPath(path), object]];
+        return !path.endsWith(".json") ? [] : [[memoryIdFromPath(path), object]];
       })),
       listed: succeeded(manifest) ? listedMemories(manifest.stdout) : manifest.errorCode === undefined ? new Set() : undefined,
     };
@@ -1864,7 +1866,7 @@ function updatedDescription(memoryId: string, current: string, section: string):
   if (start === -1) return text.trim() === "" ? section : `${section}\n${text}`;
   const end = text.indexOf(descriptionEnd, start);
   const length = end === -1
-    ? /^\n*(?:OpenMembrane memory proposal\.\n*)?(?:- (?:Memory ID|Type|Scope|Sensitivity|Change|Not removed, because[^:\n]*): .*(?:\n|$))*/
+    ? /^\n*(?:OpenMembrane memory proposal\.\n*)?(?:- (?:Memory ID|Type|Scope|Sensitivity|Change|Not removed, because[^:\n]*): `[^`\n]*`(?:, `[^`\n]*`)*(?:\n|$))*/
       .exec(text.slice(start + marker.length))![0].length + marker.length
     : end + descriptionEnd.length - start;
   const rest = text.slice(start + length);

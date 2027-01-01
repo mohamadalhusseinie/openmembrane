@@ -17,6 +17,8 @@ export interface Command {
   cwd?: string;
   timeoutMs?: number;
   maxBufferBytes?: number;
+  /** Text for the standard input, for values that can exceed the length limit of a command line. */
+  input?: string;
   /** Variables merged over the runner's base environment for this command only. */
   env?: Readonly<Record<string, string>>;
   /** Marks Git commands for a memory checkout. The runner hardens them and verifies an existing checkout first. */
@@ -130,8 +132,8 @@ export class GitHubCli {
   updatePullRequest(input: PullRequestInput & { number: string }): Promise<CommandResult> {
     return this.runGh([
       "pr", "edit", input.number, "--repo", input.repository, "--base", input.base,
-      "--title", input.title, "--body", input.body,
-    ]);
+      "--title", input.title, "--body-file", "-",
+    ], input.body);
   }
 
   listPullRequests(repository: string, branch: string, state: "open" | "all"): Promise<CommandResult> {
@@ -270,10 +272,11 @@ export class GitHubCli {
     );
   }
 
-  private runGh(args: readonly string[]): Promise<CommandResult> {
+  private runGh(args: readonly string[], input?: string): Promise<CommandResult> {
     return this.runner.run({
       executable: "gh",
       args,
+      ...(input === undefined ? {} : { input }),
       timeoutMs: githubCommandTimeoutsMs.default,
       ...(this.projectRoot === undefined ? {} : { cwd: this.projectRoot }),
     });
@@ -368,6 +371,11 @@ export class ExecFileCommandRunner implements CommandRunner {
           ...(errorCode === undefined ? {} : { errorCode }),
         });
       });
+      if (command.input !== undefined) {
+        // A command that ends without reading its input reports the reason through its exit code.
+        child.stdin?.on("error", () => {});
+        child.stdin?.end(command.input);
+      }
       if (command.timeoutMs !== undefined) {
         timer = setTimeout(() => {
           timedOut = true;
