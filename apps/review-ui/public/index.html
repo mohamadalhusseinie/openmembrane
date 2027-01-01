@@ -1302,10 +1302,6 @@ async function mutateMemory(form, supersede) {
     const result = await apiRequest('/api/memories/' + encodeURIComponent(form.dataset.memoryId) + (supersede ? '/supersede' : ''), {
       method: supersede ? 'POST' : 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input),
     });
-    if (result.kind === 'retry_deferred') {
-      showToast(`These changes were not saved. Publication retry is deferred until ${formatDate(result.nextAttemptAt)}. Retry saving after that time; your edits remain in this form.`, 'error');
-      return;
-    }
     if (result.kind === 'rejected') {
       showToast(`These changes were not saved: ${result.message} Your edits remain in this form.`, 'error');
       return;
@@ -1313,7 +1309,9 @@ async function mutateMemory(form, supersede) {
     delete form.dataset.dirty;
     delete mutation.form.dataset.dirty;
     memoryDrafts.delete(key);
-    showToast(result.kind ? `Team publication: ${result.kind}` : supersede ? 'Memory superseded' : 'Memory updated', 'success');
+    showToast(result.kind === 'retry_deferred'
+      ? `Saved. An earlier publication failed, so this is sent for review at the next retry after ${formatDate(result.nextAttemptAt)}.`
+      : result.kind ? `Team publication: ${result.kind}` : supersede ? 'Memory superseded' : 'Memory updated', 'success');
     tabsLoaded.audit = false; tabsLoaded.export = false;
     tabsLoaded.overview = false;
     await Promise.all([loadMemories(), loadStaleMemories(), ...(currentTab === 'overview' ? [loadOverview()] : [])]);

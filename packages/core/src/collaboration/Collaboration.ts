@@ -85,6 +85,8 @@ export interface ProposalRetryState {
   branch?: string;
   /** When the user last accepted the content. A pull request closed before that did not reject it. */
   acceptedAt?: string;
+  /** When the accepted content reached the branch. A pull request merged after that contained it. */
+  pushedAt?: string;
 }
 
 export interface CollaborationProposal {

@@ -235,8 +235,10 @@ Failure behavior:
   its previously imported version.
 - Failed fetches leave existing memories available. Retrieval continues with
   possibly stale data.
-- A shared memory that differs from existing local content with the same ID
-  becomes a `conflict`. The local content is not overwritten.
+- A shared memory that differs from active local content with the same ID
+  becomes a `conflict`. The local content is not overwritten. A new memory that
+  only waits for its review is not in use, so the merged version is imported even
+  when reviewers edited it.
 - A publication is refused if the current default-branch snapshot is invalid.
   Failures are stored as `sync_failed` with a safe diagnostic and retried with
   exponential backoff from one minute to one hour.

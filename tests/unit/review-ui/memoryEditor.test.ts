@@ -120,9 +120,12 @@ describe("review UI memory editor", () => {
     expect(staleAfter.dataset.dirty).toBe("true");
     expect(otherAfter.closest("tr")).toMatchObject({ hidden: false });
     expect(staleAfter.closest("details")).toMatchObject({ open: true });
-    expect(savedAfter.dataset.dirty).toBe(outcome === "success" ? undefined : "true");
+    expect(savedAfter.dataset.dirty).toBe(outcome === "success" || outcome === "retry_deferred" ? undefined : "true");
     expect(context.apiRequest).toHaveBeenCalledTimes(1);
     expect(context.showToast).toHaveBeenCalledWith(expect.stringContaining("This memory already has a pending request"), "error");
+    if (outcome === "retry_deferred") {
+      expect(context.showToast).toHaveBeenLastCalledWith(expect.stringMatching(/^Saved\..*next retry after/), "success");
+    }
     expect(savedAfter.querySelectorAll().every(control => !control.disabled)).toBe(true);
     expect(saving.querySelectorAll().every(control => !control.disabled)).toBe(true);
   });
@@ -242,10 +245,8 @@ describe("review UI memory editor", () => {
     expect(getElementById("memories-content").innerHTML).not.toContain("stale graph error");
   });
 
-  it.each([
-    { kind: "retry_deferred", nextAttemptAt: "2026-10-17T16:00:00Z" },
-    { kind: "rejected", message: "The memory cannot be published safely." },
-  ])("preserves unsaved form fields when publication is $kind", async (result) => {
+  it("preserves unsaved form fields when publication is rejected", async () => {
+    const result = { kind: "rejected", message: "The memory cannot be published safely." };
     const { context } = await setupUi();
     const fields = { content: "Unsaved edits", type: "coding_rule", scope: "frontend", tags: "new" };
     const buttons = [{ disabled: false }, { disabled: false }];

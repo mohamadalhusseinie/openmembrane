@@ -732,33 +732,26 @@ export class GitHubTeamService {
 
   private async importMemory(projectId: string, memory: SharedMemoryEntry): Promise<void> {
     const current = await this.memoryStore.findById(projectId, memory.id);
-    if (current !== undefined && current.source.kind !== "import" && !sameSharedMemory(current, memory)) {
+    if (current !== undefined && sameSharedMemory(current, memory)) return;
+    if (current !== undefined && current.source.kind !== "import") {
       const existing = await this.collaborationStore.getProposal(projectId, memory.id);
-      if (isSupersededProposalStaging(current, existing, memory)) {
-        // Repository provenance stays local: it is never in the shared payload but must survive activation.
-        await this.memoryStore.save({
-          ...memory,
-          source: { kind: "import", tool: "github", ...(current.source.repository ? { repository: current.source.repository } : {}) },
+      if (!isSupersededProposalStaging(current, existing)) {
+        const timestamp = this.now();
+        await this.collaborationStore.saveProposal({
+          ...(existing ?? {
+            projectId,
+            memory,
+            retry: { status: "not_scheduled" as const, attempts: 0 },
+            createdAt: timestamp,
+          }),
+          state: "conflict",
+          updatedAt: timestamp,
         });
-        await this.appendEvent(projectId, memory.id, "memory_imported");
+        await this.appendEvent(projectId, memory.id, "memory_conflicted");
         return;
       }
-      const timestamp = this.now();
-      await this.collaborationStore.saveProposal({
-        ...(existing ?? {
-          projectId,
-          memory,
-          retry: { status: "not_scheduled" as const, attempts: 0 },
-          createdAt: timestamp,
-        }),
-        state: "conflict",
-        updatedAt: timestamp,
-      });
-      await this.appendEvent(projectId, memory.id, "memory_conflicted");
-      return;
     }
-    if (current !== undefined && sameSharedMemory(current, memory)) return;
-    // Keep local repository provenance only while the imported content still matches what the evidence supports.
+    // Repository provenance is never in the shared payload. Keep it only while the content still matches what the evidence supports.
     const repository = current?.content === memory.content ? current.source.repository : undefined;
     await this.memoryStore.save({ ...memory, source: { kind: "import", tool: "github", ...(repository ? { repository } : {}) } });
     await this.appendEvent(projectId, memory.id, "memory_imported");
@@ -819,8 +812,9 @@ export class GitHubTeamService {
     const finished = existing?.state === "active" || existing?.state === "rejected";
     const attemptOf = (freshAttempt: boolean): CollaborationProposal => {
       const attempt = this.proposalForAttempt(existing, memory, timestamp, freshAttempt, operation, removalMemoryIds);
-      const accepted = automaticRetry ? existing?.retry.acceptedAt : timestamp;
-      return accepted === undefined ? attempt : acceptedAt(attempt, accepted);
+      if (!automaticRetry) return acceptedAt(attempt, timestamp);
+      const accepted = existing?.retry.acceptedAt;
+      return accepted === undefined ? attempt : { ...attempt, retry: { ...attempt.retry, acceptedAt: accepted } };
     };
     if (existing?.state === "sync_failed" && existing.retry.nextAttemptAt !== undefined && timestamp < existing.retry.nextAttemptAt) {
       // The scheduled retry must publish what was accepted last.
@@ -858,7 +852,7 @@ export class GitHubTeamService {
     if (reviewView?.state === "MERGED") {
       const review = mergedReview(existing!.review!, reviewView);
       if (automaticRetry) {
-        const shared = await this.isShared(config, existing!);
+        const shared = pushedBefore(existing!, reviewView.mergedAt) || await this.isShared(config, existing!);
         if (shared === undefined) return this.schedulePublicationRetry(existing!, timestamp, publicationFailed);
         if (shared) {
           // The next refresh activates it together with importing the merged snapshot and its removals.
@@ -879,7 +873,7 @@ export class GitHubTeamService {
     const freshLifecycle = staleReview || finished;
     const failedBranch = freshLifecycle || prior !== undefined ? undefined : existing?.retry.branch;
     const branch = prior?.review?.branch ?? failedBranch ?? proposalBranch(memoryId, timestamp, freshLifecycle);
-    const proposal = onBranch(attemptOf(freshLifecycle), branch);
+    let proposal = onBranch(attemptOf(freshLifecycle), branch);
     if (reviewView?.state === "CLOSED") {
       // The replacement takes the place of the closed proposal in one write. Until then the accepted content stays queued,
       // so neither a failed history write nor an interruption can leave only the rejection.
@@ -916,6 +910,8 @@ export class GitHubTeamService {
       await this.collaborationStore.saveProposal(this.failedProposal(proposal, timestamp, publicationFailed.code));
       await this.runPublicationCommand(this.github.pushBranch(config.checkoutPath, branch));
       pushed = true;
+      proposal = { ...proposal, retry: { ...proposal.retry, pushedAt: this.now() } };
+      await this.collaborationStore.saveProposal(this.failedProposal(proposal, timestamp, publicationFailed.code));
 
       const pullRequest = {
         repository: repositoryAddress(config.repository),
@@ -1237,6 +1233,7 @@ export class GitHubTeamService {
         nextAttemptAt: new Date(Date.parse(timestamp) + retryDelayMs(attempts)).toISOString(),
         ...(proposal.retry.branch === undefined ? {} : { branch: proposal.retry.branch }),
         ...(proposal.retry.acceptedAt === undefined ? {} : { acceptedAt: proposal.retry.acceptedAt }),
+        ...(proposal.retry.pushedAt === undefined ? {} : { pushedAt: proposal.retry.pushedAt }),
         failureCode,
       },
       updatedAt: timestamp,
@@ -1466,15 +1463,11 @@ function sameSharedMemory(current: MemoryEntry, remote: SharedMemoryEntry): bool
   return JSON.stringify(shared) === JSON.stringify(remote);
 }
 
-function isSupersededProposalStaging(
-  current: MemoryEntry,
-  proposal: CollaborationProposal | undefined,
-  remote: SharedMemoryEntry,
-): boolean {
+/** A staged memory is not in use, so the reviewed default branch decides its content, also when reviewers edited the proposal. */
+function isSupersededProposalStaging(current: MemoryEntry, proposal: CollaborationProposal | undefined): boolean {
   return current.status === "superseded" &&
     (proposal?.state === "proposed" || proposal?.state === "sync_failed") &&
-    proposal.operation !== "remove" &&
-    JSON.stringify(proposal.memory) === JSON.stringify(remote);
+    proposal.operation !== "remove";
 }
 
 function optionalString(value: unknown): boolean {
@@ -1509,7 +1502,14 @@ function onBranch(proposal: CollaborationProposal, branch: string): Collaboratio
 }
 
 function acceptedAt(proposal: CollaborationProposal, timestamp: string): CollaborationProposal {
-  return { ...proposal, retry: { ...proposal.retry, acceptedAt: timestamp } };
+  const { pushedAt: _previousContent, ...retry } = proposal.retry;
+  return { ...proposal, retry: { ...retry, acceptedAt: timestamp } };
+}
+
+/** A pull request merged after the push contained the pending content, even if reviewers then edited it. */
+function pushedBefore(proposal: CollaborationProposal, mergedAt: string | undefined): boolean {
+  return mergedAt !== undefined && proposal.retry.pushedAt !== undefined &&
+    Date.parse(mergedAt) > Date.parse(proposal.retry.pushedAt);
 }
 
 function acceptedAfter(proposal: CollaborationProposal, closedAt: string | undefined): boolean {
