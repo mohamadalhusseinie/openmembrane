@@ -844,11 +844,11 @@ export class GitHubTeamService {
         const shared = await this.isShared(config, existing!);
         if (shared === undefined) return this.schedulePublicationRetry(existing!, timestamp, publicationFailed);
         if (shared) {
+          // The next refresh activates it together with importing the merged snapshot and its removals.
           const merged: CollaborationProposal = {
-            ...existing!, state: "active", review, retry: { status: "not_scheduled", attempts: 0 }, updatedAt: timestamp,
+            ...existing!, state: "proposed", review, retry: { status: "not_scheduled", attempts: 0 }, updatedAt: timestamp,
           };
           await this.collaborationStore.saveProposal(merged);
-          await this.appendEvent(projectId, memoryId, "review_merged", { reviewUrl: review.url });
           return { kind: "published", proposal: merged };
         }
       }

@@ -1006,9 +1006,9 @@ describe("GitHubTeamService proposal publication", () => {
   });
 
   it.each([
-    ["finishes", "has the pending edit", "Use signals.", { state: "active", review: { id: "42" } }, 0],
-    ["proposes", "lacks the pending edit", "Older content.", { state: "proposed", review: { id: "1" } }, 1],
-  ])("%s a retry whose pull request was merged when the default branch %s", async (_outcome, _name, shared, expected, creations) => {
+    ["finishes", "has the pending edit", "Use signals.", { state: "proposed", review: { id: "42" } }, 0, 0],
+    ["proposes", "lacks the pending edit", "Older content.", { state: "proposed", review: { id: "1" } }, 1, 1],
+  ])("%s a retry whose pull request was merged when the default branch %s", async (_outcome, _name, shared, expected, creations, merges) => {
     const storageDir = await createStorageDir();
     const publication = new PublicationRunner(githubProjectConfig(storageDir).checkoutPath, [sharedMemory({ content: shared })]);
     const { service, collaborationStore } = createService(storageDir, withResponses(publication, (command) =>
@@ -1025,9 +1025,8 @@ describe("GitHubTeamService proposal publication", () => {
 
     await expect(collaborationStore.getProposal("project-a", "mem_1")).resolves.toMatchObject(expected);
     expect(publication.commands.filter((command) => command.args[1] === "create")).toHaveLength(creations);
-    await expect(collaborationStore.listEvents("project-a")).resolves.toEqual(expect.arrayContaining([
-      expect.objectContaining({ type: "review_merged", reviewUrl: existingOpenProposal().review!.url }),
-    ]));
+    const events = await collaborationStore.listEvents("project-a");
+    expect(events.filter((event) => event.type === "review_merged" && event.reviewUrl === existingOpenProposal().review!.url)).toHaveLength(merges);
   });
 
   it("records the rejection when an edit is repeated before a refresh noticed the closed pull request", async () => {
@@ -1945,11 +1944,12 @@ describe("GitHubTeamService refreshBeforeRetrieval", () => {
     await expect(memoryStore.findById("project-a", "mem_new")).resolves.toMatchObject({ status: "active", source: { kind: "import", tool: "github" } });
   });
 
-  it("imports a first proposal that was merged before its creation was confirmed", async () => {
+  it.each(["refresh", "retry"])("imports a first proposal that was merged before its creation was confirmed when the %s runs first", async (first) => {
     const storageDir = await createStorageDir();
     const runner = new ExpectedCommandRunner();
-    addFullRefreshCommands(runner, storageDir, [sharedMemory()]);
+    addFullRefreshCommands(runner, storageDir, [sharedMemory()], 4);
     const { service, collaborationStore, memoryStore } = createService(storageDir, withResponses(runner, (command) => {
+      if (isRepositoryView(command)) return repositoryView({ isPrivate: true });
       if (command.args[0] !== "pr") return undefined;
       return command.args[1] === "view" ? mergedPullRequest() : openPullRequest();
     }));
@@ -1961,13 +1961,17 @@ describe("GitHubTeamService refreshBeforeRetrieval", () => {
       ...proposal,
       memory: sharedMemory(),
       state: "sync_failed",
-      retry: { status: "scheduled", attempts: 1, nextAttemptAt: "2027-01-01T00:00:00.000Z", branch: "openmembrane/memory/mem_1" },
+      retry: { status: "scheduled", attempts: 1, nextAttemptAt: "2026-09-12T11:00:00.000Z", branch: "openmembrane/memory/mem_1" },
     });
 
+    if (first === "refresh") await service.refreshBeforeRetrieval("project-a");
+    await service.retryEligiblePublications("project-a");
     await service.refreshBeforeRetrieval("project-a");
 
     await expect(memoryStore.list("project-a")).resolves.toEqual([expect.objectContaining({ id: "mem_1", status: "active" })]);
-    await expect(collaborationStore.getProposal("project-a", "mem_1")).resolves.toMatchObject({ state: "sync_failed" });
+    await expect(collaborationStore.getProposal("project-a", "mem_1")).resolves.toMatchObject({ state: "active", review: { id: "42" } });
+    const events = await collaborationStore.listEvents("project-a");
+    expect(events.filter((event) => event.type === "review_merged")).toHaveLength(1);
   });
 
   it("imports a merged replacement over its superseded local proposal staging record", async () => {
