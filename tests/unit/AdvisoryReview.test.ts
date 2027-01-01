@@ -257,7 +257,7 @@ describe("advisory review data boundaries", () => {
 
   it.each([
     ".docker/config.json", "deploy/.docker/config.json", ".yarnrc.yml", "apps/web/.yarnrc.yaml", ".aws/config",
-    ".kube/config", ".ssh/config", "_netrc", "infra/prod.tfvars", "infra/terraform.tfstate"
+    ".kube/config", ".ssh/config", "_netrc", "infra/prod.auto.tfvars.json", "infra/terraform.tfstate.backup"
   ])("withholds the credential store %s, also as a previous path", async (path) => {
     const renamed: ChangedFile = { ...addedFile("src/example.ts", ["auth: dXNlcjpwYXNz"]), status: "renamed", previousPath: path };
     for (const file of [addedFile(path, ["auth: dXNlcjpwYXNz"]), renamed]) {
