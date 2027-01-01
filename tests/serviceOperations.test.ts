@@ -279,6 +279,124 @@ describe("Project service operations", () => {
     });
   });
 
+  it("takes every accepted memory out of use before the first GitHub request of its publication", async () => {
+    const runner = new GitHubModeRunner();
+    const observed: Array<{ active: number; recorded: string[] }> = [];
+    const { context, handlers } = await createHandlers({ githubRunner: {
+      run: async (command) => {
+        if (publishing) {
+          observed.push({
+            active: (await context.memoryStore.list("project-a")).length,
+            recorded: (await context.collaborationStore.listProposals("project-a")).map((proposal) => proposal.state),
+          });
+        }
+        return runner.run(command);
+      },
+    } });
+    let publishing = false;
+    await configureGitHubMode(handlers);
+    publishing = true;
+
+    const result = await handlers.proposeMemoryFromSession({
+      transcript: "rule: This project uses Angular standalone components. Do not introduce NgModules.\n" +
+        "rule: Use PostgreSQL migrations for schema changes. Do not edit tables manually.",
+    });
+
+    expect(result.proposalCount).toBe(2);
+    expect(observed[0]).toEqual({ active: 0, recorded: ["sync_failed", "sync_failed"] });
+    expect(observed.every((state) => state.active === 0)).toBe(true);
+    await expect(handlers.getCollaborationStatus({})).resolves.toMatchObject({ proposals: { proposed: 2, syncFailed: 0 } });
+  });
+
+  it.each(["automatic", "approved"])("keeps an %s memory proposed and out of use when the daemon stops before it is saved", async (kind) => {
+    const { context, handlers } = await createHandlers({ githubRunner: new GitHubModeRunner() });
+    await configureGitHubMode(handlers);
+    await context.pendingCandidateStore.save(candidate({ id: "cand_manual", projectId: "project-a", content: "Use standalone route components." }));
+    const save = vi.spyOn(context.memoryStore, "save").mockRejectedValue(new Error("stopped"));
+
+    await expect(kind === "approved"
+      ? handlers.approveMemoryCandidate({ candidateId: "cand_manual" })
+      : handlers.remember({ content: "Use PostgreSQL migrations for schema changes.", type: "coding_rule", confidence: "high" })).rejects.toThrow();
+
+    expect(save.mock.calls.map(([memory]) => memory.status)).toEqual(["superseded"]);
+    await expect(context.memoryStore.list("project-a")).resolves.toEqual([]);
+    await expect(context.collaborationStore.listProposals("project-a")).resolves.toMatchObject([{ state: "sync_failed" }]);
+  });
+
+  it.each(["rejectMemoryCandidate", "rejectAllCandidates"] as const)("%s withdraws the queued proposal of an unfinished approval", async (operation) => {
+    const { context, handlers } = await createHandlers({ githubRunner: new GitHubModeRunner() });
+    await configureGitHubMode(handlers);
+    await context.pendingCandidateStore.save(candidate({ id: "cand_manual", projectId: "project-a", content: "Use standalone route components." }));
+    vi.spyOn(context.memoryStore, "save").mockRejectedValueOnce(new Error("stopped"));
+    await expect(handlers.approveMemoryCandidate({ candidateId: "cand_manual" })).rejects.toThrow();
+
+    await handlers[operation]({ candidateId: "cand_manual" });
+
+    await expect(context.pendingCandidateStore.list("project-a")).resolves.toEqual([]);
+    await expect(context.collaborationStore.getProposal("project-a", "mem_manual")).resolves.toMatchObject({
+      state: "rejected", retry: { status: "not_scheduled" },
+    });
+    await context.pendingCandidateStore.save(candidate({ id: "cand_manual", projectId: "project-a", content: "Use standalone route components." }));
+    vi.spyOn(context.memoryStore, "save").mockRejectedValueOnce(new Error("stopped"));
+    await expect(handlers.approveMemoryCandidate({ candidateId: "cand_manual" })).rejects.toThrow();
+    await expect(context.collaborationStore.getProposal("project-a", "mem_manual")).resolves.toMatchObject({ state: "sync_failed" });
+  });
+
+  it("keeps the reviewed version in use when its candidate is approved again", async () => {
+    const { context, handlers } = await createHandlers({ githubRunner: new GitHubModeRunner() });
+    await configureGitHubMode(handlers);
+    await context.pendingCandidateStore.save(candidate({ id: "cand_manual", projectId: "project-a", content: "Use standalone route components." }));
+    const reviewed = entry({ id: "mem_manual", projectId: "project-a", content: "Prefer signals over observables in templates.", status: "active" });
+    await context.memoryStore.save(reviewed);
+
+    await expect(handlers.approveMemoryCandidate({ candidateId: "cand_manual" })).resolves.toMatchObject({ kind: "published" });
+
+    await expect(context.memoryStore.findById("project-a", "mem_manual")).resolves.toMatchObject({ content: reviewed.content, status: "active" });
+    await expect(context.collaborationStore.getProposal("project-a", "mem_manual")).resolves.toMatchObject({
+      memory: { content: "Use standalone route components." },
+    });
+  });
+
+  it("keeps the queued proposal when editing its candidate fails and withdraws it when the edit is saved", async () => {
+    const { context, handlers } = await createHandlers({ githubRunner: new GitHubModeRunner() });
+    await configureGitHubMode(handlers);
+    const pending = candidate({
+      id: "cand_scan", projectId: "project-a", content: "Use standalone route components.",
+      source: { kind: "import", tool: "repository-bootstrap", repository: {
+        runId: "run_1", filePath: "src/rules.ts", startLine: 1, endLine: 1, snapshotCommit: "a".repeat(40),
+        observedAt: "2026-11-28T00:00:00.000Z", attribution: "line_history", historyStatus: "available", commits: [],
+        pullRequestStatus: "not_requested", pullRequests: [],
+      } },
+    });
+    await context.pendingCandidateStore.save(pending);
+    vi.spyOn(context.memoryStore, "save").mockRejectedValueOnce(new Error("stopped"));
+    await expect(handlers.approveMemoryCandidate({ candidateId: "cand_scan" })).rejects.toThrow();
+    const edit = { candidateId: "cand_scan", runId: "run_1", content: "Use standalone components for every route." };
+
+    await expect(handlers.updateMemoryCandidate({ ...edit, expectedUpdatedAt: "2020-01-01T00:00:00.000Z" })).rejects.toThrow("Refresh");
+    await expect(context.collaborationStore.getProposal("project-a", "mem_scan")).resolves.toMatchObject({ state: "sync_failed" });
+
+    await handlers.updateMemoryCandidate({ ...edit, expectedUpdatedAt: pending.updatedAt });
+    await expect(context.collaborationStore.getProposal("project-a", "mem_scan")).resolves.toMatchObject({ state: "rejected" });
+  });
+
+  it("does not reject a candidate locally when its proposal may already be on GitHub", async () => {
+    const { context, handlers } = await createHandlers({ githubRunner: new GitHubModeRunner() });
+    await configureGitHubMode(handlers);
+    const pending = candidate({ id: "cand_manual", projectId: "project-a", content: "Use standalone route components." });
+    await context.pendingCandidateStore.save(pending);
+    await handlers.approveMemoryCandidate({ candidateId: "cand_manual" });
+    await context.pendingCandidateStore.save(pending);
+
+    await expect(handlers.rejectMemoryCandidate({ candidateId: "cand_manual" })).rejects.toThrow("already approved");
+    await context.pendingCandidateStore.save(candidate({ id: "cand_queued", projectId: "project-a", content: "Run database migrations before deployment." }));
+    vi.spyOn(context.memoryStore, "save").mockRejectedValueOnce(new Error("stopped"));
+    await expect(handlers.approveMemoryCandidate({ candidateId: "cand_queued" })).rejects.toThrow();
+    await expect(handlers.rejectAllCandidates({})).rejects.toThrow("cand_manual was already approved");
+    await expect(context.pendingCandidateStore.list("project-a")).resolves.toHaveLength(2);
+    await expect(context.collaborationStore.getProposal("project-a", "mem_queued")).resolves.toMatchObject({ state: "sync_failed" });
+  });
+
   it("publishes an automatically accepted GitHub proposal when its memory_saved audit write fails", async () => {
     const { context, handlers } = await createHandlers({ githubRunner: new GitHubModeRunner() });
     await configureGitHubMode(handlers);
@@ -606,6 +724,29 @@ describe("Project service operations", () => {
       expect.objectContaining({ kind: "published", proposal: expect.objectContaining({ state: "proposed" }) }),
     ]));
     await expect(handlers.searchMemory({ query: "runtime config staging" })).resolves.toEqual([]);
+  });
+
+  it("shares a confidential candidate with the team only when it is approved individually", async () => {
+    const { context, handlers } = await createHandlers({ githubRunner: new GitHubModeRunner() });
+    await configureGitHubMode(handlers);
+    const projectId = "project-a";
+    await context.pendingCandidateStore.save(candidate({ id: "cand_plain", projectId, content: "Runtime config is preferred over compile-time." }));
+    await context.pendingCandidateStore.save(candidate({ id: "cand_conf", projectId, content: "Customer exports run only in the audited job.", sensitivity: "confidential" }));
+
+    const bulk = await handlers.approveAllCandidates({});
+
+    expect(bulk.approved).toHaveLength(1);
+    expect(bulk.skipped).toEqual([{ candidateId: "cand_conf", reason: expect.stringContaining("individually") }]);
+    await expect(handlers.listMemoryCandidates({})).resolves.toEqual([expect.objectContaining({ id: "cand_conf" })]);
+    await expect(handlers.approveMemoryCandidate({ candidateId: "cand_conf" })).resolves.toMatchObject({ kind: "published" });
+
+    const { proposals } = await handlers.listCollaborationProposals({});
+    expect(proposals).toHaveLength(2);
+    expect(proposals.find((proposal) => proposal.content.startsWith("Customer"))).toMatchObject({
+      operation: "upsert", state: "proposed", review: { url: expect.stringContaining("/pull/") },
+      history: expect.arrayContaining([expect.objectContaining({ type: "review_created", reviewUrl: expect.stringContaining("/pull/") })]),
+    });
+    expect((await handlers.listCollaborationProposals({ limit: 1 })).proposals).toHaveLength(1);
   });
 
   it("returns credential-free collaboration status without subprocess output", async () => {

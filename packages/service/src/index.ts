@@ -5,7 +5,7 @@ export { canonicalStoragePath } from "./storagePath";
 export type { ProjectRef, ProjectState, CreateServiceOptions } from "./factory";
 export type {
   ApproveAllCandidatesInput, ApproveMemoryCandidateInput, ConfigureGitHubTeamModeInput, ConnectGitHubTeamModeInput,
-  ExportStaticMemoryFilesInput, GetCollaborationStatusInput, GetDiagnosticsInput,
+  ExportStaticMemoryFilesInput, GetCollaborationStatusInput, GetDiagnosticsInput, ListCollaborationProposalsInput,
   GetGitHubTeamOnboardingInput, GetProjectRulesInput, GetRelevantContextInput, ListAuditLogInput, ListGitHubRepositoriesInput,
   ListMemoryCandidatesInput, ProposeMemoryInput, RejectAllCandidatesInput,
   RejectMemoryCandidateInput, RememberInput, ReviewStaleMemoriesInput,

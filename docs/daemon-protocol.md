@@ -79,6 +79,7 @@ audit before retrying a mutation.
 | `team connect [--repo <owner/name\|url>] [--project <id>]` | `getGitHubTeamOnboarding`, `listGitHubRepositories`, `validateGitHubRepository`, `connectGitHubTeam` (interactive terminal only) |
 | `team configure --owner <owner> --repo <name> [--host <host>]` | `configureGitHubTeamMode` |
 | `team status` | `getCollaborationStatus` |
+| `team proposals [--limit <n>]` | `listCollaborationProposals` |
 | `bootstrap status [--source working_tree|snapshot]` | `getRepositoryBootstrapStatus` |
 | `bootstrap plan --files <paths> [--source working_tree|snapshot] [--budget standard|expanded]` | `planRepositoryBootstrap` |
 | `bootstrap accept` / `retry --consent-token <token> --selection-token <token> --files <paths>` | `decideRepositoryBootstrap` |
@@ -236,6 +237,15 @@ Guided GitHub Team onboarding uses four additive endpoints:
 Listing and connecting failures (for example authentication, rate limits, or
 missing replacement confirmation) return HTTP 422 with a safe code and
 diagnostic ID. `getCollaborationStatus` also reports `repositoryInitialized`.
+`GET /v1/collaboration/proposals` returns the locally recorded proposals, most
+recently updated first (`limit` up to 500, default 50), with their memory ID,
+content, operation, state, pull request, retry status (with `acceptedAt`, the
+time the content was last accepted, and `commits`, the commits with that content
+while its publication is unconfirmed), and event `history` (each event
+may carry `reviewUrl` and `closedBy`). It reads local records only and works
+without `gh`. In GitHub Team projects, `approveAllCandidates` returns
+`confidential` candidates in `skipped`; they stay pending until they are approved
+individually.
 The daemon never starts `gh auth login`; the CLI and Review UI launch it in
 a user-visible terminal. Repository metadata uses `gh`'s `defaultBranchRef`
 field.

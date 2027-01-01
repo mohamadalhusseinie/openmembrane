@@ -112,11 +112,15 @@ Controls:
   accessible under the same owner and name, and still private. Otherwise it
   pushes nothing, records `GITHUB_REPOSITORY_UNAVAILABLE` or
   `GITHUB_REPOSITORY_NOT_PRIVATE`, and schedules a retry that repeats the check.
+- Before each import, a repository that is no longer private stops
+  synchronization. Nothing is imported, existing memories stay in use, and a
+  `GITHUB_REPOSITORY_NOT_PRIVATE` diagnostic is recorded.
 
 Residual risk: a repository made public between the check and the push still
 receives that memory, and memory published earlier is exposed regardless.
-Imports continue from a repository that became public. New collaborators, and
-changes to write permission or archived state, are not checked. "Private" also says nothing about how many people have access. The
+If GitHub cannot be asked before an import, but the repository can still be
+fetched, the import continues. New collaborators, and changes to write
+permission or archived state, are not checked. "Private" also says nothing about how many people have access. The
 non-interactive `team configure` command does not check archived state or write
 permission.
 
@@ -224,12 +228,20 @@ Failure behavior:
 
 - Quarantined records are not saved. Valid records in the same snapshot are
   still imported, and local events record the quarantine.
-- An incomplete import does not advance the checkpoint, so it is retried. It also
-  does not process removals.
+- An incomplete import does not advance the checkpoint, so it is retried.
+- The manifest alone decides removals. A memory it no longer lists is removed
+  even if another record is quarantined. A manifest with duplicate or
+  malformed IDs removes nothing. A listed but quarantined record keeps
+  its previously imported version.
 - Failed fetches leave existing memories available. Retrieval continues with
   possibly stale data.
-- A shared memory that differs from existing local content with the same ID
-  becomes a `conflict`. The local content is not overwritten.
+- A shared memory that differs from active local content with the same ID
+  becomes a `conflict`. The local content is not overwritten. A new memory that
+  only waits for its review is not in use, so the merged version is imported even
+  when reviewers edited it.
+- If the closure or merge of a pull request cannot be saved, refresh records
+  `GITHUB_REVIEW_STATE_NOT_SAVED`, existing memories stay available, and the
+  next refresh tries again.
 - A publication is refused if the current default-branch snapshot is invalid.
   Failures are stored as `sync_failed` with a safe diagnostic and retried with
   exponential backoff from one minute to one hour.
@@ -255,10 +267,18 @@ Reading also stops as soon as one memory read times out. A stopped read records
 next refresh or publication retry reads the memories again. After a pull request
 check times out, the remaining checks wait for the next refresh.
 
+An accepted memory is recorded as a proposal first and then saved locally as not in
+use, both before the first GitHub request. If the daemon stops at any point, the
+memory stays unused until it is reviewed, and the next retry publishes it. If the
+approval of a candidate stopped halfway, rejecting or editing the candidate
+withdraws the queued proposal. Once its content may be on GitHub, this is refused,
+because only the pull request can decide then, and a bulk rejection changes nothing.
+
 A push that reaches its time limit may already have been accepted by GitHub. The
 proposal stays `sync_failed` until a push is confirmed, even when its pull request
-is already open, and the retry looks for an existing pull request before it
-creates one. Diagnostics for stopped imports are recorded once until the daemon
+is already open. The proposal and its branch are saved before the push. The retry
+looks for an open, closed, or merged pull request of that branch before it creates
+one, and waits if GitHub cannot answer. Diagnostics for stopped imports are recorded once until the daemon
 restarts or the repository is reconnected.
 
 The content hash detects inconsistency or corruption. It is not a signature: a
@@ -276,21 +296,26 @@ writer who can change a memory can also change the manifest.
 3. Content edits are evaluated again before an update is proposed.
 4. Local source and evidence metadata is removed. The complete shared record is
    validated and scanned for secrets.
-5. The pull request description contains the memory ID, type, scope, and kind of
-   change. The content itself is in the changed file.
+5. The pull request description contains the memory ID, type, scope, sensitivity,
+   and kind of change. The content itself is in the changed file.
 
 **After import**
 
 Imported records receive the validation above. The noise, safety, and size
-policies are *not* applied again.
+policies are *not* applied again. This is deliberate: the reviewed default branch
+decides, and every client must import the same memories. Filters that differ
+between client versions would give teammates different knowledge.
 
 Secret detection is pattern-based and can miss secrets. The import scan examines
 both the stored JSON text and the decoded values. Reviewers must check proposals
 for secrets: a secret pushed to a proposal branch is exposed even if the pull
 request is never merged, and must be rotated.
 
-`confidential` memories always need explicit local approval, but approval
-publishes them like any other memory. This differs from static exports, which
+`confidential` memories are never accepted automatically. In GitHub Team projects,
+bulk approval skips them, so each one needs its own approval before it is
+published. They can be shared because this label also covers ordinary security
+rules. Later edits of an approved memory are published without another question.
+This differs from static exports, which
 omit them by default, and the knowledge gate, which never accepts them.
 
 **Local configuration**
@@ -375,11 +400,10 @@ These are limitations of the current implementation, not planned guarantees.
 
 | Gap | Current mitigation |
 |---|---|
-| Visibility is not rechecked before importing, and collaborator changes are not detected | Owner reviews repository settings |
+| Collaborator changes are not detected | Owner reviews repository settings |
 | Direct pushes are imported like merged pull requests | Branch protection |
-| Policy filters are not applied to imported content | Pull request review |
-| Approved `confidential` memories are published | User declines approval |
-| One invalid record delays removals for the whole snapshot | Fix the record on the default branch |
+| Noise, safety, and size policies are not applied to imported content, by design | Pull request review |
+| Individually approved `confidential` memories are published | User declines approval; reviewers see the sensitivity |
 | Offline clients keep serving removed memories | Restore connectivity |
 | The size of downloaded Git history is not limited | Clone and fetch time limits |
 | Local project state selects the repository without an integrity check | Use trusted project directories |
@@ -391,7 +415,8 @@ Automated tests cover the main controls:
 
 | Area | Tests |
 |---|---|
-| Format validation, publication, import, quarantine, conflicts, retries | `tests/unit/GitHubTeamService.test.ts` |
+| Format validation, publication, import, removals, quarantine, conflicts, retries | `tests/unit/GitHubTeamService.test.ts` |
+| Individual approval of `confidential` memories | `tests/serviceOperations.test.ts` |
 | Repository eligibility and replacement | `tests/unit/GitHubTeamOnboarding.test.ts` |
 | Local configuration and proposal persistence | `tests/unit/CollaborationStore.test.ts` |
 | Repository recheck, default branch changes, memory limit | `tests/unit/GitHubTeamService.test.ts` |

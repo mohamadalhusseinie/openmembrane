@@ -5,7 +5,7 @@ import { ConflictDetector } from "../deduplication/ConflictDetector";
 import { OpenMembraneError } from "../errors/OpenMembraneError";
 import { SecretDetector } from "../filtering/SecretDetector";
 import { PolicyEngine } from "../policy/PolicyEngine";
-import { memoryEntryFromCandidate, type MemoryEntry } from "../types/MemoryEntry";
+import { memoryEntryFromCandidate, saveAcceptedMemory, type MemoryEntry, type StageMemory } from "../types/MemoryEntry";
 import { sensitivityRank, type MemoryCandidate } from "../types/MemoryCandidate";
 import type { AuditLogStore, MemoryStore, PendingCandidateStore } from "../types/Storage";
 
@@ -26,6 +26,8 @@ export interface BatchApproveResult {
 
 export interface MemoryApprovalOptions {
   preserveExistingConflicts?: boolean;
+  /** The approved memory waits for a review outside this service instead of being put in use. */
+  stage?: StageMemory;
   runId?: string;
 }
 
@@ -89,7 +91,13 @@ export class MemoryApprovalService {
     const duplicate = this.deduplicator.findDuplicate(candidate, existing);
     const fingerprint = sessionCandidateFingerprint(candidate);
     const approvedAt = nowIso();
-    const memory = duplicate ?? await this.memoryStore.save(memoryEntryFromCandidate(candidate, approvedAt));
+    const memory = duplicate ?? await saveAcceptedMemory(
+      this.memoryStore,
+      memoryEntryFromCandidate(candidate, approvedAt),
+      // Links resolved since detection must not reach the shared proposal's removal list.
+      currentConflicts.filter(id => candidate.conflictWith?.includes(id)),
+      options.stage,
+    );
     await this.auditMemorySaved({
       id: createId("audit"),
       projectId,
@@ -122,13 +130,6 @@ export class MemoryApprovalService {
 
     await this.pendingCandidateStore.remove(projectId, candidateId);
     return memory;
-  }
-
-  /** Recorded conflict links that still conflict with active memory; resolved links are dropped. */
-  async effectiveConflictIds(projectId: string, candidate: MemoryCandidate): Promise<string[]> {
-    if (!candidate.conflictWith?.length) return [];
-    const recorded = new Set(candidate.conflictWith);
-    return this.currentConflictIds(candidate, await this.memoryStore.list(projectId)).filter(id => recorded.has(id));
   }
 
   private currentConflictIds(candidate: MemoryCandidate, existing: MemoryEntry[]): string[] {
@@ -181,6 +182,7 @@ export class MemoryApprovalService {
       reason?: string;
       tags?: string[];
     },
+    beforeSave?: () => Promise<void>,
   ): Promise<MemoryCandidate> {
     const candidate = await this.pendingCandidateStore.findById(projectId, input.candidateId);
     if (!candidate) throw new OpenMembraneError({
@@ -233,6 +235,7 @@ export class MemoryApprovalService {
       // Secret escalation is rejected above, so any other raised sensitivity is kept.
       if (sensitivityRank(check.sensitivity) > sensitivityRank(updated.sensitivity)) updated = { ...updated, sensitivity: check.sensitivity };
     }
+    await beforeSave?.();
     await this.pendingCandidateStore.save(updated);
     await this.auditLogStore.append({
       id: createId("audit"), projectId, type: "candidate_updated", entityId: candidate.id, createdAt: updated.updatedAt,

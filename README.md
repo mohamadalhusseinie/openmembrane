@@ -91,6 +91,7 @@ openmembrane audit --limit 100
 openmembrane team connect
 openmembrane team configure --owner my-team --repo private-memory
 openmembrane team status
+openmembrane team proposals
 openmembrane gate approve <memory-id> --paths "src/**"
 openmembrane gate approve <memory-id> --enforceable --paths "src/**" --companion-paths "docs/**"
 openmembrane gate revoke <rule-id> --reason "Obsolete"
@@ -622,6 +623,7 @@ npm run build
 - [Knowledge Gate](docs/knowledge-gate.md) — committed PR-gate snapshot schema, approval, base-revision loading, the local `check-pr` command, and the core change-evaluation contract
 - [Architecture](docs/architecture.md) — pipeline design, type schemas, MCP tool surface, package dependencies
 - [Security and Privacy](docs/security-and-privacy.md) — secret handling, data storage rules, LLM usage policy
+- [GitHub Team Reference](docs/github-team-reference.md) — repository format, proposal states, setup checks, and `gh` operations
 - [GitHub Team Threat Model](docs/github-team-threat-model.md) — trust boundaries, controls, known gaps, and deployment guidance
 - [Product Vision](docs/product-vision.md) — product thesis, UX workflow, memory quality criteria
 - [Deployment Modes](docs/deployment-modes.md) — current Local Private and GitHub Team modes, plus planned team modes

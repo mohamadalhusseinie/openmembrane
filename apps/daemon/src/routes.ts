@@ -113,6 +113,7 @@ const handlers: Handlers = {
   }),
   configureGitHubTeamMode: (project, input) => project.configureGitHubTeamMode(input),
   getCollaborationStatus: (project, input) => project.getCollaborationStatus(input),
+  listCollaborationProposals: (project, input) => project.listCollaborationProposals(input),
   getGitHubTeamOnboarding: (project, input) => project.getGitHubTeamOnboarding(input),
   listGitHubRepositories: (project, input) => project.listGitHubRepositories(input),
   validateGitHubRepository: (project, input) => project.validateGitHubRepository(input),

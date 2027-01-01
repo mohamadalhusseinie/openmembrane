@@ -1,8 +1,8 @@
 import { resolve } from "node:path";
-import { rankMemories, annotateConflicts, SecretDetector, OpenMembraneError, mapPipelineResult, normalizeOpenMembraneError, type Confidence, type DiagnosticSeverity, type IngestionRequest, type IngestionResult, type MemoryCandidate, type MemoryScope, type MemorySearchOptions, type MemoryType, type SecretFinding } from "@openmembrane/core";
+import { memoryIdForCandidate, rankMemories, annotateConflicts, SecretDetector, OpenMembraneError, mapPipelineResult, normalizeOpenMembraneError, type Confidence, type DiagnosticSeverity, type IngestionRequest, type IngestionResult, type MemoryCandidate, type MemoryScope, type MemorySearchOptions, type MemoryType, type SecretFinding } from "@openmembrane/core";
 import type { ExportTarget } from "@openmembrane/exporters";
 import { createId, nowIso } from "@openmembrane/shared";
-import type { CollaborationProposal, MemoryEntry } from "@openmembrane/core";
+import type { CollaborationProposal, MemoryEntry, StageMemory } from "@openmembrane/core";
 import type { PublishAcceptedMemoryResult } from "./collaboration/GitHubTeamService";
 import { githubTeamHost, parseRepositoryReference } from "./collaboration/GitHubTeamOnboarding";
 import type { ProjectState } from "./factory";
@@ -62,6 +62,10 @@ export interface ConfigureGitHubTeamModeInput extends ProjectScopedInput {
 }
 
 export type GetCollaborationStatusInput = ProjectScopedInput;
+
+export interface ListCollaborationProposalsInput extends ProjectScopedInput {
+  limit?: number | undefined;
+}
 
 export type GetGitHubTeamOnboardingInput = ProjectScopedInput;
 
@@ -217,11 +221,10 @@ export function createProjectOperations(context: ProjectState) {
         request.metadata = input.metadata;
       }
       const ingestionService = input.extractionEnabled === false ? context.localIngestionService : context.ingestionService;
-      const result = await ingestionService.ingest(request, {
-        preserveExistingConflicts: await isGitHubTeamMode(context, request.projectId),
-      });
+      const staging = await githubStaging(context, request.projectId);
+      const result = await ingestionService.ingest(request, staging?.options);
       return withInferredRelationshipRefresh(context, request.projectId, () =>
-        publishAcceptedInGitHubMode(context, request.projectId, result));
+        publishAcceptedInGitHubMode(context, request.projectId, result, staging));
     },
 
     getProjectRules: async (input: GetProjectRulesInput) => {
@@ -308,6 +311,31 @@ export function createProjectOperations(context: ProjectState) {
         };
     },
 
+    listCollaborationProposals: async (input: ListCollaborationProposalsInput) => {
+      const projectId = resolveProjectId(context, input.projectId);
+      const [proposals, events] = await Promise.all([
+        context.collaborationStore.listProposals(projectId),
+        context.collaborationStore.listEvents(projectId),
+      ]);
+      return {
+        proposals: proposals
+          .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
+          .slice(0, input.limit ?? 50)
+          .map(({ memory, operation, state, review, retry, createdAt, updatedAt }) => ({
+            memoryId: memory.id, content: memory.content, operation: operation ?? "upsert" as const, state,
+            ...(review === undefined ? {} : { review }),
+            retry, createdAt, updatedAt,
+            history: events
+              .filter((event) => event.memoryId === memory.id)
+              .map(({ type, createdAt: eventCreatedAt, reviewUrl, closedBy }) => ({
+                type, createdAt: eventCreatedAt,
+                ...(reviewUrl === undefined ? {} : { reviewUrl }),
+                ...(closedBy === undefined ? {} : { closedBy }),
+              })),
+          })),
+      };
+    },
+
     getGitHubTeamOnboarding: async (input: GetGitHubTeamOnboardingInput) =>
       context.githubTeamService.inspectOnboarding(resolveProjectId(context, input.projectId)),
 
@@ -355,7 +383,7 @@ export function createProjectOperations(context: ProjectState) {
         ...(input.scope === undefined ? {} : { scope: input.scope }),
         ...(input.reason === undefined ? {} : { reason: input.reason }),
         ...(input.tags === undefined ? {} : { tags: input.tags }),
-      }));
+      }, () => withdrawQueuedProposals(context, projectId, [input.candidateId])));
     },
 
     approveMemoryCandidate: async (input: ApproveMemoryCandidateInput) => {
@@ -367,6 +395,7 @@ export function createProjectOperations(context: ProjectState) {
     rejectMemoryCandidate: async (input: RejectMemoryCandidateInput) => {
       const projectId = resolveProjectId(context, input.projectId);
       return withInferredRelationshipRefresh(context, projectId, async () => {
+        await withdrawQueuedProposals(context, projectId, [input.candidateId]);
         await context.approvalService.reject(projectId, input.candidateId, input.reason);
         return {
           projectId,
@@ -489,6 +518,14 @@ export function createProjectOperations(context: ProjectState) {
         const approved: unknown[] = [];
         const skipped: Array<{ candidateId: string; reason: string }> = [];
         for (const candidate of candidates) {
+          // Publishing sends the memory to GitHub, so a confidential one needs its own decision.
+          if (candidate.sensitivity === "confidential") {
+            skipped.push({
+              candidateId: candidate.id,
+              reason: "This candidate is confidential. Approve it individually to share it with the team repository.",
+            });
+            continue;
+          }
           try {
             approved.push(await approveCandidateInGitHubMode(context, projectId, candidate.id));
           } catch (error) {
@@ -505,8 +542,13 @@ export function createProjectOperations(context: ProjectState) {
 
     rejectAllCandidates: async (input: RejectAllCandidatesInput) => {
       const projectId = resolveProjectId(context, input.projectId);
-      return withInferredRelationshipRefresh(context, projectId, () =>
-        context.approvalService.rejectAll(projectId, input.reason, input.runId));
+      return withInferredRelationshipRefresh(context, projectId, async () => {
+        const candidates = await context.pendingCandidateStore.list(projectId);
+        await withdrawQueuedProposals(context, projectId, candidates
+          .filter((candidate) => input.runId === undefined || candidate.source.repository?.runId === input.runId)
+          .map((candidate) => candidate.id));
+        return context.approvalService.rejectAll(projectId, input.reason, input.runId);
+      });
     },
 
     remember: async (input: RememberInput) => {
@@ -554,11 +596,10 @@ export function createProjectOperations(context: ProjectState) {
         };
       });
 
-      const result = await context.pipeline.processStructured(projectId, candidates, {
-        preserveExistingConflicts: await isGitHubTeamMode(context, projectId),
-      });
+      const staging = await githubStaging(context, projectId);
+      const result = await context.pipeline.processStructured(projectId, candidates, staging?.options);
       return withInferredRelationshipRefresh(context, projectId, () =>
-        publishAcceptedInGitHubMode(context, projectId, mapPipelineResult({ ...result, redactions })));
+        publishAcceptedInGitHubMode(context, projectId, mapPipelineResult({ ...result, redactions }), staging));
     },
 
     reviewStaleMemories: async (input: ReviewStaleMemoriesInput) => {
@@ -590,17 +631,14 @@ async function publishAcceptedInGitHubMode(
   context: OpenMembraneMcpContext,
   projectId: string,
   result: IngestionResult,
+  staging: GitHubStaging | undefined,
 ): Promise<GitHubModeIngestionResult> {
-  if (!await isGitHubTeamMode(context, projectId) || result.saved.length === 0) return result;
+  if (staging === undefined || result.saved.length === 0) return result;
 
+  for (const { memory } of staging.accepted) await recordGitHubProposalStaging(context, projectId, memory.id);
   const proposals: Array<{ memoryId: string; state: string; nextAttemptAt?: string }> = [];
-  for (const saved of result.saved) {
-    const memory = await context.memoryStore.findById(projectId, saved.id);
-    if (memory === undefined) continue;
-    const publication = await context.githubTeamService.publishAcceptedMemory(memory, saved.replaces ?? []);
-    await context.memoryStore.supersede(projectId, memory.id);
-    await recordGitHubProposalStaging(context, projectId, memory.id);
-    proposals.push(publicationSummary(memory.id, publication));
+  for (const { memory, removals, recorded } of staging.accepted) {
+    proposals.push(publicationSummary(memory.id, await context.githubTeamService.publishAcceptedMemory(memory, removals, recorded)));
   }
   return { ...result, savedCount: 0, saved: [], proposalCount: proposals.length, proposals };
 }
@@ -610,18 +648,48 @@ async function approveCandidateInGitHubMode(
   projectId: string,
   candidateId: string,
 ): Promise<MemoryEntry | (MemoryEntry & PublishAcceptedMemoryResult)> {
-  const candidate = await context.pendingCandidateStore.findById(projectId, candidateId);
-  // Links resolved since detection must not reach the shared proposal's removal list.
-  const removals = candidate ? await context.approvalService.effectiveConflictIds(projectId, candidate) : [];
-  const memory = await context.approvalService.approve(projectId, candidateId, {
-    preserveExistingConflicts: await isGitHubTeamMode(context, projectId),
-  });
-  if (!await isGitHubTeamMode(context, projectId)) return memory;
-  if (candidate === undefined || memory.id !== candidate.id.replace(/^cand_/, "mem_")) return memory;
-  const publication = await context.githubTeamService.publishAcceptedMemory(memory, removals);
-  await context.memoryStore.supersede(projectId, memory.id);
+  const staging = await githubStaging(context, projectId);
+  const memory = await context.approvalService.approve(projectId, candidateId, staging?.options);
+  // A duplicate of an active memory is not staged.
+  const staged = staging?.accepted[0];
+  if (staged === undefined) return memory;
   await recordGitHubProposalStaging(context, projectId, memory.id);
-  return { ...memory, ...publication };
+  return { ...memory, ...await context.githubTeamService.publishAcceptedMemory(memory, staged.removals, staged.recorded) };
+}
+
+/** An approval that stopped halfway leaves its candidate pending although the publication is already queued. */
+async function withdrawQueuedProposals(context: OpenMembraneMcpContext, projectId: string, candidateIds: string[]): Promise<void> {
+  const pending = new Set((await context.pendingCandidateStore.list(projectId)).map((candidate) => candidate.id));
+  const ids = candidateIds.filter((id) => pending.has(id));
+  const blocked = await context.githubTeamService.withdrawQueuedProposals(projectId, ids.map(memoryIdForCandidate));
+  if (blocked === undefined) return;
+  const candidateId = ids.find((id) => memoryIdForCandidate(id) === blocked);
+  const message = `Candidate ${candidateId} was already approved and its proposal may be on GitHub. ` +
+    "Approve it again to finish, then edit or close its pull request.";
+  throw new OpenMembraneError({ code: "VALIDATION_ERROR", message, safeMessage: message, details: { candidateId } });
+}
+
+interface GitHubStaging {
+  options: { preserveExistingConflicts: true; stage: StageMemory };
+  accepted: Array<{ memory: MemoryEntry; removals: string[]; recorded: boolean }>;
+}
+
+/**
+ * Records the proposal of every accepted memory before the memory is saved and before any GitHub request, so that a
+ * daemon stopped at any point neither puts it in use without a review nor forgets to propose it.
+ */
+async function githubStaging(context: OpenMembraneMcpContext, projectId: string): Promise<GitHubStaging | undefined> {
+  if (!await isGitHubTeamMode(context, projectId)) return undefined;
+  const accepted: GitHubStaging["accepted"] = [];
+  return {
+    accepted,
+    options: {
+      preserveExistingConflicts: true,
+      stage: async (memory, removals) => {
+        accepted.push({ memory, removals, recorded: await context.githubTeamService.recordAcceptedMemory(memory, removals) });
+      },
+    },
+  };
 }
 
 async function recordGitHubProposalStaging(

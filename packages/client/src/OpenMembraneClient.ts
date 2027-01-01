@@ -177,6 +177,7 @@ export class OpenMembraneClient {
   health(): Promise<EndpointResponse<"health">> { return this.call("health", {}); }
   configureGitHubTeamMode(input: ClientRequest<"configureGitHubTeamMode">): Promise<EndpointResponse<"configureGitHubTeamMode">> { return this.call("configureGitHubTeamMode", input); }
   getCollaborationStatus(input: ClientRequest<"getCollaborationStatus"> = {}): Promise<EndpointResponse<"getCollaborationStatus">> { return this.call("getCollaborationStatus", input); }
+  listCollaborationProposals(input: ClientRequest<"listCollaborationProposals"> = {}): Promise<EndpointResponse<"listCollaborationProposals">> { return this.call("listCollaborationProposals", input); }
   getGitHubTeamOnboarding(input: ClientRequest<"getGitHubTeamOnboarding"> = {}): Promise<EndpointResponse<"getGitHubTeamOnboarding">> { return this.call("getGitHubTeamOnboarding", input); }
   listGitHubRepositories(input: ClientRequest<"listGitHubRepositories"> = {}): Promise<EndpointResponse<"listGitHubRepositories">> { return this.call("listGitHubRepositories", input); }
   validateGitHubRepository(input: ClientRequest<"validateGitHubRepository">): Promise<EndpointResponse<"validateGitHubRepository">> { return this.call("validateGitHubRepository", input); }

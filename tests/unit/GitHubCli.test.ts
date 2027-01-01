@@ -24,7 +24,7 @@ describe("GitHubCli", () => {
     await cli.repositoryView("team/memory");
     await cli.repositoryAccessView("team/memory");
     await cli.inspectPullRequest("team/memory", "1");
-    await cli.listOpenPullRequests("team/memory", "branch");
+    await cli.listPullRequests("team/memory", "branch", "all");
 
     for (const { args } of commands) {
       const fields = args[args.indexOf("--json") + 1]?.split(",") ?? [];

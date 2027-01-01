@@ -82,8 +82,10 @@ describe("MemoryApprovalService", () => {
       await pendingCandidateStore.save(pending);
       await memoryStore.save(entry({ id: "mem_old", content: "Use Angular for the frontend UI framework with signals." }));
 
-      await expect(service.effectiveConflictIds("project-a", pending)).resolves.toEqual([]);
-      await expect(service.approve("project-a", "cand_resolved")).resolves.toMatchObject({ status: "active" });
+      const replaced: string[][] = [];
+      await expect(service.approve("project-a", "cand_resolved", { stage: async (_, replaces) => { replaced.push(replaces); } }))
+        .resolves.toMatchObject({ status: "active" });
+      expect(replaced).toEqual([[]]);
       await expect(memoryStore.findById("project-a", "mem_old")).resolves.toMatchObject({ status: "active" });
     });
 

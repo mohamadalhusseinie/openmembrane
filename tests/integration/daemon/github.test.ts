@@ -146,6 +146,7 @@ describe("GitHub Team through the daemon", { timeout: process.platform === "win3
       content: "Team changes must pass isolated integration tests before deployment.", type: "testing_rule", confidence: "high",
     })).rejects.toMatchObject({ code, diagnosticId: expect.any(String) });
     await expect(client.searchMemory({ query: "tests" })).rejects.toMatchObject({ code, diagnosticId: expect.any(String) });
+    expect(await client.listCollaborationProposals()).toEqual({ proposals: [] });
     const diagnostics = (await client.getDiagnostics()).filter((diagnostic) => diagnostic.code === code);
     expect(diagnostics.filter((diagnostic) => diagnostic.operation === "configure_github_team")).toHaveLength(1);
     expect(diagnostics.filter((diagnostic) => diagnostic.operation === "check_github_availability")).toHaveLength(3);

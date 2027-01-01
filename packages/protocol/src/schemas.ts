@@ -1,7 +1,7 @@
 import { isAbsolute } from "node:path";
 import { z } from "zod";
 import {
-  bootstrapOutcomes, bootstrapRunStates, bootstrapStates, collaborationModes, collaborationReviewProviders, confidenceValues, conflictKinds,
+  bootstrapOutcomes, bootstrapRunStates, bootstrapStates, collaborationEventTypes, collaborationModes, collaborationReviewProviders, confidenceValues, conflictKinds,
   diagnosticSeverities, entityKinds, evidenceFreshnessStates, knowledgeGateChanges, knowledgeGateLevels,
   knowledgeGateRuleStatuses, knowledgeGateRuleTypes, MAX_SUMMARY_LENGTH, MAX_TRANSCRIPT_LENGTH, maxAssertionListEntries, memoryScopes,
   memoryStatuses, memoryTypes, proposalStates, recommendedActions, relationshipOrigins, relationshipStatuses,
@@ -164,7 +164,8 @@ export const collaborationProposalSchema = z.object({
   }).optional(),
   retry: z.object({
     status: z.enum(retryStatuses), attempts: count, lastAttemptAt: text.optional(),
-    nextAttemptAt: text.optional(), failureCode: text.optional(),
+    nextAttemptAt: text.optional(), failureCode: text.optional(), branch: text.optional(), acceptedAt: text.optional(),
+    commits: z.array(text).optional(),
   }),
   createdAt: text, updatedAt: text,
 });
@@ -421,6 +422,17 @@ export const collaborationStatusResponseSchema = z.object({
   repositoryInitialized: z.boolean().optional(),
   proposals: z.object({ proposed: count, active: count, rejected: count, syncFailed: count, conflict: count }),
   retries: z.array(z.object({ memoryId: text, attempts: count, nextAttemptAt: text })),
+});
+export const listCollaborationProposalsRequestSchema = projectRequestSchema.extend({ limit: limit(500) });
+export const listCollaborationProposalsResponseSchema = z.object({
+  proposals: z.array(z.object({
+    memoryId: text, content: text, operation: z.enum(["upsert", "remove"]), state: z.enum(proposalStates),
+    review: collaborationProposalSchema.shape.review, retry: collaborationProposalSchema.shape.retry,
+    createdAt: text, updatedAt: text,
+    history: z.array(z.object({
+      type: z.enum(collaborationEventTypes), createdAt: text, reviewUrl: text.optional(), closedBy: text.optional(),
+    })),
+  })),
 });
 const toolStatusSchema = z.object({ available: z.boolean(), version: text.optional() });
 export const githubTeamOnboardingRequestSchema = projectRequestSchema;

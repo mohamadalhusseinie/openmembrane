@@ -7,7 +7,7 @@ import { Deduplicator, sessionCandidateFingerprint } from "../deduplication/Dedu
 import type { MemoryExtractor } from "../extraction/MemoryExtractor";
 import { PolicyEngine } from "../policy/PolicyEngine";
 import type { MemoryCandidate } from "../types/MemoryCandidate";
-import { memoryEntryFromCandidate, type MemoryEntry } from "../types/MemoryEntry";
+import { memoryEntryFromCandidate, saveAcceptedMemory, type MemoryEntry, type StageMemory } from "../types/MemoryEntry";
 import type { AuditLogStore, MemoryStore, PendingCandidateStore } from "../types/Storage";
 import { SessionIngestor } from "./SessionIngestor";
 import type { SessionInput } from "../types/SessionInput";
@@ -39,6 +39,8 @@ export interface MemoryPipelineResult {
 export interface MemoryProcessingOptions {
   preserveExistingConflicts?: boolean;
   requireReview?: boolean;
+  /** Accepted memories wait for a review outside this pipeline instead of being put in use. */
+  stage?: StageMemory;
 }
 
 export class MemoryPipeline {
@@ -237,7 +239,7 @@ export class MemoryPipeline {
 
       if (recommendedAction === "auto_save") {
         const entry = memoryEntryFromCandidate(candidate, nowIso());
-        const stored = await this.memoryStore.save(entry);
+        const stored = await saveAcceptedMemory(this.memoryStore, entry, candidate.conflictWith ?? [], options.stage);
         saved.push(stored);
         existing.push(stored);
         await this.auditMemorySaved({
