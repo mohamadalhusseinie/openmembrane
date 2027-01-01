@@ -85,8 +85,8 @@ export interface ProposalRetryState {
   branch?: string;
   /** When the user last accepted the content. A pull request closed before that did not reject it. */
   acceptedAt?: string;
-  /** Commit with the accepted content, saved before its push. A merged pull request that lists it contained the content. */
-  commit?: string;
+  /** Commits with the accepted content, one per attempt, saved before each push. A merged pull request that lists one contained it. */
+  commits?: string[];
 }
 
 export interface CollaborationProposal {

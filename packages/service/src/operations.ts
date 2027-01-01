@@ -376,7 +376,6 @@ export function createProjectOperations(context: ProjectState) {
 
     updateMemoryCandidate: async (input: UpdateMemoryCandidateInput) => {
       const projectId = resolveProjectId(context, input.projectId);
-      await withdrawQueuedProposal(context, projectId, input.candidateId);
       return new EvidenceFreshnessChecker(context.projectRoot).annotate(await context.approvalService.updateRepositoryCandidate(projectId, {
         candidateId: input.candidateId, runId: input.runId, expectedUpdatedAt: input.expectedUpdatedAt,
         ...(input.content === undefined ? {} : { content: input.content }),
@@ -384,7 +383,7 @@ export function createProjectOperations(context: ProjectState) {
         ...(input.scope === undefined ? {} : { scope: input.scope }),
         ...(input.reason === undefined ? {} : { reason: input.reason }),
         ...(input.tags === undefined ? {} : { tags: input.tags }),
-      }));
+      }, () => withdrawQueuedProposals(context, projectId, [input.candidateId])));
     },
 
     approveMemoryCandidate: async (input: ApproveMemoryCandidateInput) => {
@@ -396,7 +395,7 @@ export function createProjectOperations(context: ProjectState) {
     rejectMemoryCandidate: async (input: RejectMemoryCandidateInput) => {
       const projectId = resolveProjectId(context, input.projectId);
       return withInferredRelationshipRefresh(context, projectId, async () => {
-        await withdrawQueuedProposal(context, projectId, input.candidateId);
+        await withdrawQueuedProposals(context, projectId, [input.candidateId]);
         await context.approvalService.reject(projectId, input.candidateId, input.reason);
         return {
           projectId,
@@ -544,10 +543,10 @@ export function createProjectOperations(context: ProjectState) {
     rejectAllCandidates: async (input: RejectAllCandidatesInput) => {
       const projectId = resolveProjectId(context, input.projectId);
       return withInferredRelationshipRefresh(context, projectId, async () => {
-        for (const candidate of await context.pendingCandidateStore.list(projectId)) {
-          if (input.runId !== undefined && candidate.source.repository?.runId !== input.runId) continue;
-          await withdrawQueuedProposal(context, projectId, candidate.id);
-        }
+        const candidates = await context.pendingCandidateStore.list(projectId);
+        await withdrawQueuedProposals(context, projectId, candidates
+          .filter((candidate) => input.runId === undefined || candidate.source.repository?.runId === input.runId)
+          .map((candidate) => candidate.id));
         return context.approvalService.rejectAll(projectId, input.reason, input.runId);
       });
     },
@@ -659,9 +658,12 @@ async function approveCandidateInGitHubMode(
 }
 
 /** An approval that stopped halfway leaves its candidate pending although the publication is already queued. */
-async function withdrawQueuedProposal(context: OpenMembraneMcpContext, projectId: string, candidateId: string): Promise<void> {
-  if (await context.pendingCandidateStore.findById(projectId, candidateId) === undefined) return;
-  if (await context.githubTeamService.withdrawQueuedProposal(projectId, memoryIdForCandidate(candidateId))) return;
+async function withdrawQueuedProposals(context: OpenMembraneMcpContext, projectId: string, candidateIds: string[]): Promise<void> {
+  const pending = new Set((await context.pendingCandidateStore.list(projectId)).map((candidate) => candidate.id));
+  const ids = candidateIds.filter((id) => pending.has(id));
+  const blocked = await context.githubTeamService.withdrawQueuedProposals(projectId, ids.map(memoryIdForCandidate));
+  if (blocked === undefined) return;
+  const candidateId = ids.find((id) => memoryIdForCandidate(id) === blocked);
   const message = `Candidate ${candidateId} was already approved and its proposal may be on GitHub. ` +
     "Approve it again to finish, then edit or close its pull request.";
   throw new OpenMembraneError({ code: "VALIDATION_ERROR", message, safeMessage: message, details: { candidateId } });

@@ -2060,8 +2060,8 @@ describe("GitHubTeamService refreshBeforeRetrieval", () => {
   });
 
   it.each([
-    ["finishes", "with the pending commit", "c0ffee2\nc0ffee3\n", 0, "active", "Reviewed wording."],
-    ["proposes", "without the pending commit", "c0ffee3\n", 1, "proposed", undefined],
+    ["finishes", "with an earlier commit of the pending content", "c0ffee1\nc0ffee3\n", 0, "active", "Reviewed wording."],
+    ["proposes", "without a commit of the pending content", "c0ffee3\n", 1, "proposed", undefined],
   ])("%s a retry whose pull request reviewers edited and merged %s", async (_outcome, _contents, commits, creations, state, imported) => {
     const storageDir = await createStorageDir();
     const reviewed = sharedMemory({ content: "Reviewed wording." });
@@ -2086,7 +2086,7 @@ describe("GitHubTeamService refreshBeforeRetrieval", () => {
       state: "sync_failed",
       retry: {
         status: "scheduled", attempts: 1, nextAttemptAt: "2026-09-12T11:00:00.000Z",
-        branch: "openmembrane/memory/mem_1", commit: "c0ffee2",
+        branch: "openmembrane/memory/mem_1", commits: ["c0ffee1", "c0ffee2"],
       },
     });
 
@@ -2116,11 +2116,11 @@ describe("GitHubTeamService refreshBeforeRetrieval", () => {
     await collaborationStore.saveProjectConfig(githubProjectConfig(storageDir));
 
     await expect(service.publishAcceptedMemory(acceptedMemory())).resolves.toMatchObject({ kind: "retry_scheduled" });
-    expect(duringCreation).toMatchObject({ state: "sync_failed", retry: { attempts: 1, commit: "c0ffee2" } });
-    await expect(collaborationStore.getProposal("project-a", "mem_1")).resolves.toMatchObject({ retry: { commit: "c0ffee2" } });
+    expect(duringCreation).toMatchObject({ state: "sync_failed", retry: { attempts: 1, commits: ["c0ffee2"] } });
+    await expect(collaborationStore.getProposal("project-a", "mem_1")).resolves.toMatchObject({ retry: { commits: ["c0ffee2"] } });
 
     await service.updateProposal("mem_1", acceptedMemory({ content: "Use signals." }));
-    expect((await collaborationStore.getProposal("project-a", "mem_1"))?.retry).not.toHaveProperty("commit");
+    expect((await collaborationStore.getProposal("project-a", "mem_1"))?.retry).not.toHaveProperty("commits");
   });
 
   it("imports a merged replacement over its superseded local proposal staging record", async () => {

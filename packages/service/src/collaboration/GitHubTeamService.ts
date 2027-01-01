@@ -470,18 +470,24 @@ export class GitHubTeamService {
   }
 
   /**
-   * Withdraws a publication that was queued for a candidate whose approval did not finish.
-   * Returns false when its content may already be on GitHub, where only the pull request can decide.
+   * Withdraws publications that were queued for candidates whose approval did not finish. If the content of one may already
+   * be on GitHub, where only the pull request can decide, returns its ID and withdraws none.
    */
-  async withdrawQueuedProposal(projectId: string, memoryId: string): Promise<boolean> {
+  async withdrawQueuedProposals(projectId: string, memoryIds: readonly string[]): Promise<string | undefined> {
     return this.runProjectOperation(projectId, async () => {
-      const proposal = await this.collaborationStore.getProposal(projectId, memoryId);
-      if (proposal === undefined || proposal.state === "rejected") return true;
-      if (proposal.state !== "sync_failed" || proposal.review !== undefined || proposal.retry.commit !== undefined) return false;
-      await this.collaborationStore.saveProposal({
-        ...proposal, state: "rejected", retry: { status: "not_scheduled", attempts: 0 }, updatedAt: this.now(),
-      });
-      return true;
+      const queued: CollaborationProposal[] = [];
+      for (const memoryId of memoryIds) {
+        const proposal = await this.collaborationStore.getProposal(projectId, memoryId);
+        if (proposal === undefined || proposal.state === "rejected") continue;
+        if (proposal.state !== "sync_failed" || proposal.review !== undefined || proposal.retry.commits !== undefined) return memoryId;
+        queued.push(proposal);
+      }
+      for (const proposal of queued) {
+        await this.collaborationStore.saveProposal({
+          ...proposal, state: "rejected", retry: { status: "not_scheduled", attempts: 0 }, updatedAt: this.now(),
+        });
+      }
+      return undefined;
     });
   }
 
@@ -927,7 +933,7 @@ export class GitHubTeamService {
       await this.runPublicationCommand(this.github.commit(config.checkoutPath, `memory: ${action} ${memoryId}`));
       const commit = parseCommit(await this.github.headCommit(config.checkoutPath));
       if (commit === undefined) throw new Error("The proposal commit could not be read.");
-      proposal = { ...proposal, retry: { ...proposal.retry, commit } };
+      proposal = { ...proposal, retry: { ...proposal.retry, commits: [...proposal.retry.commits ?? [], commit] } };
       // Saved first, so that an interrupted daemon still finds the branch and its pull request.
       await this.collaborationStore.saveProposal(this.failedProposal(proposal, timestamp, publicationFailed.code));
       await this.runPublicationCommand(this.github.pushBranch(config.checkoutPath, branch));
@@ -999,15 +1005,16 @@ export class GitHubTeamService {
    * cannot answer. Times prove nothing here, because the clocks of this machine and GitHub may differ.
    */
   private async reviewContained(config: CollaborationProjectConfig, proposal: CollaborationProposal): Promise<boolean | undefined> {
-    const commit = proposal.retry.commit;
-    if (commit === undefined || proposal.review === undefined) return false;
+    const commits = proposal.retry.commits;
+    if (commits === undefined || proposal.review === undefined) return false;
     const result = await this.github.pullRequestCommits(
       config.repository.host,
       `${config.repository.owner}/${config.repository.name}`,
       proposal.review.id,
     );
     if (!succeeded(result)) return undefined;
-    return result.stdout.split(/\r?\n/).includes(commit);
+    const reviewed = new Set(result.stdout.split(/\r?\n/));
+    return commits.some((commit) => reviewed.has(commit));
   }
 
   private async schedulePublicationRetry(
@@ -1269,7 +1276,7 @@ export class GitHubTeamService {
         nextAttemptAt: new Date(Date.parse(timestamp) + retryDelayMs(attempts)).toISOString(),
         ...(proposal.retry.branch === undefined ? {} : { branch: proposal.retry.branch }),
         ...(proposal.retry.acceptedAt === undefined ? {} : { acceptedAt: proposal.retry.acceptedAt }),
-        ...(proposal.retry.commit === undefined ? {} : { commit: proposal.retry.commit }),
+        ...(proposal.retry.commits === undefined ? {} : { commits: proposal.retry.commits }),
         failureCode,
       },
       updatedAt: timestamp,
@@ -1538,7 +1545,7 @@ function onBranch(proposal: CollaborationProposal, branch: string): Collaboratio
 }
 
 function acceptedAt(proposal: CollaborationProposal, timestamp: string): CollaborationProposal {
-  const { commit: _previousContent, ...retry } = proposal.retry;
+  const { commits: _previousContent, ...retry } = proposal.retry;
   return { ...proposal, retry: { ...retry, acceptedAt: timestamp } };
 }
 

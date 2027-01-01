@@ -182,6 +182,7 @@ export class MemoryApprovalService {
       reason?: string;
       tags?: string[];
     },
+    beforeSave?: () => Promise<void>,
   ): Promise<MemoryCandidate> {
     const candidate = await this.pendingCandidateStore.findById(projectId, input.candidateId);
     if (!candidate) throw new OpenMembraneError({
@@ -234,6 +235,7 @@ export class MemoryApprovalService {
       // Secret escalation is rejected above, so any other raised sensitivity is kept.
       if (sensitivityRank(check.sensitivity) > sensitivityRank(updated.sensitivity)) updated = { ...updated, sensitivity: check.sensitivity };
     }
+    await beforeSave?.();
     await this.pendingCandidateStore.save(updated);
     await this.auditLogStore.append({
       id: createId("audit"), projectId, type: "candidate_updated", entityId: candidate.id, createdAt: updated.updatedAt,

@@ -342,6 +342,29 @@ describe("Project service operations", () => {
     await expect(context.collaborationStore.getProposal("project-a", "mem_manual")).resolves.toMatchObject({ state: "sync_failed" });
   });
 
+  it("keeps the queued proposal when editing its candidate fails and withdraws it when the edit is saved", async () => {
+    const { context, handlers } = await createHandlers({ githubRunner: new GitHubModeRunner() });
+    await configureGitHubMode(handlers);
+    const pending = candidate({
+      id: "cand_scan", projectId: "project-a", content: "Use standalone route components.",
+      source: { kind: "import", tool: "repository-bootstrap", repository: {
+        runId: "run_1", filePath: "src/rules.ts", startLine: 1, endLine: 1, snapshotCommit: "a".repeat(40),
+        observedAt: "2026-11-28T00:00:00.000Z", attribution: "line_history", historyStatus: "available", commits: [],
+        pullRequestStatus: "not_requested", pullRequests: [],
+      } },
+    });
+    await context.pendingCandidateStore.save(pending);
+    vi.spyOn(context.memoryStore, "save").mockRejectedValueOnce(new Error("stopped"));
+    await expect(handlers.approveMemoryCandidate({ candidateId: "cand_scan" })).rejects.toThrow();
+    const edit = { candidateId: "cand_scan", runId: "run_1", content: "Use standalone components for every route." };
+
+    await expect(handlers.updateMemoryCandidate({ ...edit, expectedUpdatedAt: "2020-01-01T00:00:00.000Z" })).rejects.toThrow("Refresh");
+    await expect(context.collaborationStore.getProposal("project-a", "mem_scan")).resolves.toMatchObject({ state: "sync_failed" });
+
+    await handlers.updateMemoryCandidate({ ...edit, expectedUpdatedAt: pending.updatedAt });
+    await expect(context.collaborationStore.getProposal("project-a", "mem_scan")).resolves.toMatchObject({ state: "rejected" });
+  });
+
   it("does not reject a candidate locally when its proposal may already be on GitHub", async () => {
     const { context, handlers } = await createHandlers({ githubRunner: new GitHubModeRunner() });
     await configureGitHubMode(handlers);
@@ -351,7 +374,12 @@ describe("Project service operations", () => {
     await context.pendingCandidateStore.save(pending);
 
     await expect(handlers.rejectMemoryCandidate({ candidateId: "cand_manual" })).rejects.toThrow("already approved");
-    await expect(context.pendingCandidateStore.list("project-a")).resolves.toHaveLength(1);
+    await context.pendingCandidateStore.save(candidate({ id: "cand_queued", projectId: "project-a", content: "Run database migrations before deployment." }));
+    vi.spyOn(context.memoryStore, "save").mockRejectedValueOnce(new Error("stopped"));
+    await expect(handlers.approveMemoryCandidate({ candidateId: "cand_queued" })).rejects.toThrow();
+    await expect(handlers.rejectAllCandidates({})).rejects.toThrow("cand_manual was already approved");
+    await expect(context.pendingCandidateStore.list("project-a")).resolves.toHaveLength(2);
+    await expect(context.collaborationStore.getProposal("project-a", "mem_queued")).resolves.toMatchObject({ state: "sync_failed" });
   });
 
   it("publishes an automatically accepted GitHub proposal when its memory_saved audit write fails", async () => {
