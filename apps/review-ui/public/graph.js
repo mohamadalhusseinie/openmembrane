@@ -305,7 +305,9 @@ function frameGraph(selectionOnly = false, animate = true) {
   if (state.renderMode === "3d" && state.graph3d) {
     if (selectionOnly && state.selected) state.graph3d.focusNode(state.selected);
     else state.graph3d.resetView(animate);
-    return;
+    if (selectionOnly) return;
+    // The drawing changed, so the hidden 2D view must fit it too before the user switches back.
+    animate = false;
   }
   const positions = layoutGraphNodes(visibleGraph().nodes);
   const points = selectionOnly && state.selected ? [positions.get(graphRefKey(state.selected))].filter(Boolean) : [...positions.values()];
@@ -341,6 +343,7 @@ function setExploration(scope, memoryType) {
 
 function updateSelectionControls() {
   const hasSelection = Boolean(state.selected);
+  if (!hasSelection) announceSelection("");
   const isDrawn = hasSelection && visibleGraph().nodes.some(node => graphRefKey(node) === graphRefKey(state.selected));
   getElement("graph-center-selection").disabled = !isDrawn;
   getElement("graph-details-toggle").disabled = !hasSelection;
@@ -795,7 +798,19 @@ function showEntityDetails(detail) {
   if (opensNeighborhood) state.focused = true;
   getElement("graph-focus").textContent = state.focused ? "Show category graph" : "Focus neighborhood";
   renderInspector(detail.entity, detail.edges);
+  const { content, summary, label } = state.selected;
+  announceSelection(`Showing details for ${(content || summary || label).slice(0, 120)}`);
   return opensNeighborhood;
+}
+
+function showDetailsError(error) {
+  const message = `Could not load node details: ${errorText(error)}`;
+  getElement("graph-inspector").textContent = message;
+  announceSelection(message);
+}
+
+function announceSelection(message) {
+  getElement("graph-selection-status").textContent = message;
 }
 
 async function mutateRelationship(input, remove) {
@@ -834,7 +849,7 @@ async function mutateRelationship(input, remove) {
   keepFocus(() => {
     if (selected && detailRequestId === state.detailRequestId) {
       if (detail.status === "fulfilled") openedNeighborhood = showEntityDetails(detail.value);
-      else if (!state.entityDetails) getElement("graph-inspector").textContent = `Could not load node details: ${errorText(detail.reason)}`;
+      else if (!state.entityDetails) showDetailsError(detail.reason);
     }
     renderGraph();
     renderList();
@@ -1122,6 +1137,7 @@ async function selectNode(node, view) {
   // Replacing the content removes the activated control, so move focus first instead of dropping it to the page.
   if (view === "overview" || view === "inspector") inspector.focus();
   inspector.textContent = "Loading node details…";
+  announceSelection("");
   try {
     const detail = await apiRequest(`/api/graph/entities/${encodeURIComponent(node.kind)}/${encodeURIComponent(node.id)}`);
     if (detailRequestId !== state.detailRequestId || !state.selected || graphRefKey(state.selected) !== graphRefKey(node)) return;
@@ -1133,11 +1149,9 @@ async function selectNode(node, view) {
     });
     if (state.focused) frameGraph();
     updateGraphStatus();
-    getElement("graph-selection-status").textContent = `Showing details for ${(node.content || node.summary || node.label).slice(0, 120)}`;
   } catch (error) {
     if (detailRequestId !== state.detailRequestId || !state.selected || graphRefKey(state.selected) !== graphRefKey(node)) return;
-    inspector.textContent = `Could not load node details: ${errorText(error)}`;
-    getElement("graph-selection-status").textContent = inspector.textContent;
+    showDetailsError(error);
     getElement("graph-focus").disabled = true;
   }
 }

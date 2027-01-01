@@ -297,7 +297,11 @@ describe("knowledge graph explorer helpers", () => {
     const source = await readFile(new URL("../../../apps/review-ui/public/graph.js", import.meta.url), "utf8");
     const context = createContext({ URLSearchParams, createGraphTransition, graph2DFrame });
     runInContext(source.replace(/^import .*;\r?\n/gm, "").replace(/^export /gm, ""), context);
-    context.document = { getElementById: () => ({ focus: vi.fn(), querySelectorAll: () => [] }), querySelectorAll: () => [] };
+    const announcer = { textContent: "" };
+    context.document = {
+      getElementById: (id: string) => (id === "graph-selection-status" ? announcer : { focus: vi.fn(), querySelectorAll: () => [] }),
+      querySelectorAll: () => [],
+    };
     context.keepFocus = (update: () => void) => update();
     for (const name of ["renderGraph", "renderList", "frameGraph", "updateGraphStatus", "updateSelectionControls", "updateGraphListSelection", "renderInspector", "setStatus"]) context[name] = vi.fn();
     const requests: { path: string; resolve: (value: unknown) => void; reject: (error: Error) => void }[] = [];
@@ -305,8 +309,11 @@ describe("knowledge graph explorer helpers", () => {
     const tag = { kind: "tag", id: "t1" };
     runInContext("state.loadStatus = 'ready'; state.exploration = 'memory'; state.nodes = [{ kind: 'tag', id: 't1' }]", context);
     const detail = { entity: tag, neighbors: [], edges: [] };
+    runInContext("state.selected = { kind: 'memory', id: 'm1', label: 'Previous item' }", context);
+    announcer.textContent = "Showing details for Previous item";
     const edit = runInContext("mutateRelationship({}, false)", context);
-    const selection = runInContext("selectNode({ kind: 'tag', id: 't1' }, 'inspector')", context);
+    const selection = runInContext("selectNode({ kind: 'tag', id: 't1', label: 'Storage' }, 'inspector')", context);
+    expect(announcer.textContent).toBe("");
     requests[0]!.resolve({});
     await vi.waitFor(() => expect(requests).toHaveLength(4));
     requests[1]!.resolve(detail);
@@ -318,7 +325,26 @@ describe("knowledge graph explorer helpers", () => {
     expect(runInContext("state.focused", context)).toBe(true);
     expect(runInContext("visibleGraph().nodes.map(node => node.id).join()", context)).toBe("t1");
     expect(context.frameGraph).toHaveBeenCalledOnce();
+    expect(announcer.textContent).toBe("Showing details for Storage");
     expect(context.setStatus).toHaveBeenLastCalledWith(expect.stringContaining(outcome === "fails" ? "could not refresh: offline" : "Manual relationship saved"), outcome === "fails" ? "error" : "success");
+  });
+
+  it("fits the hidden 2D view when the drawing changes in 3D, but not when only centering", async () => {
+    const source = await readFile(new URL("../../../apps/review-ui/public/graph.js", import.meta.url), "utf8");
+    const context = createContext({ URLSearchParams, createGraphTransition, graph2DFrame });
+    runInContext(source.replace(/^import .*;\r?\n/gm, "").replace(/^export /gm, ""), context);
+    context.renderer = { focusNode: vi.fn(), resetView: vi.fn() };
+    context.layoutGraphNodes = () => new Map([["memory:m1", { x: 400, y: 300 }], ["memory:m2", { x: 600, y: 400 }]]);
+    runInContext(`
+      Object.assign(state, { renderMode: "3d", graph3d: renderer, panX: 9000, panY: 9000, zoom: 3 });
+      state.selected = { kind: "memory", id: "m1" };
+      frameGraph(true);
+    `, context);
+    expect(runInContext("state.panX", context)).toBe(9000);
+    runInContext("frameGraph()", context);
+    expect(context.renderer.resetView).toHaveBeenCalledExactlyOnceWith(true);
+    const expected = graph2DFrame([{ x: 400, y: 300 }, { x: 600, y: 400 }]);
+    expect(runInContext("({ zoom: state.zoom, panX: state.panX, panY: state.panY })", context)).toEqual(expected);
   });
 
   it("keeps focus on a list row that was already redrawn while its details were loading", async () => {
