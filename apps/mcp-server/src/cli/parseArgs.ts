@@ -69,6 +69,9 @@ export interface GateValidateCommand {
   readonly output: OutputFormat;
 }
 
+export const githubCheckModes = ["advisory", "required"] as const;
+export type GitHubCheckMode = (typeof githubCheckModes)[number];
+
 export interface CheckPrCommand {
   readonly command: "check-pr";
   readonly base?: string | undefined;
@@ -76,6 +79,8 @@ export interface CheckPrCommand {
   readonly diff?: string | undefined;
   readonly snapshot?: string | undefined;
   readonly review?: ModelReviewOptions | undefined;
+  /** Publishes the result as a GitHub check run on the head commit. */
+  readonly githubCheck?: GitHubCheckMode | undefined;
   readonly output: OutputFormat;
 }
 
@@ -273,7 +278,7 @@ function parseCheckPr(args: readonly string[]): ParseResult {
       options: {
         base: { type: "string" }, head: { type: "string" }, diff: { type: "string" }, snapshot: { type: "string" }, output: { type: "string" },
         "review-with": { type: "string" }, "review-model": { type: "string" }, "review-base-url": { type: "string" },
-        "review-include-confidential": { type: "boolean" },
+        "review-include-confidential": { type: "boolean" }, "github-check": { type: "string" },
       },
       allowPositionals: true,
     });
@@ -308,11 +313,19 @@ function parseCheckPr(args: readonly string[]): ParseResult {
     const review = provider && model
       ? { provider, model, baseUrl, includeConfidentialRules: values["review-include-confidential"] === true }
       : undefined;
+    const githubCheck = githubCheckModes.find((mode) => mode === values["github-check"]);
+    if (values["github-check"] !== undefined) {
+      if (!githubCheck) return { ok: false, error: `--github-check must be one of: ${githubCheckModes.join(", ")}` };
+      if (values.diff !== undefined || values.snapshot !== undefined) {
+        return { ok: false, error: "--github-check needs the snapshot and the change from git; it does not accept --diff or --snapshot." };
+      }
+      if (review) return { ok: false, error: "--github-check publishes deterministic results only; it does not accept --review-with." };
+    }
     const output = values.output ?? "text";
     if (!isOutputFormat(output)) return { ok: false, error: "Invalid output format. Must be one of: text, json, markdown" };
     return {
       ok: true,
-      value: { command: "check-pr", base: values.base, head: values.head, diff: values.diff, snapshot: values.snapshot, review, output },
+      value: { command: "check-pr", base: values.base, head: values.head, diff: values.diff, snapshot: values.snapshot, review, githubCheck, output },
     };
   } catch (error) {
     if (error instanceof TypeError) return { ok: false, error: error.message };
@@ -553,6 +566,10 @@ Check-pr options:
   --review-base-url <url>   Send the review to another endpoint, for example a local model
   --review-include-confidential
                             Also send rules classified as confidential
+  --github-check <mode>     Publish the result as a check on the head commit (GitHub.com only, for
+                            GitHub Actions). advisory: never fails. required: fails on a violation
+                            of an enforceable rule or if the change could not be evaluated. Exits 0
+                            once the check is published, whatever its result.
 
 Start the daemon with "openmembrane start" before using client commands
 (gate validate and check-pr do not need it).
@@ -575,6 +592,7 @@ Environment:
   OPENMEMBRANE_PROJECT_ID   Default project ID (default: cwd basename)
   OPENMEMBRANE_STORAGE_BACKEND  Storage backend: json, sqlite (default: json)
   OPENMEMBRANE_REVIEW_API_KEY   API key for check-pr --review-with
+  GITHUB_TOKEN, GITHUB_REPOSITORY  Access and owner/name for check-pr --github-check
 `;
 import { parseArgs as parseOptions } from "node:util";
 import { memoryScopes, memoryTypes } from "@openmembrane/core";

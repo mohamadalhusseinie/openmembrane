@@ -13,7 +13,7 @@ import { formatResult } from "./formatters";
 import { describeBaseline, GateSourceError, InputTooLargeError, maxSnapshotBytes, readGateSnapshot, resolveCommit } from "./gate";
 import { createConfiguredReviewer, REVIEW_API_KEY_VARIABLE } from "./modelReview";
 import type { ModelReviewOptions, ReviewerFactory } from "./modelReview";
-import type { CheckPrCommand } from "./parseArgs";
+import type { CheckPrCommand, GitHubCheckMode } from "./parseArgs";
 
 const run = promisify(execFile);
 const maxDiffBytes = 64 * 1024 * 1024;
@@ -72,7 +72,8 @@ export async function runCheckPr(cmd: CheckPrCommand, cwd = process.cwd()): Prom
   try {
     const report = await checkPr(cmd, cwd);
     process.stdout.write((cmd.output === "text" ? formatCheckPrText(report) : formatResult(report, cmd.output)) + "\n");
-    return { exitCode: report.exitCode };
+    if (!cmd.githubCheck) return { exitCode: report.exitCode };
+    return await publish(report, cmd.githubCheck);
   } catch (error) {
     if (error instanceof GateSourceError) {
       return { exitCode: EXIT_CODES.invalid, error: { code: "CHECK_PR_INPUT_ERROR", message: printable(error.message) } };
@@ -80,6 +81,19 @@ export async function runCheckPr(cmd: CheckPrCommand, cwd = process.cwd()): Prom
     // Unexpected errors may carry diff text (for example captured process output), so only the class is reported.
     const name = error instanceof Error ? error.name : "unknown";
     return { exitCode: EXIT_CODES.failure, error: { code: "CHECK_PR_FAILED", message: `The check failed unexpectedly (${name}); nothing was evaluated.` } };
+  }
+}
+
+/** The check carries the verdict, so the exit code only says whether it was published. */
+async function publish(report: CheckPrReport, mode: GitHubCheckMode): Promise<CheckPrOutcome> {
+  const { GitHubCheckError, publishGitHubCheck } = await import("./githubCheck");
+  try {
+    const result = await publishGitHubCheck(report, mode);
+    process.stderr.write(`GitHub check ${result === "published" ? "published" : "already up to date"}.\n`);
+    return { exitCode: EXIT_CODES.success };
+  } catch (error) {
+    if (!(error instanceof GitHubCheckError)) throw error;
+    return { exitCode: EXIT_CODES.failure, error: { code: "GITHUB_CHECK_NOT_PUBLISHED", message: error.message } };
   }
 }
 
@@ -273,6 +287,7 @@ function describeFinding(finding: KnowledgeGateFinding): string[] {
     `  Rule: ${finding.rationale}`,
     `  Evidence: ${finding.evidence}`,
     `  Remediation: ${finding.remediation}`,
+    `  Finding: ${finding.id}`,
   ];
 }
 
@@ -282,6 +297,6 @@ function listed<T>(items: readonly T[], describe: (item: T) => string[]): string
 }
 
 /** Paths and refs come from the change, so line breaks and terminal or bidi controls must not reach a log. */
-function printable(line: string): string {
+export function printable(line: string): string {
   return line.replace(/[\u0000-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]+/g, " ");
 }
