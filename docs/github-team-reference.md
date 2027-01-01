@@ -91,15 +91,17 @@ files contain no proposal data.
 Every proposal changes `manifest.json`, so merging one pull request can make
 another conflict. The client that opened the other one notices this when memories
 are retrieved, and then merges the default branch into the proposal branch. It
-adds a commit and never force-pushes. Edits that reviewers made to the proposed
+adds a commit to the version it read and pushes nothing if the branch changed or was
+deleted meanwhile. Edits that reviewers made to the proposed
 memory are kept. GitHub can require a new approval after this commit, depending on
 the repository's branch rules.
 
 OpenMembrane does not touch the branch and records `GITHUB_PROPOSAL_CONFLICT` if
 the result needs a decision:
 
-- the default branch also changed the same memory,
-- the proposal branch contains other changes than its own memory, or
+- the default branch also changed or removed the same memory,
+- the proposal branch contains other changes than its own memory,
+- a reviewer took back a removal that the proposal contained, or
 - the proposed memory on the branch is invalid.
 
 Resolve such a conflict on GitHub, or close the pull request and propose the

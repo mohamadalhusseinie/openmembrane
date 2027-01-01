@@ -670,11 +670,13 @@ export class GitHubTeamService {
       if (operation === "remove" ? succeeded(file) : proposed === undefined) return proposalConflict(review);
 
       await this.checkoutProposalBranch(config, review.branch, `origin/${review.branch}`);
+      const reviewedCommit = parseCommit(await this.github.headCommit(checkoutPath));
+      if (reviewedCommit === undefined) throw new Error("The proposal branch has no readable commit.");
       await this.startMergeOfDefaultBranch(config);
       await this.writeProposalFiles(config, proposed ?? proposal.memory, operation, proposal.removalMemoryIds ?? []);
       await this.runPublicationCommand(this.github.addOpenMembraneFiles(checkoutPath));
       await this.runPublicationCommand(this.github.commit(checkoutPath, `memory: resolve conflict of ${proposal.memory.id}`));
-      await this.runPublicationCommand(this.github.pushBranch(checkoutPath, review.branch));
+      await this.runPublicationCommand(this.github.pushBranchFrom(checkoutPath, review.branch, reviewedCommit));
       await this.appendEvent(config.projectId, proposal.memory.id, "review_updated", { reviewUrl: review.url });
       return undefined;
     } catch (error) {
@@ -684,7 +686,7 @@ export class GitHubTeamService {
 
   /**
    * `behind` means that the default branch can be merged without losing anything: the proposal branch changes only its own
-   * memory, and the default branch left that memory alone. In every other case a person has to decide.
+   * memory as proposed, and the default branch left that memory alone. In every other case a person has to decide.
    */
   private async proposalBranchRelation(
     config: CollaborationProjectConfig,
@@ -705,9 +707,15 @@ export class GitHubTeamService {
     if (mergeBase === undefined) return "blocked";
     const [proposed, shared] = await Promise.all([head, base].map((revision) => this.changedPaths(config, mergeBase, revision)));
     if (proposed!.some((path) => path !== manifestFilePath && !ownPaths.has(path)) || shared!.some((path) => ownPaths.has(path))) return "blocked";
-    // A reviewer may also have taken another memory out of the manifest.
-    const [before, after] = await Promise.all([mergeBase, head].map((revision) => this.manifestIds(config, revision)));
-    return [...before!].every((id) => after!.has(id) || ownIds.has(id)) ? "behind" : "blocked";
+    // The manifest decides which memories are active, so either side can also add or remove one there without touching its file.
+    const [before, after, current] = await Promise.all([mergeBase, head, base].map((revision) => this.manifestHashes(config, revision)));
+    const removedOther = [...before!.keys()].some((id) => !after!.has(id) && !ownIds.has(id));
+    const changedOnDefaultBranch = [...ownIds].some((id) => before!.get(id) !== current!.get(id));
+    const reviewerDecidedOtherwise = [...ownIds].some((id) => {
+      const removes = id !== proposal.memory.id || proposal.operation === "remove";
+      return after!.has(id) === removes || (removes && before!.has(id) && !proposed!.includes(memoryFilePath(id)));
+    });
+    return removedOther || changedOnDefaultBranch || reviewerDecidedOtherwise ? "blocked" : "behind";
   }
 
   private async changedPaths(config: CollaborationProjectConfig, from: string, to: string): Promise<string[]> {
@@ -716,11 +724,11 @@ export class GitHubTeamService {
     return result.stdout.split("\0").filter((path) => path !== "");
   }
 
-  private async manifestIds(config: CollaborationProjectConfig, revision: string): Promise<Set<string>> {
+  private async manifestHashes(config: CollaborationProjectConfig, revision: string): Promise<Map<string, string>> {
     const result = await this.github.showFile(config.checkoutPath, revision, manifestFilePath);
     if (result.errorCode !== undefined) throw new Error("A manifest could not be read.");
     const manifest = succeeded(result) ? validateManifestFile(result.stdout, config.projectId) : undefined;
-    return new Set(manifest?.kind === "valid" ? manifest.value.memories.map((memory) => memory.id) : []);
+    return new Map(manifest?.kind === "valid" ? manifest.value.memories.map(({ id, contentHash }) => [id, contentHash]) : []);
   }
 
   private async checkoutProposalBranch(config: CollaborationProjectConfig, branch: string, startPoint: string): Promise<void> {

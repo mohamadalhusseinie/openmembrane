@@ -157,8 +157,9 @@ export class GitHubCli {
     return this.runCheckoutGit(checkoutPath, ["checkout", "--force", "-B", branch, startPoint]);
   }
 
+  /** Includes ignored files: another branch may not ignore them, and adding the folder would then publish them. */
   removeUntrackedOpenMembraneFiles(checkoutPath: string): Promise<CommandResult> {
-    return this.runCheckoutGit(checkoutPath, ["clean", "--force", "-d", "--quiet", "--", ".openmembrane"]);
+    return this.runCheckoutGit(checkoutPath, ["clean", "--force", "-d", "-x", "--quiet", "--", ".openmembrane"]);
   }
 
   /** Git refuses to start a branch that exists locally. Deleting a missing branch succeeds. */
@@ -234,6 +235,16 @@ export class GitHubCli {
 
   pushBranch(checkoutPath: string, branch: string): Promise<CommandResult> {
     return this.runCheckoutGit(checkoutPath, ["push", "origin", `HEAD:refs/heads/${branch}`], {}, githubCommandTimeoutsMs.transfer);
+  }
+
+  /** Pushes only if the branch is still at the given commit, so that it does not restore what was deleted or reset meanwhile. */
+  pushBranchFrom(checkoutPath: string, branch: string, expectedCommit: string): Promise<CommandResult> {
+    return this.runCheckoutGit(
+      checkoutPath,
+      ["push", `--force-with-lease=refs/heads/${branch}:${expectedCommit}`, "origin", `HEAD:refs/heads/${branch}`],
+      {},
+      githubCommandTimeoutsMs.transfer,
+    );
   }
 
   private runGh(args: readonly string[]): Promise<CommandResult> {

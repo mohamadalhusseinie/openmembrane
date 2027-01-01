@@ -36,7 +36,6 @@ async function setUp(options: { empty?: boolean } = {}) {
   const storageDir = await mkdtemp(join(tmpdir(), "openmembrane-proposal-conflicts-"));
   tempDirs.push(storageDir);
   const remote = join(storageDir, "remote");
-  const reviewer = join(storageDir, "reviewer");
   const checkoutPath = join(storageDir, "collaboration", "repos", "project-a");
   const identity = ["-c", "user.name=Test", "-c", "user.email=test@example.test", "-c", "commit.gpgsign=false"];
   const git = (...args: string[]): string =>
@@ -59,12 +58,13 @@ async function setUp(options: { empty?: boolean } = {}) {
       return false;
     }
   };
-  const state = { failPushes: 0, losePushAnswers: 0, now: Date.parse(startedAt) };
+  const state = { failPushes: 0, losePushAnswers: 0, now: Date.parse(startedAt), beforePush: undefined as (() => void) | undefined };
   const pullRequests: { branch: string; mergeCommit?: string }[] = [];
   const mergeable = (branch: string): boolean => succeeds("merge-tree", "--write-tree", "main", branch);
   const github = new GitHubCli({
     run: async ({ executable, args }) => {
       if (executable === "git") {
+        if (args.includes("push")) state.beforePush?.();
         if (args.includes("push") && state.failPushes > 0) {
           state.failPushes -= 1;
           return failed;
@@ -139,9 +139,14 @@ async function setUp(options: { empty?: boolean } = {}) {
       pullRequest.mergeCommit = onRemote("commit-tree", tree, "-p", "main", "-m", "squashed");
       onRemote("update-ref", "refs/heads/main", pullRequest.mergeCommit);
     },
-    async commitAsReviewer(branch: string, path: string, content: string): Promise<string> {
+    /** Changes files as a teammate would. Undefined content deletes the file. */
+    async commitAsReviewer(branch: string, files: Record<string, string | undefined>): Promise<string> {
+      const reviewer = await mkdtemp(join(storageDir, "reviewer-"));
       git("clone", "--quiet", "--branch", branch, remote, reviewer);
-      await writeFile(join(reviewer, path), content, "utf8");
+      for (const [path, content] of Object.entries(files)) {
+        if (content === undefined) await rm(join(reviewer, path));
+        else await writeFile(join(reviewer, path), content, "utf8");
+      }
       git("-C", reviewer, "add", "--all");
       git("-C", reviewer, "commit", "--quiet", "-m", "review edit");
       git("-C", reviewer, "push", "--quiet", "origin", branch);
@@ -160,7 +165,7 @@ describe("conflicts between open memory pull requests", () => {
     await team.service.publishAcceptedMemory(memory("mem_1", "Use signals."));
     await team.service.publishAcceptedMemory(memory("mem_2", "Use stores."));
     const edited = { ...team.read(secondBranch, secondFile), content: "Use feature stores." };
-    const reviewCommit = await team.commitAsReviewer(secondBranch, secondFile, JSON.stringify(edited));
+    const reviewCommit = await team.commitAsReviewer(secondBranch, { [secondFile]: JSON.stringify(edited) });
     team.squashMerge(1);
     expect(team.mergeable(secondBranch)).toBe(false);
 
@@ -188,7 +193,7 @@ describe("conflicts between open memory pull requests", () => {
     const team = await setUp();
     await team.service.publishAcceptedMemory(memory("mem_1", "Use signals."));
     await team.service.publishAcceptedMemory(memory("mem_2", "Use stores."));
-    const reviewCommit = await team.commitAsReviewer(secondBranch, "NOTES.md", "Please discuss.");
+    const reviewCommit = await team.commitAsReviewer(secondBranch, { "NOTES.md": "Please discuss." });
     team.squashMerge(1);
 
     await team.retrieve();
@@ -214,6 +219,72 @@ describe("conflicts between open memory pull requests", () => {
     team.state.now += 24 * 60 * 60_000;
     await team.retrieve();
     expect(team.mergeable(secondBranch)).toBe(true);
+  }, 120_000);
+
+  it("does not restore a memory that the team removed only from the manifest", async () => {
+    const team = await setUp();
+    await team.service.publishAcceptedMemory(memory("mem_1", "Use signals."));
+    team.squashMerge(1);
+    await team.retrieve();
+    await team.service.publishAcceptedMemory(memory("mem_1", "Use signals everywhere."));
+    const { branch } = team.pullRequests[1]!;
+    const proposed = team.onRemote("rev-parse", branch);
+    await team.commitAsReviewer("main", { [manifest]: JSON.stringify({ ...team.read("main", manifest), memories: [] }, null, 2) });
+    expect(team.mergeable(branch)).toBe(false);
+
+    await team.retrieve();
+
+    expect(team.onRemote("rev-parse", branch)).toBe(proposed);
+  }, 120_000);
+
+  it("does not repeat a removal that a reviewer took back", async () => {
+    const team = await setUp();
+    await team.service.publishAcceptedMemory(memory("mem_1", "Use signals."));
+    team.squashMerge(1);
+    await team.retrieve();
+    await team.service.publishAcceptedMemory(memory("mem_2", "Use stores."), ["mem_1"]);
+    await team.service.publishAcceptedMemory(memory("mem_3", "Use effects."));
+    const firstFile = ".openmembrane/memories/mem_1.json";
+    const proposedManifest = team.read(secondBranch, manifest);
+    const reviewCommit = await team.commitAsReviewer(secondBranch, {
+      [firstFile]: team.onRemote("show", `main:${firstFile}`) + "\n",
+      [manifest]: JSON.stringify({
+        ...proposedManifest, memories: [...team.read("main", manifest).memories, ...proposedManifest.memories],
+      }, null, 2) + "\n",
+    });
+    team.squashMerge(3);
+    expect(team.mergeable(secondBranch)).toBe(false);
+
+    await team.retrieve();
+
+    expect(team.onRemote("rev-parse", secondBranch)).toBe(reviewCommit);
+  }, 120_000);
+
+  it("does not recreate a branch that was deleted while the conflict was resolved", async () => {
+    const team = await setUp();
+    await team.service.publishAcceptedMemory(memory("mem_1", "Use signals."));
+    await team.service.publishAcceptedMemory(memory("mem_2", "Use stores."));
+    team.squashMerge(1);
+    team.state.beforePush = () => team.onRemote("update-ref", "-d", `refs/heads/${secondBranch}`);
+
+    await team.retrieve();
+
+    expect(team.onRemote("for-each-ref", `refs/heads/${secondBranch}`)).toBe("");
+  }, 120_000);
+
+  it("does not publish a leftover file that only the proposal branch ignores", async () => {
+    const team = await setUp();
+    await team.commitAsReviewer("main", { ".gitignore": "draft.json\n" });
+    await team.service.publishAcceptedMemory(memory("mem_1", "Use signals."));
+    await team.service.publishAcceptedMemory(memory("mem_2", "Use stores."));
+    await team.commitAsReviewer("main", { ".gitignore": undefined });
+    team.squashMerge(1);
+    await writeFile(join(team.checkoutPath, ".openmembrane", "draft.json"), "{}", "utf8");
+
+    await team.retrieve();
+
+    expect(team.mergeable(secondBranch)).toBe(true);
+    expect(team.changedFiles(secondBranch)).toEqual([manifest, secondFile]);
   }, 120_000);
 });
 
