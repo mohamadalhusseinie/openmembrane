@@ -93,10 +93,13 @@ export function createAdvisoryReviewEvaluator(options: AdvisoryReviewOptions): K
       if (files.every((file) => file.hunks.length === 0)) return { outcome: "not_applicable", reason: "no_changed_lines" };
       if (!options.reviewer) return inconclusive("review_provider_unavailable");
       if (!mayLeaveMachine(rule, options.includeConfidentialRules === true)) return inconclusive("review_rule_withheld");
+      if (remaining <= 0) {
+        unevaluatedPaths = files.map((file) => file.path);
+        return inconclusive("review_budget_exhausted");
+      }
       const prepared = prepareAdvisoryReview(rule, files, maxDiffCharacters);
       unevaluatedPaths = [...prepared.withheldPaths, ...prepared.omittedPaths];
       if (!prepared.request) return inconclusive(prepared.omittedPaths.length > 0 ? "review_input_too_large" : "review_files_withheld");
-      if (remaining <= 0) return inconclusive("review_budget_exhausted");
       remaining -= 1;
 
       let raw: unknown;

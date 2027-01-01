@@ -504,7 +504,9 @@ rule revision, and counts of discarded suggestions. A rationale that repeats
 a line, a longer fragment, or at least eight characters of code such as
 `input.amount` or `total ?? 0` from the diff,
 resembles a credential, or contains a link or hidden characters is replaced.
-Single identifiers, plain words such as `await refund`, and shorter
+This errs on the side of withholding, so prose that matches a code comment can
+also be replaced; the citation always stays. Single identifiers, text that reads
+like plain words such as `await refund` or `total-discount`, and shorter
 expressions can remain. Treat remaining rationale text as untrusted and escape it when
 rendering.
 
