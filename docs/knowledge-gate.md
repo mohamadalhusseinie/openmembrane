@@ -501,10 +501,10 @@ suggestions become `warning` findings from the `advisory_model_review`
 evaluator; a removed-line citation is attached to the file, because findings
 address only added lines. `onReview` receives the exact citation, confidence,
 rule revision, and counts of discarded suggestions. A rationale that repeats
-a line, a longer fragment, or an expression of at least eight characters such as
-`input.amount` from the diff,
+a line, a longer fragment, or at least eight characters of code such as
+`input.amount` or `total ?? 0` from the diff,
 resembles a credential, or contains a link or hidden characters is replaced.
-Single identifiers can remain. Treat remaining rationale text as untrusted and escape it when
+Single identifiers, hyphenated words, and shorter expressions can remain. Treat remaining rationale text as untrusted and escape it when
 rendering.
 
 Diff text can try to manipulate the model. It is passed as JSON data separate

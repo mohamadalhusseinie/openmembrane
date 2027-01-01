@@ -295,11 +295,21 @@ describe("advisory review data boundaries", () => {
 
   it.each([
     ["authorize(order?.amount ?? 0);", "Uses order?.amount before checking the cap."],
-    ["await getAmount();", "Calls `getAmount()` before validating the limit."]
+    ["await getAmount();", "Calls `getAmount()` before validating the limit."],
+    ["authorize(order['amount'] ?? 0);", "Passes order['amount'] without a check."],
+    ["authorize(\u0437\u0430\u043a\u0430\u0437.\u0441\u0443\u043c\u043c\u0430);", "Passes \u0437\u0430\u043a\u0430\u0437.\u0441\u0443\u043c\u043c\u0430 without a check."],
+    ["authorize(amount ?? 0);", "Passes amount  ?? 0 without a check."]
   ])("withholds a rationale that quotes a short expression from %s", async (line, rationale) => {
     const reviewer = new MockInvariantReviewer(response([suggestion({ line: 1, rationale })]));
     const { records } = await review({ reviewer }, { files: [addedFile("src/refund.ts", [line])] });
     expect(records[0]?.suggestions[0]?.rationale).toContain("withheld");
+  });
+
+  it("keeps prose that shares words and sentence punctuation with the diff", async () => {
+    const rationale = "Nothing enforces the limit, so the user's refund is unchecked. See the read-only rule.";
+    const reviewer = new MockInvariantReviewer(response([suggestion({ line: 1, rationale })]));
+    const { records } = await review({ reviewer }, { files: [addedFile("src/refund.ts", ["// Apply the limit, then pay the user's refund. Keep read-only."])] });
+    expect(records[0]?.suggestions[0]?.rationale).toBe(rationale);
   });
 
   it("checks rationales quickly when a large file was left out of the request", async () => {

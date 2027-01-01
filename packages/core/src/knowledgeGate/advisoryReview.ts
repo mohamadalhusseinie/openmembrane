@@ -59,9 +59,9 @@ export const defaultAdvisoryReviewLimits = { timeoutMs: 30_000, maxDiffCharacter
 
 const withheldRationale = "The reviewer flagged this line; its explanation was withheld because it could expose source or unsafe text.";
 const maxQuotedCharacters = 24;
-const minCodeWordLength = 8;
-/** Punctuation inside a word, as in `refund(input.amount)`; hyphens and apostrophes also occur in prose. */
-const codeWord = /[\w)\]][^\w\s'\u2019-]+[\w([]|\w\(\)/;
+const minCodeCharacters = 8;
+/** Any character that prose does not use, or sentence punctuation directly followed by more text as in `input.amount`. */
+const codePunctuation = /[^\p{L}\p{N}\p{M}\s_.,;:!?'"`\u2018\u2019\u201c\u201d\u2013\u2014-]|[.:?!][^\s.'"`\u2019\u201d]/u;
 const unsafeText = /https?:\/\/|[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/i;
 const secretDetector = new SecretDetector();
 const classifier = new MemoryClassifier(secretDetector);
@@ -170,17 +170,19 @@ async function reviewWithTimeout(reviewer: InvariantReviewer, request: Invariant
 function rationaleFilter(sentLines: readonly string[]): (rationale: string) => string {
   const quotesLine = lineQuoteDetector(sentLines);
   const source = sentLines.map((line) => line.replace(/\s+/g, " ")).join("\n");
-  const quotesFragment = (text: string): boolean => {
-    for (let start = 0; start + maxQuotedCharacters <= text.length; start += 1) {
-      if (source.includes(text.slice(start, start + maxQuotedCharacters))) return true;
+  const quotesFragment = (text: string, length: number, applies: (fragment: string) => boolean = () => true): boolean => {
+    for (let start = 0; start + length <= text.length; start += 1) {
+      const fragment = text.slice(start, start + length);
+      if (applies(fragment) && source.includes(fragment)) return true;
     }
     return false;
   };
-  const quotesCodeWord = (text: string): boolean => text.split(" ")
-    .map((word) => word.replace(/^\W+|[^\w)\]]+$/g, ""))
-    .some((word) => word.length >= minCodeWordLength && codeWord.test(word) && source.includes(word));
-  return (rationale) => unsafeText.test(rationale) || secretDetector.containsSecretInAnyCase(rationale)
-    || quotesLine(rationale) || quotesFragment(rationale) || quotesCodeWord(rationale)
-    ? withheldRationale
-    : rationale;
+  const quotesCode = (text: string): boolean => quotesFragment(text, minCodeCharacters, (fragment) => codePunctuation.test(fragment));
+  return (rationale) => {
+    const text = rationale.replace(/\s+/g, " ");
+    return unsafeText.test(rationale) || secretDetector.containsSecretInAnyCase(rationale)
+      || quotesLine(text) || quotesFragment(text, maxQuotedCharacters) || quotesCode(text)
+      ? withheldRationale
+      : rationale;
+  };
 }
