@@ -1059,7 +1059,7 @@ describe("GitHubTeamService proposal publication", () => {
   it.each([
     ["proposes", "before", "2026-09-12T12:10:00.000Z", { state: "proposed", review: { id: "1" } }, 1],
     ["rejects", "after", "2026-09-12T12:01:00.000Z", { state: "rejected", review: { id: "42" } }, 0],
-    ["rejects", "in the same second as", "2026-09-12T12:05:00.200Z", { state: "rejected", review: { id: "42" } }, 0],
+    ["rejects", "shortly before", "2026-09-12T12:09:59.000Z", { state: "rejected", review: { id: "42" } }, 0],
   ])("%s a postponed edit whose pull request was closed %s the edit was accepted", async (_outcome, _order, accepted, expected, creations) => {
     const storageDir = await createStorageDir();
     const publication = new PublicationRunner(githubProjectConfig(storageDir).checkoutPath);
@@ -1134,7 +1134,7 @@ describe("GitHubTeamService proposal publication", () => {
   ])("publishes an edit accepted during the retry delay to %s", async (_case, view, reviewId) => {
     const storageDir = await createStorageDir();
     const publication = new PublicationRunner(githubProjectConfig(storageDir).checkoutPath);
-    let now = "2026-09-12T12:04:55.000Z";
+    let now = "2026-09-12T12:10:50.000Z";
     let readable = false;
     const { service, collaborationStore } = createService(storageDir, withResponses(publication, (command) => {
       if (command.args[0] !== "pr" || command.args[1] !== "view") return undefined;
@@ -1145,7 +1145,7 @@ describe("GitHubTeamService proposal publication", () => {
     await service.updateProposal("mem_1", acceptedMemory({ content: "Use signals." }));
     const scheduled = await collaborationStore.getProposal("project-a", "mem_1");
 
-    now = "2026-09-12T12:05:02.000Z";
+    now = "2026-09-12T12:11:00.000Z";
     await expect(service.updateProposal("mem_1", acceptedMemory({ content: "Use computed signals." }))).resolves.toEqual({
       kind: "retry_deferred", nextAttemptAt: scheduled?.retry.nextAttemptAt,
     });

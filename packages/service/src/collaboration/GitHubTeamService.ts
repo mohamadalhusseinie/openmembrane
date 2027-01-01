@@ -1549,10 +1549,12 @@ function acceptedAt(proposal: CollaborationProposal, timestamp: string): Collabo
   return { ...proposal, retry: { ...retry, acceptedAt: timestamp } };
 }
 
+const clockToleranceMs = 5 * 60_000;
+
 function acceptedAfter(proposal: CollaborationProposal, closedAt: string | undefined): boolean {
   if (closedAt === undefined || proposal.retry.acceptedAt === undefined) return false;
-  // GitHub reports whole seconds. Within the same second the closure counts as the later decision.
-  return Date.parse(proposal.retry.acceptedAt) >= Date.parse(closedAt) + 1_000;
+  // One time is from this machine, the other from GitHub. Without a clear order the closure counts as the later decision.
+  return Date.parse(proposal.retry.acceptedAt) >= Date.parse(closedAt) + clockToleranceMs;
 }
 
 function proposalBranch(memoryId: string, timestamp: string, replacement: boolean): string {
