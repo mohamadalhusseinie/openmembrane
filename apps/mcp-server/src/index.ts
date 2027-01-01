@@ -74,6 +74,11 @@ if (!result.ok) {
         break;
       }
 
+      case "gate-feedback-summary": {
+        const { runFeedbackSummary } = await import("./cli/gateFeedback");
+        process.exitCode = await runFeedbackSummary(cmd);
+        break;
+      }
       case "gate-validate": {
         const { runGateValidate } = await import("./cli/gate");
         process.exitCode = await runGateValidate(cmd);

@@ -317,6 +317,21 @@ describe("parseArgs", () => {
         expect(parseArgs(argv("gate", "supersede", "rule_1", "--replacement-id", "rule_2"))).toMatchObject({
           ok: true, value: { operation: "supersedeKnowledgeGateRule", input: { ruleId: "rule_1", replacementRuleId: "rule_2" } },
         });
+        expect(parseArgs(argv(
+          "gate", "feedback", "rule_1", "--kind", "exception", "--rule-revision", "2", "--paths", "src/legacy/**,src/old.ts", "--expires-on", "2026-09-30",
+          "--reason", "Migration", "--preview",
+        ))).toMatchObject({
+          ok: true, value: { operation: "recordKnowledgeFeedback", input: {
+            ruleId: "rule_1", kind: "exception", ruleRevision: 2, paths: ["src/legacy/**", "src/old.ts"], expiresOn: "2026-09-30", reason: "Migration", preview: true,
+          } },
+        });
+        expect(parseArgs(argv("gate", "feedback", "rule_1", "--kind", "false_positive", "--rule-revision", "1", "--finding", "finding_1", "--reason", "Comment")))
+          .toMatchObject({ ok: true, value: { input: { findingId: "finding_1" } } });
+        expect(parseArgs(argv("gate", "withdraw-feedback", "feedback_1", "--reason", "Done"))).toMatchObject({
+          ok: true, value: { operation: "withdrawKnowledgeFeedback", input: { feedbackId: "feedback_1", reason: "Done" } },
+        });
+        expect(parseArgs(argv("gate", "feedback-summary", "--ref", "main"))).toMatchObject({ ok: true, value: { command: "gate-feedback-summary", ref: "main" } });
+        expect(parseArgs(argv("gate", "feedback-summary", "--file", "x.json")).ok).toBe(false);
         expect(parseArgs(argv("gate", "validate", "--ref", "origin/main", "--output", "json"))).toEqual({
           ok: true, value: { command: "gate-validate", ref: "origin/main", file: undefined, output: "json" },
         });

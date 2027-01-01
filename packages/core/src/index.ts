@@ -24,6 +24,7 @@ export * from "./knowledgeGate/Assertion";
 export * from "./knowledgeGate/ChangeSet";
 export * from "./knowledgeGate/companionChange";
 export * from "./knowledgeGate/evaluateKnowledgeGate";
+export * from "./knowledgeGate/Feedback";
 export * from "./knowledgeGate/forbiddenImport";
 export * from "./knowledgeGate/InvariantReviewer";
 export * from "./knowledgeGate/KnowledgeGate";

@@ -97,6 +97,8 @@ const handlers: Handlers = {
   }),
   revokeKnowledgeGateRule: (project, input) => project.revokeKnowledgeGateRule(input),
   supersedeKnowledgeGateRule: (project, input) => project.supersedeKnowledgeGateRule(input),
+  recordKnowledgeFeedback: (project, input) => project.recordKnowledgeFeedback(input),
+  withdrawKnowledgeFeedback: (project, input) => project.withdrawKnowledgeFeedback(input),
   getDiagnostics: (project, input) => project.getDiagnostics(input),
   listAuditLog: (project, input) => project.listAuditLog(input),
   getKnowledgeGraph: (project, input) => project.getKnowledgeGraph({
@@ -167,7 +169,7 @@ export function createDaemonRouter(service: OpenMembraneService, logger: DaemonL
   function operationError(error: unknown, operation: ProjectEndpoint, project?: ProjectService): Promise<RouteResponse> {
     const normalized = normalizeOpenMembraneError(error);
     const status = normalized.code === "CANDIDATE_NOT_FOUND" || normalized.code === "MEMORY_NOT_FOUND" || normalized.code === "GRAPH_ENTITY_NOT_FOUND"
-      || normalized.code === "KNOWLEDGE_GATE_RULE_NOT_FOUND"
+      || normalized.code === "KNOWLEDGE_GATE_RULE_NOT_FOUND" || normalized.code === "KNOWLEDGE_FEEDBACK_NOT_FOUND"
       ? 404 : normalized.code === "UNKNOWN_ERROR" || normalized.code === "STORAGE_ERROR" ? 500 : 422;
     return safeError(logger, status, normalized.code, normalized.safeMessage, project ? { project, operation } : undefined);
   }

@@ -28,6 +28,8 @@ export const endpoints = {
   approveKnowledgeGateRule: { method: "POST", path: "/v1/knowledge-gate/rules", projectScoped: true, request: s.approveKnowledgeGateRuleRequestSchema, response: s.knowledgeGateUpdateResponseSchema },
   revokeKnowledgeGateRule: { method: "POST", path: "/v1/knowledge-gate/rules/revoke", projectScoped: true, request: s.revokeKnowledgeGateRuleRequestSchema, response: s.knowledgeGateUpdateResponseSchema },
   supersedeKnowledgeGateRule: { method: "POST", path: "/v1/knowledge-gate/rules/supersede", projectScoped: true, request: s.supersedeKnowledgeGateRuleRequestSchema, response: s.knowledgeGateUpdateResponseSchema },
+  recordKnowledgeFeedback: { method: "POST", path: "/v1/knowledge-gate/feedback", projectScoped: true, request: s.recordKnowledgeFeedbackRequestSchema, response: s.knowledgeFeedbackUpdateResponseSchema },
+  withdrawKnowledgeFeedback: { method: "POST", path: "/v1/knowledge-gate/feedback/withdraw", projectScoped: true, request: s.withdrawKnowledgeFeedbackRequestSchema, response: s.knowledgeFeedbackUpdateResponseSchema },
   getDiagnostics: { method: "GET", path: "/v1/diagnostics", projectScoped: true, request: s.diagnosticsRequestSchema, response: s.diagnosticsResponseSchema },
   listAuditLog: { method: "GET", path: "/v1/audit", projectScoped: true, request: s.auditRequestSchema, response: s.auditResponseSchema },
   getKnowledgeGraph: { method: "GET", path: "/v1/graph", projectScoped: true, request: s.knowledgeGraphRequestSchema, response: s.knowledgeGraphResponseSchema },

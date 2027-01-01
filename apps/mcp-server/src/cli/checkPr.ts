@@ -11,6 +11,8 @@ import { EXIT_CODES } from "./exitCodes";
 import type { ExitCode } from "./exitCodes";
 import { formatResult } from "./formatters";
 import { describeBaseline, GateSourceError, InputTooLargeError, maxSnapshotBytes, readGateSnapshot, resolveCommit } from "./gate";
+import { measure, readBaseFeedback } from "./gateFeedback";
+import type { CheckPrFeedback, CheckPrMetrics } from "./gateFeedback";
 import { createConfiguredReviewer, REVIEW_API_KEY_VARIABLE } from "./modelReview";
 import type { ModelReviewOptions, ReviewerFactory } from "./modelReview";
 import type { CheckPrCommand, GitHubCheckMode } from "./parseArgs";
@@ -59,6 +61,9 @@ export interface CheckPrReport {
   readonly comparison: CheckPrComparison;
   readonly baseline: Record<string, unknown>;
   readonly evaluation: KnowledgeGateEvaluation;
+  /** Present only if the snapshot came from the base commit; exceptions are not read from anywhere else. */
+  readonly feedback?: CheckPrFeedback;
+  readonly metrics: CheckPrMetrics;
   /** Present only if model review was requested. It never affects `exitCode`. */
   readonly modelReview?: CheckPrModelReview;
 }
@@ -123,6 +128,7 @@ export async function checkPr(
   const baseline: KnowledgeGateBaseline = snapshotText instanceof InputTooLargeError
     ? { status: "invalid", issues: [{ path: "$", message: snapshotText.message }] }
     : loadKnowledgeGateBaseline(snapshotText);
+  const feedback = base && cmd.snapshot === undefined ? await readBaseFeedback(base, baseline, cwd) : undefined;
 
   let diff: string | InputTooLargeError;
   let headRevision: string;
@@ -153,6 +159,7 @@ export async function checkPr(
   const reviewer = cmd.review && createReviewer(cmd.review);
   let evaluation = await evaluateKnowledgeGate({
     baseline, baselineRevision: baseRevision, changeSet: parsed.ok ? parsed.changeSet : undefined,
+    exceptions: feedback?.exceptions ?? [],
     ...(cmd.review ? {
       evaluators: [...defaultKnowledgeGateEvaluators, createAdvisoryReviewEvaluator({
         sendRulesAndDiffsToReviewer: true, reviewer, includeConfidentialRules: cmd.review.includeConfidentialRules,
@@ -167,6 +174,7 @@ export async function checkPr(
   return {
     schemaVersion: CHECK_PR_SCHEMA_VERSION, status, exitCode: statusExitCodes[status], comparison,
     baseline: describeBaseline(baseline, baselineSource), evaluation,
+    ...(feedback ? { feedback: feedback.summary } : {}), metrics: measure(evaluation, feedback?.falsePositives ?? new Set()),
     ...(cmd.review ? {
       modelReview: {
         provider: cmd.review.provider, model: cmd.review.model, includeConfidentialRules: cmd.review.includeConfidentialRules,
@@ -243,7 +251,7 @@ const secretDetector = new SecretDetector();
 
 const headlines: Readonly<Record<CheckPrStatus, string>> = {
   clean: "passed",
-  advisory: "passed with advisory findings",
+  advisory: "passed, but there are findings to read",
   advisory_incomplete: "no enforceable violations, but some advisory rules could not be evaluated",
   violation: "FAILED, enforceable rule violated",
   unable_to_evaluate: "UNABLE TO EVALUATE, this is not a pass",
@@ -255,6 +263,7 @@ export function formatCheckPrText(report: CheckPrReport): string {
   if (comparison.base) lines.push(`Base: ${comparison.base.ref} (${comparison.base.revision})`);
   if (comparison.head) lines.push(`Head: ${comparison.head.ref} (${comparison.head.revision})`);
   lines.push(`Snapshot: ${String(baseline.source)} (${String(baseline.status)})`);
+  if (report.feedback?.status === "invalid") lines.push(`Feedback: ignored because the file is invalid, so no exception applies: ${withoutSecret(String(report.feedback.message))}`);
   if (evaluation.reason) {
     lines.push(`Reason: ${evaluation.reason}`);
     if (evaluation.reason === "baseline_invalid") lines.push(`Details: ${withoutSecret(String(baseline.message))}`);
@@ -263,8 +272,9 @@ export function formatCheckPrText(report: CheckPrReport): string {
   }
   lines.push(`Checked: ${evaluation.files.length} changed file(s), ${evaluation.rules.length} active rule(s)`);
   if (report.modelReview) lines.push(describeModelReview(report.modelReview));
-  // Errors first, so a truncated list never hides why the check failed.
-  const findings = [...evaluation.findings].sort((left, right) => Number(right.severity === "error") - Number(left.severity === "error"));
+  const { actionable, waived, falsePositives, unavailableRules } = report.metrics;
+  lines.push(`Result: ${actionable} actionable, ${waived} waived, ${falsePositives} recorded as false positive, ${unavailableRules} rule(s) not fully evaluated`);
+  const findings = [...evaluation.findings].sort(byUrgency);
   if (findings.length > 0) lines.push("", `Findings (${findings.length}):`, ...listed(findings, describeFinding));
   const incomplete = evaluation.rules
     .filter((rule) => rule.outcome === "unable_to_evaluate" || (rule.unevaluatedPaths?.length ?? 0) > 0)
@@ -285,15 +295,26 @@ function describeModelReview({ provider, model, available, reviews }: CheckPrMod
   return `Model review (${provider}, ${model}): ${suggestions} unverified suggestion(s) for ${reviews.length} rule(s); they never fail the check`;
 }
 
+/** Unwaived errors first, so a truncated list never hides why the check failed. */
+export function byUrgency(left: KnowledgeGateFinding, right: KnowledgeGateFinding): number {
+  const rank = (finding: KnowledgeGateFinding) => finding.waiver ? 2 : finding.severity === "error" ? 0 : 1;
+  return rank(left) - rank(right);
+}
+
+export function describeWaiver({ waiver }: Pick<KnowledgeGateFinding, "waiver">): string[] {
+  return waiver ? [`Waived until ${waiver.expiresOn} by ${waiver.feedbackId}: ${waiver.reason}`] : [];
+}
+
 function describeFinding(finding: KnowledgeGateFinding): string[] {
   const { location } = finding;
   const where = location.kind === "line" ? `${withoutSecret(location.path)}:${location.line}` : location.kind === "file" ? withoutSecret(location.path) : "whole change";
   return [
-    `- [${finding.severity}] ${finding.ruleId} revision ${finding.ruleRevision} (${finding.level}) at ${where}`,
+    `- [${finding.waiver ? "waived" : finding.severity}] ${finding.ruleId} revision ${finding.ruleRevision} (${finding.level}) at ${where}`,
     `  Rule: ${finding.rationale}`,
     `  Evidence: ${finding.evidence}`,
     `  Remediation: ${finding.remediation}`,
     `  Finding: ${finding.id}`,
+    ...describeWaiver(finding).map((line) => `  ${line}`),
   ];
 }
 

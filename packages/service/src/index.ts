@@ -12,7 +12,8 @@ export type {
   SearchMemoryInput, SupersedeMemoryInput, UpdateMemoryInput, ValidateGitHubRepositoryInput,
 } from "./operations";
 export type {
-  ApproveKnowledgeGateRuleInput, KnowledgeGateUpdateResult, RevokeKnowledgeGateRuleInput, SupersedeKnowledgeGateRuleInput,
+  ApproveKnowledgeGateRuleInput, KnowledgeFeedbackUpdateResult, KnowledgeGateUpdateResult, RecordKnowledgeFeedbackInput,
+  RevokeKnowledgeGateRuleInput, SupersedeKnowledgeGateRuleInput, WithdrawKnowledgeFeedbackInput,
 } from "./knowledgeGate";
 export { ExecFileCommandRunner, GitHubCli } from "./collaboration/GitHubCli";
 export type { CommandRunner } from "./collaboration/GitHubCli";

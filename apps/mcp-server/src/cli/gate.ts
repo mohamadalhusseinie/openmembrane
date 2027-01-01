@@ -16,15 +16,21 @@ export class GateSourceError extends Error {}
 
 /** The input exists but exceeds a size limit, so it cannot be evaluated. */
 export class InputTooLargeError extends GateSourceError {
-  constructor(kind: "diff" | "snapshot", maxBytes: number) {
+  constructor(kind: "diff" | "snapshot" | "feedback file", maxBytes: number) {
     super(`The ${kind} exceeds the ${maxBytes / (1024 * 1024)} MiB limit.`);
   }
 }
 
 export async function readGateSnapshot(cmd: Pick<GateValidateCommand, "ref" | "file">, cwd: string): Promise<string | undefined> {
-  if (cmd.ref !== undefined) return readFromRef(cmd.ref, cwd);
+  return readCommittedFile(KNOWLEDGE_GATE_PATH, "snapshot", cmd, cwd);
+}
+
+export async function readCommittedFile(
+  path: string, kind: "snapshot" | "feedback file", source: Pick<GateValidateCommand, "ref" | "file">, cwd: string
+): Promise<string | undefined> {
+  if (source.ref !== undefined) return readFromRef(source.ref, path, kind, cwd);
   try {
-    return await readFile(resolve(cwd, cmd.file ?? KNOWLEDGE_GATE_PATH), "utf8");
+    return await readFile(resolve(cwd, source.file ?? path), "utf8");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw error;
@@ -46,22 +52,28 @@ export async function resolveCommit(ref: string, cwd: string): Promise<string> {
   return commit;
 }
 
-async function readFromRef(ref: string, cwd: string): Promise<string | undefined> {
+/** The commit's own date as a UTC day, so that a rerun on the same commit gives the same answer on any day. */
+export async function commitDay(commit: string, cwd: string): Promise<string> {
+  const { stdout } = await run("git", ["show", "--no-patch", "--format=%ct", commit, "--"], { cwd });
+  return new Date(Number(stdout.trim()) * 1000).toISOString().slice(0, 10);
+}
+
+async function readFromRef(ref: string, path: string, kind: "snapshot" | "feedback file", cwd: string): Promise<string | undefined> {
   const commit = await resolveCommit(ref, cwd);
   // --full-tree and a root-relative object path keep the lookup independent of the cwd subdirectory.
   let entry: string;
   try {
-    entry = (await run("git", ["ls-tree", "--full-tree", commit, "--", KNOWLEDGE_GATE_PATH], { cwd })).stdout.trim();
+    entry = (await run("git", ["ls-tree", "--full-tree", commit, "--", path], { cwd })).stdout.trim();
   } catch {
     throw new GateSourceError(`Could not read the tree of git revision "${ref}".`);
   }
   if (entry.length === 0) return undefined;
-  if (!/^\d+ blob /.test(entry)) throw new GateSourceError(`${KNOWLEDGE_GATE_PATH} at "${ref}" is not a regular file.`);
+  if (!/^\d+ blob /.test(entry)) throw new GateSourceError(`${path} at "${ref}" is not a regular file.`);
   try {
-    return (await run("git", ["cat-file", "blob", `${commit}:${KNOWLEDGE_GATE_PATH}`], { cwd, maxBuffer: maxSnapshotBytes })).stdout;
+    return (await run("git", ["cat-file", "blob", `${commit}:${path}`], { cwd, maxBuffer: maxSnapshotBytes })).stdout;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") throw new InputTooLargeError("snapshot", maxSnapshotBytes);
-    throw new GateSourceError(`Could not read ${KNOWLEDGE_GATE_PATH} at git revision "${ref}".`);
+    if ((error as NodeJS.ErrnoException).code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") throw new InputTooLargeError(kind, maxSnapshotBytes);
+    throw new GateSourceError(`Could not read ${path} at git revision "${ref}".`);
   }
 }
 

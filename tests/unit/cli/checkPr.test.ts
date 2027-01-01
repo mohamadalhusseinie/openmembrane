@@ -9,8 +9,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { checkPr, formatCheckPrText } from "../../../apps/mcp-server/src/cli/checkPr";
 import type { CheckPrReport } from "../../../apps/mcp-server/src/cli/checkPr";
 import type { ReviewerFactory } from "../../../apps/mcp-server/src/cli/modelReview";
-import { MockInvariantReviewer } from "@openmembrane/core";
-import type { InvariantReviewer } from "@openmembrane/core";
+import { loadKnowledgeGateBaseline, MockInvariantReviewer, recordKnowledgeFeedback, serializeKnowledgeFeedback } from "@openmembrane/core";
+import type { InvariantReviewer, KnowledgeFeedback, RecordKnowledgeFeedbackOptions } from "@openmembrane/core";
+import { runFeedbackSummary } from "../../../apps/mcp-server/src/cli/gateFeedback";
+import { createCheckRun } from "../../../apps/mcp-server/src/cli/githubCheck";
 import { GateSourceError } from "../../../apps/mcp-server/src/cli/gate";
 import type { CheckPrCommand } from "../../../apps/mcp-server/src/cli/parseArgs";
 
@@ -64,6 +66,82 @@ const check = (root: string, options: Partial<CheckPrCommand> = {}): Promise<Che
 
 const checkFile = (diff: string, snapshot = snapshotFixture): Promise<CheckPrReport> =>
   checkPr({ command: "check-pr", diff, snapshot, output: "json" }, process.cwd());
+
+describe("check-pr with recorded feedback", () => {
+  const feedbackPath = "openmembrane/knowledge-feedback.json";
+  const change = { "src/b.ts": "console.log(1);\n" };
+
+  async function feedbackFile(options: Partial<RecordKnowledgeFeedbackOptions>): Promise<string> {
+    const baseline = loadKnowledgeGateBaseline(await readFile(snapshotFixture, "utf8"));
+    if (baseline.status !== "loaded") throw new Error("The fixture snapshot must load.");
+    const { feedback }: { feedback: KnowledgeFeedback } = recordKnowledgeFeedback(undefined, baseline.snapshot, {
+      now: "2026-05-10T00:00:00.000Z", kind: "exception", ruleId: "rule_console", ruleRevision: 2, reason: "Needed until the logger ships.", ...options,
+    });
+    return serializeKnowledgeFeedback(feedback);
+  }
+
+  /** Commits the feedback to the target branch on the given day. */
+  async function approved(content: string, day = "2026-05-20"): Promise<string> {
+    const root = await repository();
+    git(root, "checkout", "-q", "release/2.x");
+    vi.stubEnv("GIT_COMMITTER_DATE", `${day}T23:30:00Z`);
+    await commit(root, { [feedbackPath]: content });
+    vi.unstubAllEnvs();
+    git(root, "checkout", "-q", "-B", "feature");
+    await commit(root, change);
+    return root;
+  }
+
+  it("waives a finding visibly, and gives the same answer after the exception's last day has passed", async () => {
+    const root = await approved(await feedbackFile({ paths: ["src/b.ts"], expiresOn: "2026-05-20" }));
+    const report = await check(root);
+    expect(report).toMatchObject({
+      status: "advisory", exitCode: 0, feedback: { status: "loaded", evaluatedOn: "2026-05-20", activeExceptions: 1 },
+      metrics: { findings: 1, actionable: 0, waived: 1, falsePositives: 0, evaluatedRules: 1, unavailableRules: 0 },
+    });
+    expect(await check(root)).toEqual(report);
+    expect(formatCheckPrText(report)).toMatch(/0 actionable, 1 waived[^]*\[waived\] rule_console[^]*Waived until 2026-05-20 by feedback_\S+: Needed until/);
+    const run = createCheckRun(report, "required");
+    expect(run.conclusion).not.toBe("failure");
+    expect(run.output).toMatchObject({ title: expect.stringContaining("1 waived"), annotations: [{ annotation_level: "notice" }] });
+  });
+
+  it("fails again once the base commit is newer than the exception", async () => {
+    const root = await approved(await feedbackFile({ paths: ["src/b.ts"], expiresOn: "2026-05-20" }), "2026-05-21");
+    expect(await check(root)).toMatchObject({ status: "violation", feedback: { status: "loaded", activeExceptions: 0 } });
+  });
+
+  it("ignores an exception that the change itself adds", async () => {
+    const root = await repository();
+    await commit(root, { ...change, [feedbackPath]: await feedbackFile({ paths: ["src/b.ts"], expiresOn: "2026-10-01" }) });
+    expect(await check(root)).toMatchObject({ status: "violation", feedback: { status: "absent" } });
+  });
+
+  it("counts a recorded false positive without unblocking the change", async () => {
+    const before = await repository();
+    await commit(before, change);
+    const findingId = (await check(before)).evaluation.findings[0]!.id;
+    const root = await approved(await feedbackFile({ kind: "false_positive", findingId }));
+    expect(await check(root)).toMatchObject({ status: "violation", metrics: { findings: 1, actionable: 0, falsePositives: 1 } });
+  });
+
+  it("applies no exception from an invalid file and says so", async () => {
+    const report = await check(await approved("{}"));
+    expect(report).toMatchObject({ status: "violation", feedback: { status: "invalid", activeExceptions: 0 } });
+    expect(formatCheckPrText(report)).toContain("Feedback: ignored");
+  });
+
+  it("summarizes the feedback of a commit as of that commit's date", async () => {
+    const root = await approved(await feedbackFile({ paths: ["src/b.ts"], expiresOn: "2026-05-20" }));
+    const write = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    try {
+      expect(await runFeedbackSummary({ command: "gate-feedback-summary", ref: "release/2.x", output: "json" }, root)).toBe(0);
+      expect(JSON.parse(String(write.mock.calls[0]![0]))).toMatchObject({ status: "loaded", on: "2026-05-20", exceptions: { active: 1 } });
+    } finally {
+      write.mockRestore();
+    }
+  });
+});
 
 describe("check-pr on git revisions", () => {
   it.each([
