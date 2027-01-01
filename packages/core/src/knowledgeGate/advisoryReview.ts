@@ -61,7 +61,7 @@ const withheldRationale = "The reviewer flagged this line; its explanation was w
 const maxQuotedCharacters = 24;
 const minCodeWordLength = 8;
 /** Punctuation inside a word, as in `refund(input.amount)`; hyphens and apostrophes also occur in prose. */
-const codeWord = /[\w)\]][^\w\s'\u2019-]+[\w([]/;
+const codeWord = /[\w)\]][^\w\s'\u2019-]+[\w([]|\w\(\)/;
 const unsafeText = /https?:\/\/|[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/i;
 const secretDetector = new SecretDetector();
 const classifier = new MemoryClassifier(secretDetector);

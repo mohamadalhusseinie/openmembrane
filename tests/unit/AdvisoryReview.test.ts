@@ -293,9 +293,12 @@ describe("advisory review data boundaries", () => {
     expect(records[0]?.suggestions[0]?.rationale).toContain("withheld");
   });
 
-  it("withholds a rationale that quotes an optional-chaining expression", async () => {
-    const reviewer = new MockInvariantReviewer(response([suggestion({ line: 1, rationale: "Uses order?.amount before checking the cap." })]));
-    const { records } = await review({ reviewer }, { files: [addedFile("src/refund.ts", ["authorize(order?.amount ?? 0);"])] });
+  it.each([
+    ["authorize(order?.amount ?? 0);", "Uses order?.amount before checking the cap."],
+    ["await getAmount();", "Calls `getAmount()` before validating the limit."]
+  ])("withholds a rationale that quotes a short expression from %s", async (line, rationale) => {
+    const reviewer = new MockInvariantReviewer(response([suggestion({ line: 1, rationale })]));
+    const { records } = await review({ reviewer }, { files: [addedFile("src/refund.ts", [line])] });
     expect(records[0]?.suggestions[0]?.rationale).toContain("withheld");
   });
 
