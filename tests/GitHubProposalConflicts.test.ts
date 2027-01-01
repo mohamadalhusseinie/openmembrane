@@ -352,6 +352,22 @@ describe("conflicts between open memory pull requests", () => {
     expect(mergeable()).toEqual([true, true]);
   }, 120_000);
 
+  it("lets a blocked conflict not hold up the others when retrievals are far apart", async () => {
+    const team = await setUp();
+    await team.service.publishAcceptedMemory(memory("mem_1", "Use signals."));
+    await team.service.publishAcceptedMemory(memory("mem_2", "Use stores."));
+    await team.service.publishAcceptedMemory(memory("mem_3", "Use effects."));
+    const thirdBranch = secondBranch.replace("mem_2", "mem_3");
+    await team.commitAsReviewer(secondBranch, { "notes.txt": "Reviewer note.\n" });
+    team.squashMerge(1);
+
+    await team.retrieve();
+    team.state.now += 24 * 60 * 60_000;
+    await team.retrieve();
+
+    expect([secondBranch, thirdBranch].map((branch) => team.mergeable(branch))).toEqual([false, true]);
+  }, 120_000);
+
   it("does not recreate a branch that was deleted while the conflict was resolved", async () => {
     const team = await setUp();
     await team.service.publishAcceptedMemory(memory("mem_1", "Use signals."));

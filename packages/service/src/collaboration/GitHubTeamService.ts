@@ -640,6 +640,8 @@ export class GitHubTeamService {
         conflicting.delete(memoryId);
         return;
       }
+      // Goes to the end, so that a conflict nobody decides does not keep the others waiting.
+      conflicting.delete(memoryId);
       conflicting.set(memoryId, {
         attempts: attempts + 1,
         nextAttemptAt: new Date(Date.parse(now) + retryDelayMs(attempts + 1)).toISOString(),
