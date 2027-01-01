@@ -1,5 +1,10 @@
+import { execFile } from "node:child_process";
 import { createServer, type Server } from "node:http";
+import { createRequire } from "node:module";
 import type { AddressInfo } from "node:net";
+import { resolve as resolvePath } from "node:path";
+import { pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 import { trace } from "@opentelemetry/api";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -440,11 +445,43 @@ describe("invariant reviewer adapters", () => {
 
   it("connects directly to a local model, whatever `fetch` is configured to do", async () => {
     vi.stubGlobal("fetch", () => { throw new Error("went through fetch"); });
-    const server = createServer((_request, reply) => { reply.end(JSON.stringify(openAiAnswer)); });
+    let encoding: unknown;
+    const server = createServer((incoming, reply) => {
+      encoding = incoming.headers["accept-encoding"];
+      reply.end(JSON.stringify(openAiAnswer));
+    });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     try {
       const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
       expect(await new LlmInvariantReviewer({ ...config, baseUrl }).review(request, { signal })).toBe("answer");
+      expect(encoding).toBe("identity");
+    } finally {
+      server.close();
+    }
+  });
+
+  it("keeps the key and the request out of Node's debug log", async () => {
+    let authorization: string | undefined;
+    const server = createServer((incoming, reply) => {
+      authorization = incoming.headers.authorization;
+      reply.end("{}");
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const module = pathToFileURL(resolvePath("packages/core/src/knowledgeGate/postReviewRequest.ts")).href;
+      const options = {
+        baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, path: "/v1",
+        headers: { authorization: "Bearer dummy-key" }, body: { text: "private-diff" }
+      };
+      const script = `import { postReviewRequest } from ${JSON.stringify(module)};
+        await postReviewRequest({ ...${JSON.stringify(options)}, signal: new AbortController().signal });`;
+      const loader = pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href;
+      const { stderr } = await promisify(execFile)(process.execPath, ["--import", loader, "--input-type=module", "-e", script], {
+        env: { ...process.env, NODE_DEBUG: "http,net,stream" }, maxBuffer: 16 * 1024 * 1024
+      });
+      expect(authorization).toBe("Bearer dummy-key");
+      expect(stderr).toContain("HTTP");
+      expect(stderr).not.toMatch(/dummy-key|private-diff/);
     } finally {
       server.close();
     }

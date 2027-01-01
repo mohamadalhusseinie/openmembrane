@@ -29,8 +29,8 @@ export const createConfiguredReviewer: ReviewerFactory = ({ provider, model, bas
 
 /** Diffs travel to this address, so plain HTTP is accepted only for a model on this machine. */
 export function isReviewBaseUrl(value: string): boolean {
-  // The API path is appended to this text, so even an empty query or fragment would swallow it.
-  if (/[?#\s\\]/.test(value)) return false;
+  // URL parsing would silently drop or rewrite these, so the address would not be the one that was typed.
+  if (/[?#\s\\\u0000-\u001f\u007f-\u009f]/.test(value)) return false;
   let url: URL;
   try {
     url = new URL(value);

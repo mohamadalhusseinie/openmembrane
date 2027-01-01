@@ -280,7 +280,7 @@ describe("parseArgs", () => {
         ["check-pr", "--base", "main", "--review-include-confidential"], ["check-pr", "--base", "main", "--review-with", "openai"],
         ["check-pr", "--base", "main", "--review-with", "openai", "--review-model", " "],
         ["check-pr", "--base", "main", "--review-with", "other", "--review-model", "m"],
-        ...["http://example.com/v1", "http://localhost.example.com", "https://user:pass@example.com", "https://example.com/?key=x", "https://example.com/v1?", "https://example.com/v1#", "file:///tmp", "example.com"]
+        ...["http://example.com/v1", "http://localhost.example.com", "https://user:pass@example.com", "https://example.com/?key=x", "https://example.com/v1?", "https://example.com/v1#", "\u0001http://localhost/v1", "file:///tmp", "example.com"]
           .map((url) => ["check-pr", "--base", "main", "--review-with", "openai", "--review-model", "m", "--review-base-url", url]),
       ])("rejects malformed management command %j", (...args) => {
         expect(parseArgs(argv(...args)).ok).toBe(false);

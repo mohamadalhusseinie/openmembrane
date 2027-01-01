@@ -12,8 +12,9 @@ const maxErrorMessageLength = 2_000;
 export async function postReviewRequest(
   request: { baseUrl: string; path: string; headers: Record<string, string>; body: unknown; signal: AbortSignal }
 ): Promise<unknown> {
-  const url = request.baseUrl.replace(/\/+$/, "") + request.path;
-  const send = url.toLowerCase().startsWith("http:") ? fetchDirectly : fetch;
+  const url = new URL(request.baseUrl);
+  url.pathname = url.pathname.replace(/\/+$/, "") + request.path;
+  const send = url.protocol === "http:" ? fetchDirectly : fetch;
   const response = await send(url, {
     method: "POST",
     headers: { "content-type": "application/json", accept: "application/json", ...request.headers },
@@ -34,18 +35,23 @@ export async function postReviewRequest(
  * even those, through a proxy; an agent of its own connects directly.
  */
 function fetchDirectly(
-  url: string, init: { method: string; headers: Record<string, string>; body: string; signal: AbortSignal }
+  url: URL, init: { method: string; headers: Record<string, string>; body: string; signal: AbortSignal }
 ): Promise<Response> {
   return new Promise((resolve, reject) => {
     const { method, headers, body, signal } = init;
-    httpRequest(url, { method, headers, signal, agent: new Agent() }, (message) => {
+    const outgoing = httpRequest(url, { method, signal, agent: new Agent() }, (message) => {
       try {
         resolve(new Response(Readable.toWeb(message) as ReadableStream<Uint8Array>, { status: message.statusCode ?? 500 }));
       } catch (error) {
         message.destroy();
         reject(error);
       }
-    }).on("error", reject).end(body);
+    }).on("error", reject);
+    // Not passed as options, because NODE_DEBUG=http prints those, including the key.
+    for (const [name, value] of Object.entries(headers)) outgoing.setHeader(name, value);
+    // Unlike `fetch`, this transport does not decompress.
+    outgoing.setHeader("accept-encoding", "identity");
+    outgoing.end(body);
   });
 }
 
