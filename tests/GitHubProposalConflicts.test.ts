@@ -762,14 +762,14 @@ describe("conflicts between open memory pull requests", () => {
     const pullRequest = team.pullRequests[0]!;
     const generated = format === "marked" ? pullRequest.body : pullRequest.body.replace("\n<!-- /openmembrane:memory -->\n", "");
     pullRequest.body = `Please look at this first.\n\n${generated}\n- Decided in the meeting.\n`;
-    if (format === "older") pullRequest.body = pullRequest.body.replace("\n\n- Decided", "\n- Scope: `packages/service`\n\n- Decided");
+    if (format === "older") pullRequest.body = pullRequest.body.replace("\n\n- Decided", "\n- Not removed, because the migration uses it: `mem_2`\n- Scope: `packages/service`\n\n- Decided");
     if (format === "older with Windows line breaks") pullRequest.body = pullRequest.body.replaceAll("\n", "\r\n");
 
     for (const content of ["Use computed signals.", "Use effects."]) {
       await expect(team.service.updateProposal(memory("mem_1", "Use signals."), memory("mem_1", content)))
         .resolves.toMatchObject({ kind: "published" });
       expect(pullRequest.body).toMatch(/^Please look at this first\.\n\n<!-- openmembrane:memory=mem_1 -->\n/);
-      expect(pullRequest.body).toMatch(/<!-- \/openmembrane:memory -->\n(- Scope: `packages\/service`\n)?\n- Decided in the meeting\.\n$/);
+      expect(pullRequest.body).toMatch(/<!-- \/openmembrane:memory -->\n(- Not removed, because the migration uses it: `mem_2`\n- Scope: `packages\/service`\n)?\n- Decided in the meeting\.\n$/);
       expect(pullRequest.body.includes("`packages/service`")).toBe(format === "older");
       expect(pullRequest.body.match(/Memory ID/g)).toHaveLength(1);
     }

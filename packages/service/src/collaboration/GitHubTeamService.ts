@@ -1861,10 +1861,11 @@ function sharedMemory(entry: MemoryEntry): SharedMemoryEntry {
 
 const descriptionStart = (memoryId: string): string => `<!-- openmembrane:memory=${memoryId} -->`;
 const descriptionEnd = "<!-- /openmembrane:memory -->";
+const skippedRemovalsLabel = "Not removed, because it changed after the decision to replace it";
 
 /** Each field once and in order, so that similar lines of reviewers after them are kept. */
 const earlierDescription = new RegExp(`^\\n*(?:OpenMembrane memory proposal\\.\\n*)?${[
-  "Memory ID", "Type", "Scope", "Sensitivity", "Change", "Not removed, because[^:\\n]*",
+  "Memory ID", "Type", "Scope", "Sensitivity", "Change", skippedRemovalsLabel,
 ].map((field) => `(?:- ${field}: \`[^\`\\n]*\`(?:, \`[^\`\\n]*\`)*(?:\\n|$))?`).join("")}`);
 
 /** Puts the new section of OpenMembrane in place of the previous one. Descriptions of earlier versions have no end marker. */
@@ -1897,7 +1898,7 @@ function proposalDescription(
     `- Sensitivity: \`${memory.sensitivity}\``,
     `- Change: \`${change}\``,
     ...(skippedRemovals.length === 0 ? [] : [
-      `- Not removed, because it changed after the decision to replace it: ${skippedRemovals.map((id) => `\`${id}\``).join(", ")}`,
+      `- ${skippedRemovalsLabel}: ${skippedRemovals.map((id) => `\`${id}\``).join(", ")}`,
     ]),
     "",
     descriptionEnd,
