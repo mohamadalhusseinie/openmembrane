@@ -515,11 +515,11 @@ export class GitHubTeamService {
     });
   }
 
-  async updateProposal(memoryId: string, entry: MemoryEntry): Promise<PublishAcceptedMemoryResult> {
+  async updateProposal(memoryId: string, entry: MemoryEntry, removalMemoryIds: string[] = []): Promise<PublishAcceptedMemoryResult> {
     if (entry.id !== memoryId) {
       return { kind: "rejected", code: "GITHUB_MEMORY_INVALID", message: "The memory ID does not match the update request." };
     }
-    return this.publish(entry.projectId, memoryId, entry);
+    return this.publish(entry.projectId, memoryId, entry, "upsert", removalMemoryIds);
   }
 
   async supersedeMemory(entry: MemoryEntry): Promise<PublishAcceptedMemoryResult> {
@@ -1259,12 +1259,11 @@ export class GitHubTeamService {
     operation: "upsert" | "remove" = "upsert",
     removalMemoryIds: string[] = [],
   ): CollaborationProposal {
-    const preservedRemovalMemoryIds = removalMemoryIds.length === 0 ? existing?.removalMemoryIds ?? [] : removalMemoryIds;
     return {
       projectId: memory.projectId,
       memory,
       operation,
-      ...(preservedRemovalMemoryIds.length === 0 ? {} : { removalMemoryIds: preservedRemovalMemoryIds }),
+      ...(removalMemoryIds.length === 0 ? {} : { removalMemoryIds }),
       state: existing?.state ?? "proposed",
       ...(freshAttempt || existing?.review === undefined ? {} : { review: existing.review }),
       retry: freshAttempt ? { status: "not_scheduled", attempts: 0 } : existing?.retry ?? { status: "not_scheduled", attempts: 0 },

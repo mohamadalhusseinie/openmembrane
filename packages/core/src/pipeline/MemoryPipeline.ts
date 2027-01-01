@@ -32,12 +32,12 @@ export interface MemoryPipelineResult {
   saved: MemoryEntry[];
   pending: MemoryCandidate[];
   rejected: MemoryCandidate[];
+  /** Always empty: a contradiction never retires a memory without a decision. Kept for the published result format. */
   superseded: MemoryEntry[];
   redactions: SecretFinding[];
 }
 
 export interface MemoryProcessingOptions {
-  preserveExistingConflicts?: boolean;
   requireReview?: boolean;
   /** Accepted memories wait for a review outside this pipeline instead of being put in use. */
   stage?: StageMemory;
@@ -131,7 +131,6 @@ export class MemoryPipeline {
     const pending: MemoryCandidate[] = [];
     const rejected: MemoryCandidate[] = [];
     const candidates: MemoryCandidate[] = [];
-    const supersededEntries: MemoryEntry[] = [];
     const fingerprints = extracted.flatMap((candidate) => {
       const fingerprint = sessionCandidateFingerprint(this.withTranscriptHash(candidate, transcriptHash));
       return fingerprint ? [fingerprint] : [];
@@ -166,7 +165,9 @@ export class MemoryPipeline {
       }
 
       const fingerprint = sessionCandidateFingerprint(candidate);
-      const duplicate = this.deduplicator.findDuplicate(candidate, [...existing, ...saved, ...pendingCandidates]);
+      // Opposite rules can share nearly all their words, so a contradiction is never a duplicate.
+      const duplicate = this.deduplicator.findDuplicate(candidate, [...existing, ...saved, ...pendingCandidates]
+        .filter((known) => !this.conflictDetector.contradicts(candidate, known)));
       if (duplicate) {
         const rejectedCandidate = this.reject(
           {
@@ -193,31 +194,7 @@ export class MemoryPipeline {
 
       const conflicts = this.conflictDetector.findConflicts(candidate, [...existing, ...saved]);
 
-      const canAutoSupersede =
-        conflicts.length > 0 &&
-        candidate.confidence === "high" &&
-        conflicts.every((c) => c.kind === "version_mismatch" || c.kind === "alternative");
-
-      if (canAutoSupersede && !options.preserveExistingConflicts && !options.requireReview) {
-        for (const conflict of conflicts) {
-          const superseded = await this.memoryStore.supersede(projectId, conflict.memory.id);
-          supersededEntries.push(superseded);
-          const idx = existing.findIndex((m) => m.id === conflict.memory.id);
-          if (idx >= 0) {
-            existing.splice(idx, 1);
-          }
-          await this.auditLogStore.append({
-            id: createId("audit"),
-            projectId,
-            type: "memory_superseded",
-            entityId: conflict.memory.id,
-            createdAt: nowIso(),
-            details: { supersededBy: candidate.id, reason: "Auto-superseded by clear-cut conflict." }
-          });
-        }
-      }
-
-      if (conflicts.length > 0 && (!canAutoSupersede || options.preserveExistingConflicts || options.requireReview)) {
+      if (conflicts.length > 0) {
         candidate = {
           ...candidate,
           conflictWith: conflicts.map((c) => c.memory.id)
@@ -225,7 +202,7 @@ export class MemoryPipeline {
       }
 
       const action = this.actionRecommender.recommend(candidate, {
-        hasConflict: !canAutoSupersede && conflicts.length > 0,
+        hasConflict: conflicts.length > 0,
         isDuplicate: false
       });
       const recommendedAction = options.requireReview && action !== "reject" ? "ask_user" : action;
@@ -239,7 +216,7 @@ export class MemoryPipeline {
 
       if (recommendedAction === "auto_save") {
         const entry = memoryEntryFromCandidate(candidate, nowIso());
-        const stored = await saveAcceptedMemory(this.memoryStore, entry, candidate.conflictWith ?? [], options.stage);
+        const stored = await saveAcceptedMemory(this.memoryStore, entry, [], options.stage);
         saved.push(stored);
         existing.push(stored);
         await this.auditMemorySaved({
@@ -249,7 +226,7 @@ export class MemoryPipeline {
           entityId: stored.id,
           createdAt: nowIso(),
           details: { candidateId: candidate.id, ...(fingerprint ? { sessionFingerprint: fingerprint } : {}) }
-        }, options.preserveExistingConflicts === true);
+        }, options.stage !== undefined);
         if (fingerprint) processedFingerprints.add(fingerprint);
         continue;
       }
@@ -279,7 +256,7 @@ export class MemoryPipeline {
       pending,
       rejected,
       candidates,
-      superseded: supersededEntries
+      superseded: []
     };
   }
 

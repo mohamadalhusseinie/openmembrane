@@ -120,9 +120,11 @@ came from uncommitted working-tree content. Evidence freshness (`unchanged`,
 tree whenever proposals or memories are listed.
 
 Edit, approve or reject proposals individually, or approve a whole run with
-`openmembrane candidates approve-all --run-id <id>`. Conflicting proposals
-cannot be approved until the conflict is resolved; bulk approval skips and
-reports them (CLI exit code `5`).
+`openmembrane candidates approve-all --run-id <id>`. Proposals that
+contradict a saved memory need an explicit
+[decision](architecture.md#contradictions) in the review UI or with
+`openmembrane candidates resolve`; bulk approval skips and reports them (CLI
+exit code `5`).
 
 ## 7. Retry or rerun
 

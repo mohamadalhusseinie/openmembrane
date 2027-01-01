@@ -158,9 +158,12 @@ export class OpenMembraneClient {
   listMemoryCandidates(input: ClientRequest<"listMemoryCandidates"> = {}): Promise<EndpointResponse<"listMemoryCandidates">> { return this.call("listMemoryCandidates", input); }
   approveMemoryCandidate(input: ClientRequest<"approveMemoryCandidate">): Promise<EndpointResponse<"approveMemoryCandidate">> { return this.call("approveMemoryCandidate", input); }
   updateMemoryCandidate(input: ClientRequest<"updateMemoryCandidate">): Promise<EndpointResponse<"updateMemoryCandidate">> { return this.call("updateMemoryCandidate", input); }
+  listMemoryConflicts(input: ClientRequest<"listMemoryConflicts"> = {}): Promise<EndpointResponse<"listMemoryConflicts">> { return this.call("listMemoryConflicts", input); }
+  resolveMemoryConflict(input: ClientRequest<"resolveMemoryConflict">): Promise<EndpointResponse<"resolveMemoryConflict">> { return this.call("resolveMemoryConflict", input); }
   rejectMemoryCandidate(input: ClientRequest<"rejectMemoryCandidate">): Promise<EndpointResponse<"rejectMemoryCandidate">> { return this.call("rejectMemoryCandidate", input); }
   approveAllCandidates(input: ClientRequest<"approveAllCandidates"> = {}): Promise<EndpointResponse<"approveAllCandidates">> { return this.call("approveAllCandidates", input); }
   rejectAllCandidates(input: ClientRequest<"rejectAllCandidates"> = {}): Promise<EndpointResponse<"rejectAllCandidates">> { return this.call("rejectAllCandidates", input); }
+  previewMemoryUpdate(input: ClientRequest<"previewMemoryUpdate">): Promise<EndpointResponse<"previewMemoryUpdate">> { return this.call("previewMemoryUpdate", input); }
   updateMemory(input: ClientRequest<"updateMemory">): Promise<EndpointResponse<"updateMemory">> { return this.call("updateMemory", input); }
   supersedeMemory(input: ClientRequest<"supersedeMemory">): Promise<EndpointResponse<"supersedeMemory">> { return this.call("supersedeMemory", input); }
   reviewStaleMemories(input: ClientRequest<"reviewStaleMemories"> = {}): Promise<EndpointResponse<"reviewStaleMemories">> { return this.call("reviewStaleMemories", input); }

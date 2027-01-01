@@ -1,6 +1,6 @@
 # OpenMembrane
 
-OpenMembrane is the intelligent membrane for AI coding memory. It autonomously reads and learns from your coding sessions — you never have to tell it what to save. It selectively absorbs project knowledge, blocks secrets, filters noise, resolves conflicts, and persists only what matters.
+OpenMembrane is the intelligent membrane for AI coding memory. It autonomously reads and learns from your coding sessions — you never have to tell it what to save. It selectively absorbs project knowledge, blocks secrets, filters noise, catches contradictions, and persists only what matters.
 
 No manual effort. No data leaves your machine unless you choose it. Safe, private, and trustworthy by design.
 
@@ -26,7 +26,7 @@ No manual effort. No data leaves your machine unless you choose it. Safe, privat
 
 - **Zero-effort** — learns from sessions automatically, no commands or prompts needed
 - **Secure by default** — secrets are detected and rejected before they ever reach storage
-- **Self-managing** — deduplicates, resolves conflicts, and filters noise on its own
+- **Self-managing** — deduplicates, finds contradictions, and filters noise on its own; you decide which side of a contradiction is right
 - **Local Private by default** — memory is stored locally in git-ignored `.openmembrane/`
 - **Tool-agnostic** — dedicated adapters for OpenCode, Claude Code, Codex and VS Code/Copilot, plus MCP for Cursor, Claude Desktop and others
 
@@ -81,6 +81,9 @@ openmembrane candidates approve <id>
 openmembrane candidates reject <id> --reason "Obsolete"
 openmembrane candidates approve-all
 openmembrane candidates reject-all
+openmembrane candidates conflicts --output json
+openmembrane candidates resolve <id> --resolution replace_existing --conflict-token <token>
+openmembrane memory update <id> --content "Updated project rule" --preview
 openmembrane memory update <id> --content "Updated project rule"
 openmembrane memory supersede <id> --reason "Replaced" --replacement-id <new-id>
 openmembrane memory stale --stale-after-months 6
@@ -306,7 +309,9 @@ Create `~/.config/openmembrane/instructions.md` with instructions for the AI to:
 - Call `get_project_rules`, `get_relevant_context`, and `list_memory_candidates`
   at the start of each session.
 - Use `approve_memory_candidate` or `reject_memory_candidate` after the
-  developer decides what to retain.
+  developer decides what to retain. If a candidate contradicts a saved memory,
+  show both sides from `list_memory_conflicts` and apply the developer's choice
+  with `resolve_memory_conflict`.
 - Call `remember` proactively when durable knowledge is discovered, providing
   structured content and a type (e.g., `coding_rule`, `known_gotcha`,
   `architecture_decision`). No API key needed.
@@ -468,9 +473,9 @@ their code evidence/history, and approve or reject them with a reason.
 Each proposal distinguishes documented intent, observed implementation, or
 inference; this classification and its source provenance are preserved in saved
 memory and do not imply stakeholder approval.
-If a repository proposal conflicts with active memory, approval is blocked until
-the conflict is resolved. Bulk approval skips conflicting repository proposals;
-the existing bulk action still applies to the whole review queue.
+A proposal that contradicts active memory cannot simply be approved; see
+[Contradicting memories](#contradicting-memories). Bulk approval skips it and
+still applies to the rest of the review queue.
 
 Each proposal records a repository-relative file and line range, snapshot
 commit, observation time, and commits/dates attributed by Git blame to the
@@ -507,6 +512,28 @@ By default, local memory is stored in `.openmembrane` under the current working 
 - `OPENMEMBRANE_HOME`: directory for local JSON memory stores.
 - `OPENMEMBRANE_PROJECT_ID`: default project id when a tool call does not pass `projectId`.
 
+## Contradicting memories
+
+When new knowledge contradicts a saved memory ("Use npm" against "Use pnpm"),
+OpenMembrane does not pick a side. The new text waits in the review queue, the
+saved memory stays in use, and you decide:
+
+| Decision | Result |
+| --- | --- |
+| `keep_existing` | The new proposal is rejected |
+| `replace_existing` | The proposal is saved and the contradicted memories are retired |
+| `merge` | Your own wording is saved and the contradicted memories are retired |
+| `keep_both` | The proposal is saved next to them, for example because they apply to different areas |
+| Do nothing | The proposal stays in the queue until you decide |
+
+The review UI shows both sides with these choices. In the CLI,
+`openmembrane candidates conflicts --output json` lists them with the
+`conflictToken` that `candidates resolve` needs. AI tools use
+`list_memory_conflicts` and `resolve_memory_conflict`, and should carry out only
+what you decided. Editing a saved memory runs the same check. Detection uses
+simple text rules, so it does not find every contradiction; see
+[Contradictions](docs/architecture.md#contradictions).
+
 ## MCP Tools
 
 - `remember` — save structured memory directly. Provide content, type, and optional scope/tags. No API key needed. Supports single and batch mode.
@@ -516,8 +543,10 @@ By default, local memory is stored in `.openmembrane` under the current working 
 - `list_memory_candidates` — list pending memory candidates awaiting approval.
 - `approve_memory_candidate` — approve a pending candidate to save it as memory.
 - `reject_memory_candidate` — reject a pending candidate with an optional reason.
+- `list_memory_conflicts` — list pending candidates that contradict saved memories, with both sides.
+- `resolve_memory_conflict` — carry out the developer's decision on one contradiction.
 
-These are the seven mid-session MCP tools. Transcript ingestion, bulk review,
+These are the nine mid-session MCP tools. Transcript ingestion, bulk review,
 memory maintenance, export, diagnostics, audit, and team configuration are
 user operations available through the [CLI and review UI](#cli-and-local-review).
 See [MCP migration](docs/mcp-migration.md) for each removed tool's replacement.

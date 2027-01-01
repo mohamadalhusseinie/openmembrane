@@ -692,3 +692,80 @@ describe("review workspace", () => {
     expect(element("tab-memories").classList.add).toHaveBeenCalledWith("active");
   });
 });
+
+describe("contradictions between proposals and saved memories", () => {
+  const proposal = candidate({ id: "cand_new", content: "Use <b>Angular</b>." });
+  const conflict = {
+    candidate: proposal, conflictToken: "token-1",
+    conflicts: [{ kind: "alternative", memory: entry({ id: "mem_old", content: "Use React." }) }],
+  };
+
+  async function setupQueue(items: unknown[] = [proposal], conflicts: () => Promise<unknown> = async () => [conflict]) {
+    const workspace = await setupWorkspace();
+    workspace.context.document.querySelector = () => ({ hidden: false, textContent: "" });
+    workspace.api.mockImplementation(async (path: string) => {
+      if (path.startsWith("/api/candidates/conflicts")) return conflicts();
+      return path === "/api/candidates" ? items : { resolution: "keep_existing" };
+    });
+    await runInContext("loadCandidates()", workspace.context);
+    return { ...workspace, queue: workspace.element("pending-content") };
+  }
+
+  it("shows both sides with the possible decisions instead of a plain approval", async () => {
+    const plain = candidate({ id: "cand_plain", content: "Keep files focused." });
+    const { queue } = await setupQueue([proposal, plain]);
+    const [, contradicting, other] = queue.innerHTML.split("<article");
+    expect(contradicting).toContain("Use React.");
+    expect(contradicting).toContain("Use &lt;b&gt;Angular&lt;/b&gt;.");
+    expect(contradicting).not.toContain("<b>Angular");
+    expect(contradicting).not.toContain("approveCandidate(");
+    for (const resolution of ["keep_existing", "replace_existing", "keep_both", "merge"]) expect(contradicting).toContain(`'${resolution}'`);
+    expect(other).toContain("approveCandidate(");
+    expect(other).not.toContain("resolveConflict(");
+  });
+
+  it("offers only the rejection for a secret proposal", async () => {
+    const secret = { ...proposal, sensitivity: "secret" };
+    const { queue } = await setupQueue([secret], async () => [{ ...conflict, candidate: secret }]);
+    expect(queue.innerHTML).toMatch(/'keep_existing'\)" >/);
+    expect(queue.innerHTML).toMatch(/'replace_existing'\)" disabled>/);
+    expect(queue.innerHTML).toMatch(/'keep_both'\)" disabled>/);
+    expect(queue.innerHTML).not.toContain("'merge'");
+  });
+
+  it("keeps the queue usable when contradictions cannot be loaded", async () => {
+    const { queue } = await setupQueue([proposal], async () => { throw new Error("Unavailable"); });
+    expect(queue.innerHTML).toContain("could not be checked");
+    expect(queue.innerHTML).toContain("approveCandidate(");
+  });
+
+  it("sends the decision for the version the reviewer saw", async () => {
+    const { context, api } = await setupQueue();
+    await runInContext("resolveConflict({ id: 'cand_new', token: 'token-1' }, 'merge', 'Use the shared guide.')", context);
+    const [, options] = api.mock.calls.find(([path]) => path === "/api/candidates/cand_new/resolve")!;
+    expect(JSON.parse((options as { body: string }).body))
+      .toEqual({ resolution: "merge", conflictToken: "token-1", content: "Use the shared guide." });
+  });
+
+  it.each([
+    { title: "a refused edit", conflictResolution: undefined, error: { code: "MEMORY_CONFLICT" } },
+    { title: "an outdated decision", conflictResolution: { resolution: "keep_both", conflictToken: "old" }, error: { code: "VALIDATION_ERROR" } },
+  ])("shows the other memory and its current token after $title", async ({ conflictResolution, error }) => {
+    const { context, api } = await setupWorkspace();
+    const panel = { innerHTML: "" };
+    context.form = {
+      dataset: { memoryId: "mem_edit", view: "memories-content", dirty: "true" },
+      querySelector: () => panel, querySelectorAll: () => [],
+    };
+    context.FormData = class { get(name: string) { return name === "tags" ? "ui" : name; } };
+    context.decision = conflictResolution;
+    api.mockImplementation(async (path: string) => {
+      if (path.endsWith("/preview")) return { conflicts: conflict.conflicts, conflictToken: "token-2" };
+      throw Object.assign(new Error("Refused."), error);
+    });
+    await runInContext("updateMemory(form, decision)", context);
+    expect(panel.innerHTML).toContain("Use React.");
+    expect(panel.innerHTML).toContain('data-token="token-2"');
+    expect(context.form.dataset.dirty).toBe("true");
+  });
+});

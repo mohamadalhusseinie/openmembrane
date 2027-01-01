@@ -9,6 +9,8 @@ export function createToolHandlers({ client }: OpenMembraneMcpContext) {
     searchMemory: (input: ClientRequest<"searchMemory">) => client.searchMemory(input),
     listMemoryCandidates: (input: ClientRequest<"listMemoryCandidates">) => client.listMemoryCandidates(input),
     approveMemoryCandidate: (input: ClientRequest<"approveMemoryCandidate">) => client.approveMemoryCandidate(input),
+    listMemoryConflicts: (input: ClientRequest<"listMemoryConflicts">) => client.listMemoryConflicts(input),
+    resolveMemoryConflict: (input: ClientRequest<"resolveMemoryConflict">) => client.resolveMemoryConflict(input),
     rejectMemoryCandidate: (input: ClientRequest<"rejectMemoryCandidate">) => client.rejectMemoryCandidate(input),
   };
 }

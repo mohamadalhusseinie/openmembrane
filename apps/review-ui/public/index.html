@@ -108,7 +108,11 @@ th { font-weight: 600; background: var(--bg-secondary); position: sticky; top: 0
 .card { border: 1px solid var(--border); border-radius: 4px; padding: 0.75rem; margin-bottom: 0.5rem; background: var(--bg-secondary); }
 .card-content { margin-bottom: 0.5rem; }
 .card-meta { font-size: 0.75rem; color: var(--text-muted); margin-bottom: 0.5rem; display: flex; flex-wrap: wrap; gap: 0.5rem; }
-.card-actions { display: flex; gap: 0.5rem; }
+.card-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.conflict { border-top: 1px solid var(--border); margin: 0.75rem 0; padding-top: 0.75rem; }
+.conflict-sides { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(16rem, 100%), 1fr)); gap: 0.75rem; margin-bottom: 0.75rem; }
+.conflict-side { border: 1px solid var(--border); border-radius: 4px; padding: 0.6rem; background: var(--bg); overflow-wrap: anywhere; }
+.conflict-side h4 { font-size: 0.8rem; margin-bottom: 0.35rem; }
 .btn {
   padding: 0.3rem 0.7rem;
   border: none;
@@ -911,13 +915,54 @@ async function apiRequest(path, options) {
   const data = await res.json();
   if (!res.ok) {
     const message = typeof data.error === 'string' ? data.error : 'Request failed';
-    throw new Error(message + (data.diagnosticId ? ` (diagnostic: ${data.diagnosticId})` : ''));
+    throw Object.assign(new Error(message + (data.diagnosticId ? ` (diagnostic: ${data.diagnosticId})` : '')), { code: data.code });
   }
   return data;
 }
 
+function conflictSideHtml(title, memory) {
+  return `<div class="conflict-side"><h4>${title}</h4><div class="card-content">${escapeHtml(memory.content)}</div>
+    <span class="hint">${escapeHtml(humanize(memory.type))}, applies to ${escapeHtml(humanize(memory.scope || 'unknown'))}, ${escapeHtml(memory.sensitivity)}, updated ${formatDate(memory.updatedAt)}</span></div>`;
+}
+
+function conflictSidesHtml(title, memory, conflicts) {
+  return `<div class="conflict-sides">${conflictSideHtml(title, memory)}${conflicts.map(item => conflictSideHtml('Saved memory', item.memory)).join('')}</div>`;
+}
+
+function candidateConflictHtml(item, isSecret) {
+  const { candidate, conflicts, conflictToken } = item;
+  const attributes = `data-id="${escapeHtml(candidate.id)}" data-token="${escapeHtml(conflictToken)}"`;
+  const blocked = isSecret || candidateMutationPending ? 'disabled' : '';
+  const saved = conflicts.length === 1 ? 'saved memory' : 'saved memories';
+  return `<section class="conflict" aria-label="Contradiction with saved knowledge">
+    <strong>This contradicts your ${saved}</strong>
+    <p class="hint">Nothing changes until you decide. To decide later, leave the proposal here.</p>
+    ${conflictSidesHtml('New proposal', candidate, conflicts)}
+    <div class="card-actions">
+      <button class="btn" type="button" ${attributes} onclick="resolveConflict(this.dataset, 'keep_existing')" ${candidateMutationPending ? 'disabled' : ''}>Keep ${saved}</button>
+      <button class="btn" type="button" ${attributes} onclick="resolveConflict(this.dataset, 'replace_existing')" ${blocked}>Replace with proposal</button>
+      <button class="btn" type="button" ${attributes} onclick="resolveConflict(this.dataset, 'keep_both')" ${blocked}>Keep both</button>
+    </div>
+    ${isSecret ? '' : `<details class="candidate-edit"><summary>Write one merged memory</summary><form class="review-form" ${attributes} onsubmit="event.preventDefault(); resolveConflict(this.dataset, 'merge', new FormData(this).get('content'))">
+      <label>Merged text<textarea name="content" required>${escapeHtml(candidate.content)}</textarea></label>
+      <p class="hint">The merged text is saved and replaces the ${saved} shown above.</p>
+      <button class="btn" type="submit" ${blocked}>Save merged memory</button>
+    </form></details>`}
+  </section>`;
+}
+
+async function loadConflicts(runId) {
+  try {
+    const items = await apiRequest('/api/candidates/conflicts' + (runId ? `?runId=${encodeURIComponent(runId)}` : ''));
+    return new Map(items.map(item => [item.candidate.id, item]));
+  } catch {
+    // The queue stays usable: approving a contradicting proposal is refused anyway.
+    return undefined;
+  }
+}
+
 function memoryReviewHtml(memory, view) {
-  return `${repositoryEvidenceHtml(memory)}<form class="review-form" data-memory-id="${escapeHtml(memory.id)}" data-view="${view}" oninput="this.dataset.dirty='true'" onsubmit="event.preventDefault(); updateMemory(this)">
+  return `${repositoryEvidenceHtml(memory)}<form class="review-form" data-memory-id="${escapeHtml(memory.id)}" data-view="${view}" oninput="this.dataset.dirty='true'; clearUpdateConflict(this)" onsubmit="event.preventDefault(); updateMemory(this)">
     <span class="hint">ID: ${escapeHtml(memory.id)}</span>
     <label>Content<textarea name="content" required>${escapeHtml(memory.content)}</textarea></label>
     <label>Type<select name="type">${Array.from(document.getElementById('mem-type').options).filter(o => o.value).map(o =>
@@ -928,6 +973,7 @@ function memoryReviewHtml(memory, view) {
     <div class="card-actions">
       <button type="submit" class="btn btn-primary">Save changes</button>
     </div>
+    <div class="update-conflict" role="status"></div>
     <details><summary>Retire this memory</summary><p class="hint">Superseding removes this memory from active context. It does not delete its history. Optionally link a replacement memory.</p>
       <label>Reason for superseding (optional)<input name="reason"></label>
       <label>Replacement memory ID (optional)<input name="replacementId"></label>
@@ -1046,8 +1092,11 @@ async function loadCandidates() {
       target.innerHTML = '<div class="empty"><strong>You are all caught up</strong>No proposals are waiting for review. New proposals appear here after coding sessions are processed.<br><button class="btn" type="button" onclick="switchTab(\'memories\')">Browse saved memories</button></div>';
       return;
     }
-    let html = '';
+    const conflicts = await loadConflicts(candidateRunId);
+    if (request !== candidateRequest) return;
+    let html = conflicts ? '' : '<p class="hint" role="status">Contradictions with saved memories could not be checked. Reload to try again.</p>';
     items.forEach(c => {
+      const conflict = conflicts?.get(c.id);
       const isSecret = c.sensitivity === 'secret';
       const repositoryRun = c.source?.repository?.runId;
       const typeOptions = Array.from(document.getElementById('mem-type').options).filter(option => option.value).map(option =>
@@ -1073,10 +1122,10 @@ async function loadCandidates() {
           <button class="btn" type="submit" ${candidateMutationPending ? 'disabled' : ''}>Save edited proposal</button>
         </form></details>` : ''}
         ${isSecret ? '<p class="candidate-blocked">Approval blocked: this proposal is classified as secret. Reject it rather than saving sensitive information.</p>' : ''}
-        <div class="card-actions">
+        ${conflict ? candidateConflictHtml(conflict, isSecret) : `<div class="card-actions">
           <button class="btn btn-primary" data-id="${escapeHtml(c.id)}" onclick="approveCandidate(this.dataset.id)" ${isSecret || candidateMutationPending ? 'disabled' : ''}>Approve proposal</button>
           <button class="btn btn-danger" data-id="${escapeHtml(c.id)}" onclick="rejectCandidate(this.dataset.id)" ${candidateMutationPending ? 'disabled' : ''}>Reject proposal</button>
-        </div>
+        </div>`}
       </article>`;
     });
     document.getElementById('pending-content').innerHTML = html;
@@ -1214,8 +1263,20 @@ async function rejectCandidate(id) {
   return mutateCandidates(`/api/candidates/${encodeURIComponent(id)}/reject`, reason ? { reason } : {}, () => ({ type: 'success', message: 'Proposal rejected. It was not saved.' }));
 }
 
+async function resolveConflict({ id, token }, resolution, content) {
+  const saved = {
+    keep_existing: () => ({ type: 'success', message: 'Saved knowledge kept. The proposal was rejected.' }),
+    replace_existing: result => approvalNotification(result.memory),
+    keep_both: result => approvalNotification(result.memory),
+    merge: result => approvalNotification(result.memory),
+  };
+  return mutateCandidates(`/api/candidates/${encodeURIComponent(id)}/resolve`, {
+    resolution, conflictToken: token, ...(content === undefined ? {} : { content }),
+  }, saved[resolution]);
+}
+
 async function approveAllCandidates() {
-  const prompt = candidateRunId ? 'Approve every eligible proposal from this repository scan? Secret and conflicting proposals will be skipped.' : 'Approve every eligible proposal in the entire queue? Only continue if you have reviewed them all. Secret proposals are skipped, and GitHub Team projects also skip confidential ones.';
+  const prompt = candidateRunId ? 'Approve every eligible proposal from this repository scan? Secret and conflicting proposals will be skipped.' : 'Approve every eligible proposal in the entire queue? Only continue if you have reviewed them all. Secret proposals and proposals that contradict saved memories are skipped, and GitHub Team projects also skip confidential ones.';
   if (candidateMutationPending || !window.confirm(prompt)) return;
   return mutateCandidates('/api/candidates/approve-all', candidateRunId ? { runId: candidateRunId } : {}, bulkApprovalNotification);
 }
@@ -1283,7 +1344,7 @@ async function loadStaleMemories() {
   }
 }
 
-async function mutateMemory(form, supersede) {
+async function mutateMemory(form, supersede, conflictResolution) {
   const key = `${form.dataset.view}:${form.dataset.memoryId}`;
   if (Array.from(pendingMemoryMutations.values()).some(pending => pending.form.dataset.memoryId === form.dataset.memoryId)) {
     showToast('This memory already has a pending request. Wait for it to finish before trying again.', 'error');
@@ -1297,7 +1358,7 @@ async function mutateMemory(form, supersede) {
   controls.forEach(control => { control.disabled = true; });
   const input = supersede
     ? { ...(fields.get('reason') ? { reason: fields.get('reason') } : {}), ...(fields.get('replacementId') ? { replacementId: fields.get('replacementId') } : {}) }
-    : { content: fields.get('content'), type: fields.get('type'), scope: fields.get('scope'), tags: String(fields.get('tags')).split(',').map(t => t.trim()).filter(Boolean) };
+    : { content: fields.get('content'), type: fields.get('type'), scope: fields.get('scope'), tags: String(fields.get('tags')).split(',').map(t => t.trim()).filter(Boolean), ...(conflictResolution ? { conflictResolution } : {}) };
   try {
     const result = await apiRequest('/api/memories/' + encodeURIComponent(form.dataset.memoryId) + (supersede ? '/supersede' : ''), {
       method: supersede ? 'POST' : 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input),
@@ -1315,8 +1376,11 @@ async function mutateMemory(form, supersede) {
     tabsLoaded.audit = false; tabsLoaded.export = false;
     tabsLoaded.overview = false;
     await Promise.all([loadMemories(), loadStaleMemories(), ...(currentTab === 'overview' ? [loadOverview()] : [])]);
-  } catch (e) { showToast(e.message, 'error'); }
-  finally {
+  } catch (e) {
+    showToast(e.message, 'error');
+    // A decision can be outdated when the other memory changed, so show the current state again.
+    if (e.code === 'MEMORY_CONFLICT' || conflictResolution) await showUpdateConflict(mutation, input);
+  } finally {
     pendingMemoryMutations.delete(key);
     [form, mutation.form].forEach(editor => {
       editor.querySelectorAll('button, input, textarea, select').forEach(control => { control.disabled = false; });
@@ -1324,7 +1388,27 @@ async function mutateMemory(form, supersede) {
   }
 }
 
-function updateMemory(form) { return mutateMemory(form, false); }
+function clearUpdateConflict(form) { form.querySelector('.update-conflict').innerHTML = ''; }
+
+async function showUpdateConflict(mutation, { content, type, scope, tags }) {
+  try {
+    const { conflicts, conflictToken } = await apiRequest('/api/memories/' + encodeURIComponent(mutation.form.dataset.memoryId) + '/preview', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ content, type, scope, tags }),
+    });
+    if (!conflicts.length) return clearUpdateConflict(mutation.form);
+    const saved = conflicts.length === 1 ? 'the other memory' : 'the other memories';
+    const choice = (resolution, label) =>
+      `<button type="button" class="btn" data-token="${escapeHtml(conflictToken)}" onclick="updateMemory(this.form, { resolution: '${resolution}', conflictToken: this.dataset.token })">${label}</button>`;
+    mutation.form.querySelector('.update-conflict').innerHTML = `<strong>Your edit contradicts ${saved}</strong>
+      <p class="hint">Nothing was saved. Change the text above, or choose what happens to ${saved}.</p>
+      <div class="conflict-sides">${conflicts.map(item => conflictSideHtml('Saved memory', item.memory)).join('')}</div>
+      <div class="card-actions">${choice('replace_existing', `Save and retire ${saved}`)}${choice('keep_both', 'Save and keep both')}</div>`;
+  } catch (error) {
+    showToast(error.message, 'error');
+  }
+}
+
+function updateMemory(form, conflictResolution) { return mutateMemory(form, false, conflictResolution); }
 function supersedeMemory(form) { return mutateMemory(form, true); }
 
 async function exportMemories(preview, form) {

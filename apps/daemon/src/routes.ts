@@ -81,9 +81,12 @@ const handlers: Handlers = {
   },
   listMemoryCandidates: (project, input) => project.listMemoryCandidates(input),
   approveMemoryCandidate: (project, input) => project.approveMemoryCandidate(input),
+  listMemoryConflicts: (project, input) => project.listMemoryConflicts(input),
+  resolveMemoryConflict: (project, input) => project.resolveMemoryConflict(input),
   rejectMemoryCandidate: (project, input) => project.rejectMemoryCandidate(input),
   approveAllCandidates: (project, input) => project.approveAllCandidates(input),
   rejectAllCandidates: (project, input) => project.rejectAllCandidates(input),
+  previewMemoryUpdate: (project, input) => project.previewMemoryUpdate(input),
   updateMemory: (project, input) => project.updateMemory(input),
   supersedeMemory: (project, input) => project.supersedeMemory(input),
   reviewStaleMemories: (project, input) => project.reviewStaleMemories(input),
@@ -130,7 +133,7 @@ function isRejected(value: unknown): value is { kind: "rejected"; code: string; 
 
 const collaborationOperations = new Set<ProjectEndpoint>([
   "remember", "ingest", "getProjectRules", "getRelevantContext", "searchMemory", "listMemories", "getMemory", "getCliContext",
-  "approveMemoryCandidate", "approveAllCandidates", "updateMemory", "supersedeMemory",
+  "approveMemoryCandidate", "resolveMemoryConflict", "approveAllCandidates", "updateMemory", "supersedeMemory",
   "reviewStaleMemories", "exportStaticMemoryFiles", "approveKnowledgeGateRule", "getCollaborationStatus", "getKnowledgeGraph", "getKnowledgeGraphEntity",
 ]);
 

@@ -250,8 +250,13 @@ serialization can obscure quoted credential assignments. Every retained fact
 requires human review; bootstrapping never activates or replaces memory.
 The model's documented-intent/observed-implementation/inference label describes
 its evidence interpretation, not verified stakeholder intent or approval.
-Conflicting repository proposals cannot be approved while the conflict remains
-active, including through the existing whole-queue bulk approval action.
+Proposals that contradict active memory cannot replace it without an explicit
+decision on that contradiction, including through bulk approval. This applies to
+every candidate, so a session transcript or an AI tool cannot retire a saved rule
+just by stating the opposite. A connected AI tool can call
+`resolve_memory_conflict`, as it can approve candidates; it is instructed to do so
+only after the developer has decided, which the server cannot verify. Your AI
+host's tool confirmation is the control for that.
 
 Scanning does not execute repository-configured Git programs, before or after
 consent. It never runs `git status` or `git diff`: working-tree changes are

@@ -230,6 +230,9 @@ describe("parseArgs", () => {
         [["candidates", "approve-all"], "approveAllCandidates"],
         [["candidates", "reject-all"], "rejectAllCandidates"],
         [["memory", "update", "memory", "--content", "Updated project instructions"], "updateMemory"],
+        [["candidates", "conflicts"], "listMemoryConflicts"],
+        [["candidates", "resolve", "candidate", "--resolution", "keep_both", "--conflict-token", "a".repeat(64)], "resolveMemoryConflict"],
+        [["memory", "update", "memory", "--content", "Updated project instructions", "--preview"], "previewMemoryUpdate"],
         [["memory", "supersede", "memory"], "supersedeMemory"],
         [["memory", "stale"], "reviewStaleMemories"],
         [["export", "--preview"], "exportStaticMemoryFiles"],
@@ -256,11 +259,19 @@ describe("parseArgs", () => {
         expect(parseArgs(argv("memory", "update", "id", "--tags", ""))).toMatchObject({
           ok: true, value: { input: { memoryId: "id", tags: [] } },
         });
+        const conflictToken = "a".repeat(64);
+        expect(parseArgs(argv("memory", "update", "id", "--tags", "", "--resolution", "keep_both", "--conflict-token", conflictToken))).toMatchObject({
+          ok: true, value: { operation: "updateMemory", input: { conflictResolution: { resolution: "keep_both", conflictToken } } },
+        });
       });
 
       it.each([
         ["candidates", "approve"], ["candidates", "reject", "a", "b"], ["candidates", "approve-all", "unexpected"],
         ["candidates", "list", "--limit", "201"], ["memory", "update", "id"],
+        ["candidates", "resolve", "id", "--resolution", "keep_both"], ["candidates", "resolve", "id", "--conflict-token", "a".repeat(64)],
+        ["candidates", "resolve", "id", "--resolution", "merge", "--conflict-token", "a".repeat(64)],
+        ["memory", "update", "id", "--tags", "", "--resolution", "keep_both"],
+        ["memory", "update", "id", "--tags", "", "--preview", "--resolution", "keep_both", "--conflict-token", "a".repeat(64)],
         ["memory", "update", "id", "--type", "invalid"], ["memory", "update", "id", "--scope", "invalid"],
         ["memory", "stale", "--stale-after-months", "0"], ["memory", "stale", "--stale-after-months", "1.5"],
         ["export", "--targets", "invalid"], ["export", "--output-dir"], ["audit", "--limit", "NaN"],

@@ -36,15 +36,17 @@ async function createService() {
 
 describe("MemoryApprovalService", () => {
   describe("approve", () => {
-    it.each([false, true])("blocks repository conflicts, including conflicts detected after extraction (recorded: %s)", async recorded => {
+    it.each([
+      { recorded: false, source: repositorySource }, { recorded: true, source: repositorySource }, { recorded: true, source: { kind: "manual" as const } },
+    ])("refuses a conflicting candidate, including conflicts detected after extraction ($source.kind, recorded: $recorded)", async ({ recorded, source }) => {
       const { service, memoryStore, pendingCandidateStore } = await createService();
       await memoryStore.save(entry({ id: "mem_old", content: "Use React for the frontend UI framework." }));
       await pendingCandidateStore.save(candidate({
         id: "cand_bootstrap", content: "Use Angular for the frontend UI framework.",
-        source: repositorySource, ...(recorded ? { conflictWith: ["mem_old"] } : {}),
+        source, ...(recorded ? { conflictWith: ["mem_old"] } : {}),
       }));
 
-      await expect(service.approve("project-a", "cand_bootstrap")).rejects.toMatchObject({ code: "REPOSITORY_CONFLICT" });
+      await expect(service.approve("project-a", "cand_bootstrap")).rejects.toMatchObject({ code: "MEMORY_CONFLICT" });
       await expect(memoryStore.findById("project-a", "mem_old")).resolves.toMatchObject({ status: "active" });
       await expect(pendingCandidateStore.findById("project-a", "cand_bootstrap")).resolves.toBeDefined();
 
@@ -222,73 +224,6 @@ describe("MemoryApprovalService", () => {
       await expect(service.approve("project-a", "cand_audit_failure")).rejects.toThrow("simulated audit write failure");
     });
 
-    it("finishes supersession when retrying an approval after its save audit fails", async () => {
-      const { service, memoryStore, pendingCandidateStore, auditLogStore } = await createService();
-      await memoryStore.save(entry({ id: "mem_old", content: "Use React for frontend." }));
-      await pendingCandidateStore.save(candidate({
-        id: "cand_retry", content: "Use Angular for frontend.", conflictWith: ["mem_old"],
-        source: { kind: "session", tool: "opencode", sessionId: "ses_1" },
-      }));
-      vi.spyOn(auditLogStore, "append").mockRejectedValueOnce(new Error("Audit unavailable"));
-      await expect(service.approve("project-a", "cand_retry")).rejects.toThrow("Audit unavailable");
-      expect(await memoryStore.list("project-a")).toHaveLength(2);
-      expect(await pendingCandidateStore.findById("project-a", "cand_retry")).toBeDefined();
-      const replacement = await service.approve("project-a", "cand_retry");
-      expect((await memoryStore.list("project-a")).map((memory) => memory.id)).toEqual([replacement.id]);
-      expect(await pendingCandidateStore.findById("project-a", "cand_retry")).toBeUndefined();
-      expect(await auditLogStore.list("project-a")).toEqual(expect.arrayContaining([
-        expect.objectContaining({ type: "memory_saved", entityId: replacement.id }),
-        expect.objectContaining({ type: "memory_superseded", entityId: "mem_old" }),
-      ]));
-    });
-
-    it("retains retryable approval when superseding a conflict fails", async () => {
-      const { service, memoryStore, pendingCandidateStore } = await createService();
-      await memoryStore.save(entry({ id: "mem_old", content: "Use React for frontend." }));
-      await pendingCandidateStore.save(candidate({
-        id: "cand_retry", content: "Use Angular for frontend.", conflictWith: ["mem_old"],
-      }));
-      vi.spyOn(memoryStore, "supersede").mockRejectedValueOnce(new Error("Storage unavailable"));
-      await expect(service.approve("project-a", "cand_retry")).rejects.toThrow("Storage unavailable");
-      expect(await pendingCandidateStore.findById("project-a", "cand_retry")).toBeDefined();
-      const replacement = await service.approve("project-a", "cand_retry");
-      expect((await memoryStore.list("project-a")).map((memory) => memory.id)).toEqual([replacement.id]);
-    });
-
-    it("does not supersede the reused duplicate itself while completing approval conflicts", async () => {
-      const { service, memoryStore, pendingCandidateStore } = await createService();
-      await memoryStore.save(entry({ id: "mem_old", content: "Use React for frontend." }));
-      await memoryStore.save(entry({ id: "mem_replacement", content: "Use Angular for frontend." }));
-      await pendingCandidateStore.save(candidate({
-        id: "cand_duplicate", content: "Use Angular for frontend.", conflictWith: ["mem_old", "mem_replacement"],
-      }));
-      const approved = await service.approve("project-a", "cand_duplicate");
-      expect(approved.id).toBe("mem_replacement");
-      expect((await memoryStore.list("project-a")).map((memory) => memory.id)).toEqual(["mem_replacement"]);
-    });
-
-    it("supersedes conflicting memories when candidate has conflictWith", async () => {
-      const { service, memoryStore, pendingCandidateStore, auditLogStore } = await createService();
-      const conflicting = entry({ id: "mem_old", content: "Use React for frontend." });
-      await memoryStore.save(conflicting);
-      await pendingCandidateStore.save(
-        candidate({ id: "cand_1", content: "Use Angular for frontend.", conflictWith: ["mem_old"] })
-      );
-
-      const result = await service.approve("project-a", "cand_1");
-      expect(result.id).toMatch(/^mem_/);
-
-      const memories = await memoryStore.list("project-a");
-      expect(memories).toHaveLength(1);
-      expect(memories[0]!.id).toBe(result.id);
-
-      const events = await auditLogStore.list("project-a");
-      const supersededEvents = events.filter((e) => e.type === "memory_superseded");
-      expect(supersededEvents).toHaveLength(1);
-      expect(supersededEvents[0]!.entityId).toBe("mem_old");
-      expect(supersededEvents[0]!.details?.supersededBy).toBe(result.id);
-    });
-
     it("does not fail when conflicting memory is already superseded", async () => {
       const { service, memoryStore, pendingCandidateStore } = await createService();
       const conflicting = entry({ id: "mem_old", content: "Use React for frontend." });
@@ -388,7 +323,7 @@ describe("MemoryApprovalService", () => {
 
       const result = await service.approveAll("project-a");
       expect(result.approved).toHaveLength(1);
-      expect(result.skipped).toEqual([{ candidateId: "cand_bootstrap", reason: expect.stringContaining("conflicts") }]);
+      expect(result.skipped).toEqual([{ candidateId: "cand_bootstrap", reason: expect.stringContaining("contradicts") }]);
       await expect(memoryStore.findById("project-a", "mem_old")).resolves.toMatchObject({ status: "active" });
       await expect(pendingCandidateStore.findById("project-a", "cand_bootstrap")).resolves.toBeDefined();
     });

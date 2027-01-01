@@ -186,6 +186,7 @@ describe("packaged openmembrane lifecycle", () => {
       expect(tools.tools.map((tool) => tool.name).sort()).toEqual([
         "remember", "get_project_rules", "get_relevant_context", "search_memory",
         "list_memory_candidates", "approve_memory_candidate", "reject_memory_candidate",
+        "list_memory_conflicts", "resolve_memory_conflict",
       ].sort());
       expect(await readLock(resolveDaemonPaths({ homeDir: home, runtimeDir: home }).runDir)).toBeUndefined();
     } finally {
@@ -201,12 +202,16 @@ describe("packaged openmembrane lifecycle", () => {
       "--import", pathToFileURL(resolve("node_modules", "tsx", "dist", "loader.mjs")).href,
       resolve("apps", "mcp-server", "src", "index.ts"),
     ] },
-  ])("auto-starts the $runtime daemon on the first stdio tool call and reuses it across all seven tools and MCP sessions", async ({ entryArgs }) => {
+  ])("auto-starts the $runtime daemon on the first stdio tool call and reuses it across all nine tools and MCP sessions", async ({ entryArgs }) => {
     const { env, project, home, cli } = await setup();
     const stores = await createStores({ backend: "json", baseDir: env.OPENMEMBRANE_HOME });
     try {
       await stores.pendingCandidateStore.save(candidate({ id: "approve candidate", projectId: "client-project" }));
       await stores.pendingCandidateStore.save(candidate({ id: "reject-candidate", projectId: "client-project" }));
+      await stores.pendingCandidateStore.save(candidate({
+        id: "conflicting-candidate", projectId: "client-project", scope: "global",
+        content: "Integration fixtures must not use isolated project directories.",
+      }));
     } finally {
       await stores.close?.();
     }
@@ -224,7 +229,7 @@ describe("packaged openmembrane lifecycle", () => {
       await client.connect(transport);
       await client.listTools();
       expect(await readLock(paths.runDir)).toBeUndefined();
-      expect(await call("get_project_rules")).toMatchObject({ rules: [], pendingCandidateCount: 2 });
+      expect(await call("get_project_rules")).toMatchObject({ rules: [], pendingCandidateCount: 3 });
       const first = (await readLock(paths.runDir))!;
       expect(first.pid).not.toBe(process.pid);
       expect((await cli("status")).stdout).toContain("is running");
@@ -235,7 +240,12 @@ describe("packaged openmembrane lifecycle", () => {
         memories: [expect.objectContaining({ content: "Integration fixtures must use isolated project directories." })],
       });
       expect(await call("search_memory", { query: "isolated" })).toHaveLength(1);
-      expect(await call("list_memory_candidates")).toHaveLength(2);
+      expect(await call("list_memory_candidates")).toHaveLength(3);
+      const [conflict] = await call("list_memory_conflicts");
+      expect(conflict.candidate.id).toBe("conflicting-candidate");
+      expect(await call("resolve_memory_conflict", {
+        candidateId: "conflicting-candidate", conflictToken: conflict.conflictToken, resolution: "keep_existing",
+      })).toMatchObject({ resolution: "keep_existing" });
       expect(await call("approve_memory_candidate", { candidateId: "approve candidate" })).toMatchObject({ projectId: "client-project", status: "active" });
       expect(await call("reject_memory_candidate", { candidateId: "reject-candidate", reason: "Obsolete" })).toMatchObject({ rejected: true });
       expect(await call("list_memory_candidates")).toEqual([]);

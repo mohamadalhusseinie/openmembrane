@@ -95,6 +95,20 @@ class MergedProposalRunner extends GitHubModeRunner {
   }
 }
 
+class OpenProposalRunner extends GitHubModeRunner {
+  override async run(command: Command): Promise<CommandResult> {
+    if (command.executable !== "gh" || command.args[0] !== "pr" || command.args[1] !== "view") return super.run(command);
+    return {
+      exitCode: 0,
+      stdout: JSON.stringify({
+        number: 42, url: "https://github.example.test/team/project-memory/pull/42", state: "OPEN",
+        mergedAt: null, mergeCommit: null, closedAt: null, reviewDecision: null,
+      }),
+      stderr: "",
+    };
+  }
+}
+
 class RefreshingGitHubModeRunner extends GitHubModeRunner {
   constructor(private readonly remoteMemories: readonly Record<string, unknown>[]) {
     super();
@@ -566,13 +580,13 @@ describe("Project service operations", () => {
 
     const result = await handlers.approveAllCandidates({});
     expect(result.approved).toEqual([]);
-    expect(result.skipped).toEqual([{ candidateId: "cand_bootstrap", reason: expect.stringContaining("conflicts") }]);
+    expect(result.skipped).toEqual([{ candidateId: "cand_bootstrap", reason: expect.stringContaining("contradicts") }]);
     await expect(context.memoryStore.findById("project-a", "mem_old")).resolves.toMatchObject({ status: "active" });
     await expect(context.pendingCandidateStore.findById("project-a", "cand_bootstrap")).resolves.toBeDefined();
     await expect(handlers.getCollaborationStatus({})).resolves.toMatchObject({ proposals: { proposed: 0 } });
   });
 
-  it("keeps an active GitHub memory retrievable while an automatic conflicting replacement is proposed", async () => {
+  it("keeps an active GitHub memory retrievable while its chosen replacement is proposed", async () => {
     const { context, handlers } = await createHandlers({ githubRunner: new GitHubModeRunner() });
     await configureGitHubMode(handlers);
     await context.memoryStore.save(entry({
@@ -588,14 +602,34 @@ describe("Project service operations", () => {
       scope: "frontend",
     });
 
-    expect(result).toMatchObject({ savedCount: 0, proposalCount: 1 });
+    expect(result).toMatchObject({ savedCount: 0, pendingCount: 1 });
+    const [conflict] = await handlers.listMemoryConflicts({});
+    const resolved = await handlers.resolveMemoryConflict({
+      candidateId: conflict!.candidate.id, conflictToken: conflict!.conflictToken, resolution: "replace_existing",
+    });
+    expect(resolved).toMatchObject({ memory: { kind: "published" } });
     await expect(context.memoryStore.findById("project-a", "mem_pnpm")).resolves.toMatchObject({ status: "active" });
     await expect(handlers.searchMemory({ query: "pnpm package management" })).resolves.toMatchObject([
       expect.objectContaining({ id: "mem_pnpm" }),
     ]);
-    await expect(context.collaborationStore.getProposal("project-a", result.proposals?.[0]?.memoryId ?? "")).resolves.toMatchObject({
-      removalMemoryIds: ["mem_pnpm"],
-    });
+    await expect(context.collaborationStore.listProposals("project-a")).resolves.toMatchObject([{ removalMemoryIds: ["mem_pnpm"] }]);
+  });
+
+  it("proposes an edit that replaces a teammate's memory, and removes nothing once both are kept", async () => {
+    const { context, handlers } = await createHandlers({ githubRunner: new OpenProposalRunner() });
+    await configureGitHubMode(handlers);
+    await context.memoryStore.save(entry({ id: "mem_pnpm", content: "Use pnpm for package management.", source: { kind: "import", tool: "github" } }));
+    await context.memoryStore.save(entry({ id: "mem_edit", content: "Keep files focused.", source: { kind: "import", tool: "github" } }));
+    const edit = { memoryId: "mem_edit", content: "Use yarn for package management." };
+    await expect(handlers.updateMemory(edit)).rejects.toMatchObject({ code: "MEMORY_CONFLICT" });
+    await expect(context.collaborationStore.listProposals("project-a")).resolves.toEqual([]);
+
+    for (const [resolution, removed] of [["replace_existing", ["mem_pnpm"]], ["keep_both", undefined]] as const) {
+      const { conflictToken } = await handlers.previewMemoryUpdate(edit);
+      await handlers.updateMemory({ ...edit, conflictResolution: { resolution, conflictToken: conflictToken! } });
+      expect((await context.collaborationStore.getProposal("project-a", "mem_edit"))?.removalMemoryIds).toEqual(removed);
+      await expect(context.memoryStore.findById("project-a", "mem_pnpm")).resolves.toMatchObject({ status: "active" });
+    }
   });
 
   it("retains an automatic GitHub proposal when proposal-stage audit persistence fails", async () => {

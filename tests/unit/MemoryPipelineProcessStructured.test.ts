@@ -2,7 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { MemoryApprovalService, MemoryPipeline, MockMemoryExtractor } from "@openmembrane/core";
+import { MemoryApprovalService, MemoryConflictService, MemoryPipeline, MockMemoryExtractor } from "@openmembrane/core";
 import type { AuditLogStore } from "@openmembrane/core";
 import { JsonAuditLogStore, JsonMemoryStore, JsonPendingCandidateStore } from "@openmembrane/storage";
 import { candidate } from "./helpers";
@@ -78,13 +78,18 @@ describe("MemoryPipeline.processStructured", () => {
     ]);
     if (mode === "approval") await approval.approve("project-a", first.pending[0]!.id);
     const replacement = await stores.pipeline.processStructured("project-a", [candidate({
-      content: "Use Angular for the frontend UI framework.", scope: "frontend",
+      id: "cand_replacement", content: "Use Angular for the frontend UI framework.", scope: "frontend",
       source: { kind: "session", tool: "opencode", sessionId: "ses_B" },
     })]);
-    expect(replacement.saved).toHaveLength(1);
+    expect(replacement.pending).toHaveLength(1);
+    const conflicts = new MemoryConflictService({ ...stores, approvalService: approval });
+    const [conflict] = await conflicts.list("project-a");
+    await conflicts.resolve("project-a", {
+      candidateId: conflict!.candidate.id, conflictToken: conflict!.conflictToken, resolution: "replace_existing",
+    });
     const replay = await stores.pipeline.processStructured("project-a", [candidate({ content, source, scope: "frontend" })]);
     expect(replay.saved).toHaveLength(0);
-    expect(replay.superseded).toHaveLength(0);
+    expect(replay.pending).toHaveLength(0);
     expect((await stores.memoryStore.list("project-a")).map((memory) => memory.content))
       .toEqual(["Use Angular for the frontend UI framework."]);
   });
@@ -99,7 +104,7 @@ describe("MemoryPipeline.processStructured", () => {
     expect(retry.saved).toHaveLength(1);
   });
 
-  it("handles active duplicates before supersession within the same extraction batch", async () => {
+  it("leaves a contradiction within one extraction batch to the reviewer and ignores the replayed original", async () => {
     const { pipeline, memoryStore } = await createPipeline();
     const content = "Use React for the frontend UI framework.";
     await pipeline.processStructured("project-a", [candidate({ id: "initial", content, source: { kind: "manual" } })]);
@@ -110,9 +115,10 @@ describe("MemoryPipeline.processStructured", () => {
         source: { kind: "session", tool: "opencode", sessionId: "ses_B" } }),
       candidate({ id: "replay", content, source, scope: "frontend" }),
     ]);
-    expect(result.saved).toHaveLength(1);
-    expect((await memoryStore.list("project-a")).map((memory) => memory.content))
-      .toEqual(["Use Angular for the frontend UI framework."]);
+    expect(result.saved).toEqual([]);
+    expect(result.pending.map(({ content }) => content)).toEqual(["Use Angular for the frontend UI framework."]);
+    expect(result.rejected).toHaveLength(2);
+    expect((await memoryStore.list("project-a")).map((memory) => memory.content)).toEqual([content]);
   });
 
   it("suppresses normalized rejected session content without blocking explicit manual proposals", async () => {
@@ -179,38 +185,20 @@ describe("MemoryPipeline.processStructured", () => {
     expect(second.saved).toHaveLength(0);
   });
 
-  it("detects conflicts and auto-supersedes", async () => {
+  it.each([
+    ["names another technology", "Use React for the frontend UI framework.", "Use Angular for the frontend UI framework."],
+    ["differs in the version only", "Use Node 20 for every backend service in this repository.", "Use Node 22 for every backend service in this repository."],
+    ["negates it", "Commit generated files to the repository.", "Do not commit generated files to the repository."],
+  ])("queues a proposal that contradicts a saved memory because it %s, and changes nothing else", async (_case, saved, proposed) => {
     const { pipeline, memoryStore } = await createPipeline();
+    await pipeline.processStructured("project-a", [candidate({ id: "cand_old", content: saved })]);
 
-    const first = await pipeline.processStructured("project-a", [
-      candidate({ id: "cand_c1", content: "Use React for the frontend UI framework.", scope: "frontend" })
-    ]);
-    expect(first.saved).toHaveLength(1);
+    const result = await pipeline.processStructured("project-a", [candidate({ id: "cand_new", content: proposed })]);
 
-    const second = await pipeline.processStructured("project-a", [
-      candidate({ id: "cand_c2", content: "Use Angular for the frontend UI framework.", scope: "frontend" })
-    ]);
-
-    expect(second.saved).toHaveLength(1);
-    const memories = await memoryStore.list("project-a");
-    const active = memories.filter((m) => m.status === "active");
-    expect(active).toHaveLength(1);
-    expect(active[0]?.content).toContain("Angular");
-  });
-
-  it("retains clear-cut replacement IDs when GitHub mode preserves existing conflicts", async () => {
-    const { pipeline, memoryStore } = await createPipeline();
-    await pipeline.processStructured("project-a", [
-      candidate({ id: "cand_old", content: "Use React for the frontend UI framework.", scope: "frontend" })
-    ]);
-
-    const result = await pipeline.processStructured("project-a", [
-      candidate({ id: "cand_replacement", content: "Use Angular for the frontend UI framework.", scope: "frontend" })
-    ], { preserveExistingConflicts: true });
-
-    expect(result.saved).toHaveLength(1);
-    expect(result.candidates[0]?.conflictWith).toEqual(["mem_old"]);
-    await expect(memoryStore.findById("project-a", "mem_old")).resolves.toMatchObject({ status: "active" });
+    expect(result.pending).toMatchObject([{ id: "cand_new", conflictWith: ["mem_old"] }]);
+    expect(result.saved).toEqual([]);
+    expect(result.rejected).toEqual([]);
+    expect(await memoryStore.list("project-a", {})).toMatchObject([{ id: "mem_old", status: "active", content: saved }]);
   });
 
   it("queues ask_user candidates for architecture decisions", async () => {

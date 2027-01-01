@@ -20,6 +20,7 @@ Implemented:
 - action recommendation
 - deduplication
 - conflict detection with improved heuristics
+- explicit decisions on contradicting memories (review UI, CLI, MCP)
 - JSON local memory store
 - SQLite storage backend (better-sqlite3)
 - pending approval queue
@@ -27,7 +28,7 @@ Implemented:
 - diagnostics log
 - transport-agnostic ingestion API for adapters
 - multi-signal relevance scoring
-- Thin daemon-client MCP server with seven mid-session tools
+- Thin daemon-client MCP server with nine mid-session tools
 - static fallback exporters (AGENTS.md, CLAUDE.md, copilot-instructions.md, cursor rules, project-memory.md)
 - test suite (34 test files, cross-platform CI)
 - Changesets release workflow

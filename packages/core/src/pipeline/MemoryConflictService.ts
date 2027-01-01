@@ -1,0 +1,105 @@
+import type { ConflictResult } from "../deduplication/ConflictDetector";
+import { assertConflictToken, conflictResolvedEvent, conflictToken, type ConflictResolution } from "../deduplication/conflictResolution";
+import { OpenMembraneError } from "../errors/OpenMembraneError";
+import { sensitivityRank, type MemoryCandidate } from "../types/MemoryCandidate";
+import type { MemoryEntry, StageMemory } from "../types/MemoryEntry";
+import type { AuditLogStore, PendingCandidateStore } from "../types/Storage";
+import type { MemoryApprovalService } from "./MemoryApprovalService";
+
+export interface MemoryConflict {
+  candidate: MemoryCandidate;
+  conflicts: ConflictResult[];
+  conflictToken: string;
+}
+
+export interface ResolveConflictInput {
+  candidateId: string;
+  conflictToken: string;
+  resolution: ConflictResolution;
+  /** The merged text. Required for `merge` and not allowed otherwise. */
+  content?: string;
+  reason?: string;
+}
+
+export interface ResolveConflictOptions {
+  stage?: StageMemory;
+  /** Runs after every check and before a candidate is rejected or its text changes. */
+  beforeChange?: () => Promise<void>;
+}
+
+/** Decisions on pending candidates that contradict saved memories. */
+export class MemoryConflictService {
+  constructor(private readonly options: {
+    approvalService: MemoryApprovalService;
+    pendingCandidateStore: PendingCandidateStore;
+    auditLogStore: AuditLogStore;
+  }) {}
+
+  async list(projectId: string): Promise<MemoryConflict[]> {
+    const items: MemoryConflict[] = [];
+    for (const candidate of await this.options.pendingCandidateStore.list(projectId)) {
+      const item = await this.describe(candidate);
+      if (item.conflicts.length > 0) items.push(item);
+    }
+    return items.sort((left, right) => right.candidate.updatedAt.localeCompare(left.candidate.updatedAt));
+  }
+
+  /** Returns the accepted memory, or undefined if the existing memory was kept. */
+  async resolve(projectId: string, input: ResolveConflictInput, options: ResolveConflictOptions = {}): Promise<MemoryEntry | undefined> {
+    if ((input.resolution === "merge") !== (input.content !== undefined)) {
+      throw new OpenMembraneError({
+        code: "VALIDATION_ERROR",
+        message: "Provide the merged content for a merge, and only for a merge.",
+      });
+    }
+    const { approvalService, auditLogStore } = this.options;
+    const { candidate, conflicts, conflictToken: current } = await this.describe(
+      await approvalService.pendingCandidate(projectId, input.candidateId));
+    if (conflicts.length === 0) {
+      throw new OpenMembraneError({
+        code: "VALIDATION_ERROR",
+        message: "This candidate no longer contradicts a saved memory. Approve or reject it instead.",
+      });
+    }
+    assertConflictToken(input.conflictToken, current);
+
+    let memory: MemoryEntry | undefined;
+    if (input.resolution === "keep_existing") {
+      await options.beforeChange?.();
+      await approvalService.reject(projectId, candidate.id, input.reason ?? "The existing memory was kept.");
+    } else {
+      let accepted = candidate;
+      if (input.content !== undefined) {
+        accepted = await this.merge(candidate, conflicts, input.content);
+        await options.beforeChange?.();
+      }
+      const replaces = input.resolution === "keep_both" ? [] : conflicts.map((conflict) => conflict.memory.id);
+      memory = await approvalService.accept(accepted, replaces, options.stage === undefined ? {} : { stage: options.stage });
+    }
+    await auditLogStore.append(conflictResolvedEvent(projectId, input.resolution, conflicts, {
+      ...(memory === undefined ? {} : { memoryId: memory.id }), candidateId: candidate.id,
+    }));
+    return memory;
+  }
+
+  private async describe(candidate: MemoryCandidate): Promise<MemoryConflict> {
+    const conflicts = await this.options.approvalService.liveConflicts(candidate);
+    return { candidate, conflicts, conflictToken: conflictToken([candidate.id, candidate.updatedAt, candidate.content], conflicts) };
+  }
+
+  private async merge(candidate: MemoryCandidate, conflicts: readonly ConflictResult[], content: string): Promise<MemoryCandidate> {
+    const merged = await this.options.approvalService.revise(candidate, { content });
+    const replaced = new Set(conflicts.map(({ memory }) => memory.id));
+    if ((await this.options.approvalService.liveConflicts(merged)).some(({ memory }) => !replaced.has(memory.id))) {
+      throw new OpenMembraneError({
+        code: "MEMORY_CONFLICT",
+        message: "The merged text contradicts another saved memory, so nothing was changed. Change the text or resolve that memory first.",
+        details: { candidateId: candidate.id },
+      });
+    }
+    // The merged text can repeat what a confidential memory says.
+    const sensitivity = conflicts.map(({ memory }) => memory.sensitivity)
+      .reduce<MemoryCandidate["sensitivity"]>((highest, value) => sensitivityRank(value) > sensitivityRank(highest) ? value : highest, merged.sensitivity);
+    return { ...merged, sensitivity };
+  }
+}

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { confidenceValues, memoryScopes, memoryTypes } from "@openmembrane/core";
+import { confidenceValues, conflictResolutions, memoryScopes, memoryTypes } from "@openmembrane/core";
 
 export const projectIdSchema = {
   projectId: z.string().min(1).optional().describe("Project identifier. Defaults to OPENMEMBRANE_PROJECT_ID or the current folder name.")
@@ -35,6 +35,19 @@ export const listMemoryCandidatesSchema = {
 export const approveMemoryCandidateSchema = {
   ...projectIdSchema,
   candidateId: z.string().min(1)
+};
+
+export const listMemoryConflictsSchema = listMemoryCandidatesSchema;
+
+export const resolveMemoryConflictSchema = {
+  ...projectIdSchema,
+  candidateId: z.string().min(1),
+  conflictToken: z.string().min(1).describe("The conflictToken returned by list_memory_conflicts for this candidate."),
+  resolution: z.enum(conflictResolutions).describe(
+    "keep_existing rejects the candidate. replace_existing saves it and retires the listed memories. " +
+    "merge saves content instead of both. keep_both saves it and leaves the listed memories in use."),
+  content: z.string().min(1).max(2000).optional().describe("The merged text. Required for merge only."),
+  reason: z.string().min(1).optional().describe("Why the candidate is rejected. Used by keep_existing.")
 };
 
 export const rejectMemoryCandidateSchema = {

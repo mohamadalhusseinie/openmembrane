@@ -1,0 +1,192 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { MemoryApprovalService, MemoryConflictService, MemoryUpdateService } from "@openmembrane/core";
+import { JsonAuditLogStore, JsonMemoryStore, JsonPendingCandidateStore } from "@openmembrane/storage";
+import { candidate, entry } from "./helpers";
+
+const tempDirs: string[] = [];
+
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+});
+
+const react = "Use React for the frontend UI framework.";
+const angular = "Use Angular for the frontend UI framework.";
+const merged = "New frontend screens follow the shared component guide.";
+
+async function setUp(proposal: Parameters<typeof candidate>[0] = {}) {
+  const dir = await mkdtemp(join(tmpdir(), "openmembrane-conflict-test-"));
+  tempDirs.push(dir);
+  const memoryStore = new JsonMemoryStore(dir);
+  const pendingCandidateStore = new JsonPendingCandidateStore(dir);
+  const auditLogStore = new JsonAuditLogStore(dir);
+  const stores = { memoryStore, pendingCandidateStore, auditLogStore };
+  const approvalService = new MemoryApprovalService(stores);
+  const conflicts = new MemoryConflictService({ ...stores, approvalService });
+  await memoryStore.save(entry({ id: "mem_old", content: react }));
+  await pendingCandidateStore.save(candidate({ id: "cand_new", content: angular, ...proposal }));
+  const token = async () => (await conflicts.list("project-a"))[0]!.conflictToken;
+  const status = async () => Object.fromEntries(
+    (await memoryStore.list("project-a", { includeSuperseded: true })).map((memory) => [memory.content, memory.status]));
+  const events = async () => (await auditLogStore.list("project-a")).map((event) => event.type);
+  return { ...stores, approvalService, conflicts, token, status, events, updates: new MemoryUpdateService(stores) };
+}
+
+describe("MemoryConflictService", () => {
+  it("lists both sides of a contradiction and leaves out candidates without one", async () => {
+    const { conflicts, pendingCandidateStore } = await setUp();
+    await pendingCandidateStore.save(candidate({ id: "cand_plain", content: "Keep files focused." }));
+    expect(await conflicts.list("project-a")).toMatchObject([{
+      candidate: { id: "cand_new", content: angular }, conflicts: [{ memory: { id: "mem_old", content: react } }],
+    }]);
+  });
+
+  it("keeps the existing memory and rejects the candidate", async () => {
+    const { conflicts, pendingCandidateStore, token, status, auditLogStore } = await setUp();
+    await expect(conflicts.resolve("project-a", { candidateId: "cand_new", conflictToken: await token(), resolution: "keep_existing" }))
+      .resolves.toBeUndefined();
+    expect(await status()).toEqual({ [react]: "active" });
+    expect(await pendingCandidateStore.list("project-a")).toEqual([]);
+    expect(await auditLogStore.list("project-a")).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: "candidate_rejected", entityId: "cand_new" }),
+      expect.objectContaining({ type: "conflict_resolved", details: expect.objectContaining({ resolution: "keep_existing" }) }),
+    ]));
+  });
+
+  it("replaces the existing memory, which stays in the history", async () => {
+    const { conflicts, memoryStore, pendingCandidateStore, token, status, auditLogStore } = await setUp();
+    const memory = await conflicts.resolve("project-a", { candidateId: "cand_new", conflictToken: await token(), resolution: "replace_existing" });
+    expect(await status()).toEqual({ [react]: "superseded", [angular]: "active" });
+    expect(await memoryStore.list("project-a")).toMatchObject([{ id: memory!.id }]);
+    expect(await pendingCandidateStore.list("project-a")).toEqual([]);
+    expect(await auditLogStore.list("project-a")).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: "memory_saved", entityId: memory!.id }),
+      expect.objectContaining({ type: "memory_superseded", entityId: "mem_old", details: expect.objectContaining({ supersededBy: memory!.id }) }),
+      expect.objectContaining({ type: "conflict_resolved" }),
+    ]));
+  });
+
+  it("keeps both memories", async () => {
+    const { conflicts, token, status } = await setUp();
+    await conflicts.resolve("project-a", { candidateId: "cand_new", conflictToken: await token(), resolution: "keep_both" });
+    expect(await status()).toEqual({ [react]: "active", [angular]: "active" });
+  });
+
+  it("saves the merged text in place of both sides with the strictest sensitivity", async () => {
+    const { conflicts, memoryStore, token, status } = await setUp();
+    await memoryStore.save(entry({ id: "mem_old", content: react, sensitivity: "confidential" }));
+    const memory = await conflicts.resolve("project-a", {
+      candidateId: "cand_new", conflictToken: await token(), resolution: "merge", content: merged,
+    });
+    expect(memory).toMatchObject({ content: merged, sensitivity: "confidential" });
+    expect(await status()).toEqual({ [react]: "superseded", [merged]: "active" });
+  });
+
+  it.each([
+    ["repeats a secret", "The deploy token is ghp_abcdefghijklmnopqrstuvwxyz0123456789.", "SECRET_CANDIDATE"],
+    ["violates the policy", "x".repeat(1001), "VALIDATION_ERROR"],
+    ["contradicts another memory", "Use yarn to install packages.", "MEMORY_CONFLICT"],
+  ])("changes nothing when the merged text %s", async (_case, content, code) => {
+    const { conflicts, memoryStore, pendingCandidateStore, token, status, events } = await setUp();
+    const other = "Use pnpm to install packages.";
+    await memoryStore.save(entry({ id: "mem_other", content: other }));
+    await expect(conflicts.resolve("project-a", { candidateId: "cand_new", conflictToken: await token(), resolution: "merge", content }))
+      .rejects.toMatchObject({ code });
+    expect(await status()).toEqual({ [react]: "active", [other]: "active" });
+    expect(await pendingCandidateStore.findById("project-a", "cand_new")).toMatchObject({ content: angular });
+    expect(await events()).toEqual([]);
+  });
+
+  it("refuses a decision made on an outdated view and one without a contradiction", async () => {
+    const { conflicts, memoryStore, token, status } = await setUp();
+    const conflictToken = await token();
+    await memoryStore.save(entry({ id: "mem_old", content: "Use Vue for the frontend UI framework.", updatedAt: "2026-06-01T00:00:00.000Z" }));
+    const decide = (value: string) => conflicts.resolve("project-a", { candidateId: "cand_new", conflictToken: value, resolution: "replace_existing" });
+    await expect(decide(conflictToken)).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+    expect(await status()).toEqual({ "Use Vue for the frontend UI framework.": "active" });
+    const current = await token();
+    await memoryStore.supersede("project-a", "mem_old");
+    await expect(decide(current)).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+  });
+
+  it("requires merged content exactly when merging", async () => {
+    const { conflicts, token } = await setUp();
+    const conflictToken = await token();
+    for (const input of [{ resolution: "merge" }, { resolution: "keep_both", content: merged }] as const) {
+      await expect(conflicts.resolve("project-a", { candidateId: "cand_new", conflictToken, ...input }))
+        .rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+    }
+  });
+
+  it("never saves a secret candidate but lets it be rejected", async () => {
+    const { conflicts, token, status } = await setUp({ sensitivity: "secret" });
+    for (const resolution of ["replace_existing", "keep_both"] as const) {
+      await expect(conflicts.resolve("project-a", { candidateId: "cand_new", conflictToken: await token(), resolution }))
+        .rejects.toMatchObject({ code: "SECRET_CANDIDATE" });
+    }
+    await conflicts.resolve("project-a", { candidateId: "cand_new", conflictToken: await token(), resolution: "keep_existing" });
+    expect(await status()).toEqual({ [react]: "active" });
+  });
+
+  it("reuses an identical memory instead of saving it twice or retiring it", async () => {
+    const { conflicts, memoryStore, token } = await setUp();
+    await memoryStore.save(entry({ id: "mem_same", content: angular }));
+    const memory = await conflicts.resolve("project-a", { candidateId: "cand_new", conflictToken: await token(), resolution: "replace_existing" });
+    expect(memory!.id).toBe("mem_same");
+    expect((await memoryStore.list("project-a")).map(({ id }) => id)).toEqual(["mem_same"]);
+  });
+
+  it.each(["audit", "supersede"] as const)("can be repeated after a failed %s write", async (failing) => {
+    const { conflicts, memoryStore, auditLogStore, pendingCandidateStore, token, status } = await setUp();
+    if (failing === "audit") vi.spyOn(auditLogStore, "append").mockRejectedValueOnce(new Error("Unavailable"));
+    else vi.spyOn(memoryStore, "supersede").mockRejectedValueOnce(new Error("Unavailable"));
+    const decide = async () => conflicts.resolve("project-a", { candidateId: "cand_new", conflictToken: await token(), resolution: "replace_existing" });
+    await expect(decide()).rejects.toThrow("Unavailable");
+    expect(await pendingCandidateStore.list("project-a")).toHaveLength(1);
+    await decide();
+    expect(await status()).toEqual({ [react]: "superseded", [angular]: "active" });
+    expect(await pendingCandidateStore.list("project-a")).toEqual([]);
+  });
+});
+
+describe("contradictions through an edit of a saved memory", () => {
+  async function setUpEdit() {
+    const context = await setUp();
+    await context.memoryStore.save(entry({ id: "mem_edit", content: "Keep files focused." }));
+    return context;
+  }
+
+  it("refuses the edit without a decision and describes both sides in the preview", async () => {
+    const { updates, status, events } = await setUpEdit();
+    await expect(updates.update("project-a", "mem_edit", { content: angular })).rejects.toMatchObject({ code: "MEMORY_CONFLICT" });
+    expect(await status()).toEqual({ [react]: "active", "Keep files focused.": "active" });
+    expect(await events()).toEqual([]);
+    expect(await updates.preview("project-a", "mem_edit", { content: angular })).toMatchObject({
+      conflicts: [{ memory: { id: "mem_old" } }], conflictToken: expect.any(String),
+    });
+  });
+
+  it.each([
+    ["replace_existing", "superseded"],
+    ["keep_both", "active"],
+  ] as const)("applies the edit with %s", async (resolution, expected) => {
+    const { updates, status, events } = await setUpEdit();
+    const { conflictToken } = await updates.preview("project-a", "mem_edit", { content: angular });
+    await updates.update("project-a", "mem_edit", { content: angular }, { resolution, conflictToken: conflictToken! });
+    expect(await status()).toEqual({ [react]: expected, [angular]: "active" });
+    expect(await events()).toContain("conflict_resolved");
+    // The accepted coexistence does not block unrelated edits.
+    await expect(updates.update("project-a", "mem_edit", { tags: ["ui"] })).resolves.toMatchObject({ tags: ["ui"] });
+  });
+
+  it("accepts a decision only for the edit that was previewed", async () => {
+    const { updates, status } = await setUpEdit();
+    const { conflictToken } = await updates.preview("project-a", "mem_edit", { content: angular });
+    await expect(updates.update("project-a", "mem_edit", { content: "Use Vue for the frontend UI framework." },
+      { resolution: "replace_existing", conflictToken: conflictToken! })).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+    expect(await status()).toMatchObject({ [react]: "active" });
+  });
+});

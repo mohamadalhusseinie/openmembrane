@@ -102,7 +102,9 @@ reference it in your config.
    - Call list_memory_candidates to check for pending candidates. Surface any
      pending candidates for approval or rejection.
    - Use approve_memory_candidate or reject_memory_candidate after the
-     developer decides what to retain.
+     developer decides what to retain. If a candidate contradicts a saved memory,
+     show both sides from list_memory_conflicts and apply the developer's choice
+     with resolve_memory_conflict.
 
    During the session:
    - When you discover durable knowledge (rules, gotchas, architecture decisions),

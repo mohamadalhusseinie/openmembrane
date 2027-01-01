@@ -1,9 +1,10 @@
 # MCP thin-client migration
 
-MCP now registers exactly seven mid-session tools: `remember`,
+MCP now registers exactly nine mid-session tools: `remember`,
 `get_project_rules`, `get_relevant_context`, `search_memory`,
-`list_memory_candidates`, `approve_memory_candidate`, and
-`reject_memory_candidate`. Restart your AI host after upgrading so it refreshes
+`list_memory_candidates`, `approve_memory_candidate`,
+`reject_memory_candidate`, `list_memory_conflicts`, and
+`resolve_memory_conflict`. Restart your AI host after upgrading so it refreshes
 tool discovery, and remove references to the old tools from custom instructions.
 Generated instruction files and the setup examples use only retained tools.
 

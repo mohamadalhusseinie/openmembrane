@@ -1,11 +1,11 @@
 import { createId, nowIso } from "@openmembrane/shared";
 import { MemoryClassifier } from "../classification/MemoryClassifier";
 import { Deduplicator, sessionCandidateFingerprint } from "../deduplication/Deduplicator";
-import { ConflictDetector } from "../deduplication/ConflictDetector";
+import { ConflictDetector, type ConflictResult } from "../deduplication/ConflictDetector";
 import { OpenMembraneError } from "../errors/OpenMembraneError";
 import { SecretDetector } from "../filtering/SecretDetector";
 import { PolicyEngine } from "../policy/PolicyEngine";
-import { memoryEntryFromCandidate, saveAcceptedMemory, type MemoryEntry, type StageMemory } from "../types/MemoryEntry";
+import { memoryEntryFromCandidate, memoryIdForCandidate, saveAcceptedMemory, type MemoryEntry, type StageMemory } from "../types/MemoryEntry";
 import { sensitivityRank, type MemoryCandidate } from "../types/MemoryCandidate";
 import type { AuditLogStore, MemoryStore, PendingCandidateStore } from "../types/Storage";
 
@@ -25,10 +25,17 @@ export interface BatchApproveResult {
 }
 
 export interface MemoryApprovalOptions {
-  preserveExistingConflicts?: boolean;
-  /** The approved memory waits for a review outside this service instead of being put in use. */
+  /** The approved memory and the memories it replaces wait for a review outside this service instead of taking effect. */
   stage?: StageMemory;
   runId?: string;
+}
+
+export interface CandidateEdit {
+  content?: string;
+  type?: MemoryCandidate["type"];
+  scope?: MemoryCandidate["scope"];
+  reason?: string;
+  tags?: string[];
 }
 
 export interface BatchRejectResult {
@@ -60,16 +67,40 @@ export class MemoryApprovalService {
     candidateId: string,
     options: MemoryApprovalOptions = {},
   ): Promise<MemoryEntry> {
-    const candidate = await this.pendingCandidateStore.findById(projectId, candidateId);
-    if (!candidate) {
+    const candidate = await this.pendingCandidate(projectId, candidateId);
+    if ((await this.liveConflicts(candidate)).length > 0) {
       throw new OpenMembraneError({
-        code: "CANDIDATE_NOT_FOUND",
-        message: `Pending memory candidate ${candidateId} was not found.`,
-        safeMessage: "The pending memory candidate was not found.",
-        details: { candidateId }
+        code: "MEMORY_CONFLICT",
+        message: "This candidate contradicts a saved memory. Resolve the conflict explicitly instead of approving it: " +
+          "keep the existing memory, replace it, merge both, or keep both.",
+        details: { candidateId },
       });
     }
+    return this.accept(candidate, [], options);
+  }
 
+  /** Active memories the candidate contradicts now, which can differ from those recorded when it was queued. */
+  async liveConflicts(candidate: MemoryCandidate): Promise<ConflictResult[]> {
+    // A merge that stopped halfway has already saved the candidate's own memory.
+    const ownId = memoryIdForCandidate(candidate.id);
+    return new ConflictDetector().findConflicts(candidate, (await this.memoryStore.list(candidate.projectId))
+      .filter((memory) => memory.status === "active" && memory.id !== ownId));
+  }
+
+  async pendingCandidate(projectId: string, candidateId: string): Promise<MemoryCandidate> {
+    const candidate = await this.pendingCandidateStore.findById(projectId, candidateId);
+    if (candidate) return candidate;
+    throw new OpenMembraneError({
+      code: "CANDIDATE_NOT_FOUND",
+      message: `Pending memory candidate ${candidateId} was not found.`,
+      safeMessage: "The pending memory candidate was not found.",
+      details: { candidateId }
+    });
+  }
+
+  /** Saves a candidate whose conflicts are already decided and retires the memories it replaces. */
+  async accept(candidate: MemoryCandidate, replaces: readonly string[], options: MemoryApprovalOptions = {}): Promise<MemoryEntry> {
+    const { projectId, id: candidateId } = candidate;
     if (candidate.sensitivity === "secret" || this.secretDetector.containsSecret(candidate.content)) {
       throw new OpenMembraneError({
         code: "SECRET_CANDIDATE",
@@ -79,23 +110,18 @@ export class MemoryApprovalService {
       });
     }
 
-    const existing = await this.memoryStore.list(projectId);
-    const currentConflicts = this.currentConflictIds(candidate, existing);
-    if (candidate.source.repository && currentConflicts.length > 0) {
-      throw new OpenMembraneError({
-        code: "REPOSITORY_CONFLICT",
-        message: "This repository proposal conflicts with active memory. Review and resolve the existing memory before approving it.",
-        details: { candidateId },
-      });
-    }
-    const duplicate = this.deduplicator.findDuplicate(candidate, existing);
+    const detector = new ConflictDetector();
+    // A duplicate is not staged, which would lose the replacements that the reviewer must see.
+    const duplicate = options.stage !== undefined && replaces.length > 0 ? undefined : this.deduplicator.findDuplicate(candidate,
+      (await this.memoryStore.list(projectId)).filter((memory) =>
+        // A retired memory cannot take over from the ones being replaced.
+        (replaces.length === 0 || memory.status === "active") && !replaces.includes(memory.id) && !detector.contradicts(candidate, memory)));
     const fingerprint = sessionCandidateFingerprint(candidate);
     const approvedAt = nowIso();
     const memory = duplicate ?? await saveAcceptedMemory(
       this.memoryStore,
       memoryEntryFromCandidate(candidate, approvedAt),
-      // Links resolved since detection must not reach the shared proposal's removal list.
-      currentConflicts.filter(id => candidate.conflictWith?.includes(id)),
+      [...replaces],
       options.stage,
     );
     await this.auditMemorySaved({
@@ -109,11 +135,9 @@ export class MemoryApprovalService {
         approvedManually: true,
         ...(fingerprint ? { sessionFingerprint: fingerprint } : {})
       }
-    }, options.preserveExistingConflicts === true);
-    if (!options.preserveExistingConflicts) {
-      const recorded = new Set(candidate.conflictWith ?? []);
-      for (const conflictId of currentConflicts) {
-        if (conflictId === memory.id || !recorded.has(conflictId)) continue;
+    }, options.stage !== undefined);
+    if (options.stage === undefined) {
+      for (const conflictId of replaces) {
         const conflict = await this.memoryStore.findById(projectId, conflictId);
         if (!conflict || conflict.status !== "active") continue;
         await this.memoryStore.supersede(projectId, conflictId, memory.id);
@@ -123,7 +147,7 @@ export class MemoryApprovalService {
           type: "memory_superseded",
           entityId: conflictId,
           createdAt: nowIso(),
-          details: { supersededBy: memory.id, reason: "Superseded by approved candidate." }
+          details: { supersededBy: memory.id, reason: "Replaced when a conflict was resolved." }
         });
       }
     }
@@ -132,18 +156,13 @@ export class MemoryApprovalService {
     return memory;
   }
 
-  private currentConflictIds(candidate: MemoryCandidate, existing: MemoryEntry[]): string[] {
-    return new ConflictDetector().findConflicts(candidate, existing.filter(memory => memory.status === "active"))
-      .map(conflict => conflict.memory.id);
-  }
-
   async approveAll(projectId: string, options: MemoryApprovalOptions = {}): Promise<BatchApproveResult> {
     const candidates = (await this.pendingCandidateStore.list(projectId)).filter(candidate =>
       options.runId === undefined || candidate.source.repository?.runId === options.runId);
     const approved: MemoryEntry[] = [];
     const skipped: Array<{ candidateId: string; reason: string }> = [];
 
-    const skippableCodes = new Set(["CANDIDATE_NOT_FOUND", "SECRET_CANDIDATE", "REPOSITORY_CONFLICT"]);
+    const skippableCodes = new Set(["CANDIDATE_NOT_FOUND", "SECRET_CANDIDATE", "MEMORY_CONFLICT"]);
 
     for (const candidate of candidates) {
       try {
@@ -172,15 +191,10 @@ export class MemoryApprovalService {
 
   async updateRepositoryCandidate(
     projectId: string,
-    input: {
+    input: CandidateEdit & {
       candidateId: string;
       runId: string;
       expectedUpdatedAt: string;
-      content?: string;
-      type?: MemoryCandidate["type"];
-      scope?: MemoryCandidate["scope"];
-      reason?: string;
-      tags?: string[];
     },
     beforeSave?: () => Promise<void>,
   ): Promise<MemoryCandidate> {
@@ -196,7 +210,20 @@ export class MemoryApprovalService {
     if (candidate.updatedAt !== input.expectedUpdatedAt) throw new OpenMembraneError({
       code: "VALIDATION_ERROR", message: "The proposal changed since it was loaded. Refresh before editing.",
     });
+    const updated = await this.revise(candidate, input);
+    await beforeSave?.();
+    await this.pendingCandidateStore.save(updated);
+    await this.auditLogStore.append({
+      id: createId("audit"), projectId, type: "candidate_updated", entityId: candidate.id, createdAt: updated.updatedAt,
+      details: { runId: input.runId, fields: Object.keys(input).filter(key => key !== "candidateId" && key !== "runId" && key !== "expectedUpdatedAt") },
+    });
+    return updated;
+  }
+
+  /** Applies an edit with every check that a newly extracted candidate passes. Saves nothing. */
+  async revise(candidate: MemoryCandidate, input: CandidateEdit): Promise<MemoryCandidate> {
     const editedAt = nowIso();
+    const { repository } = candidate.source;
     const edited = {
       ...candidate,
       ...(input.content === undefined ? {} : { content: input.content }),
@@ -204,20 +231,20 @@ export class MemoryApprovalService {
       ...(input.scope === undefined ? {} : { scope: input.scope }),
       ...(input.reason === undefined ? {} : { reason: input.reason }),
       ...(input.tags === undefined ? {} : { tags: input.tags }),
-      source: { ...candidate.source, repository: { ...repository, userEditedAt: editedAt } },
+      ...(repository ? { source: { ...candidate.source, repository: { ...repository, userEditedAt: editedAt } } } : {}),
       updatedAt: editedAt,
     };
     let updated: MemoryCandidate = edited;
     if (input.content !== undefined || input.type !== undefined || input.scope !== undefined) {
       // Edits can resolve or introduce conflicts, so recorded links must reflect the edited proposal.
       const { conflictWith: _stale, ...rest } = edited;
-      const conflicts = new ConflictDetector().findConflicts(rest, await this.memoryStore.list(projectId));
+      const conflicts = new ConflictDetector().findConflicts(rest, await this.memoryStore.list(candidate.projectId));
       updated = conflicts.length > 0 ? { ...rest, conflictWith: conflicts.map(conflict => conflict.memory.id) } : rest;
     }
     if (candidate.sensitivity === "secret" ||
       [updated.content, updated.reason, ...updated.tags].some(value => this.secretDetector.containsSecretInAnyCase(value))) {
       throw new OpenMembraneError({
-        code: "SECRET_CANDIDATE", message: "Edited repository proposals cannot contain detected secrets.",
+        code: "SECRET_CANDIDATE", message: "Edited proposals cannot contain detected secrets.",
         safeMessage: "This proposal contains detected secret material and cannot be saved.",
       });
     }
@@ -235,26 +262,11 @@ export class MemoryApprovalService {
       // Secret escalation is rejected above, so any other raised sensitivity is kept.
       if (sensitivityRank(check.sensitivity) > sensitivityRank(updated.sensitivity)) updated = { ...updated, sensitivity: check.sensitivity };
     }
-    await beforeSave?.();
-    await this.pendingCandidateStore.save(updated);
-    await this.auditLogStore.append({
-      id: createId("audit"), projectId, type: "candidate_updated", entityId: candidate.id, createdAt: updated.updatedAt,
-      details: { runId: input.runId, fields: Object.keys(input).filter(key => key !== "candidateId" && key !== "runId" && key !== "expectedUpdatedAt") },
-    });
     return updated;
   }
 
   async reject(projectId: string, candidateId: string, reason?: string): Promise<void> {
-    const candidate = await this.pendingCandidateStore.findById(projectId, candidateId);
-    if (!candidate) {
-      throw new OpenMembraneError({
-        code: "CANDIDATE_NOT_FOUND",
-        message: `Pending memory candidate ${candidateId} was not found.`,
-        safeMessage: "The pending memory candidate was not found.",
-        details: { candidateId }
-      });
-    }
-
+    const candidate = await this.pendingCandidate(projectId, candidateId);
     const fingerprint = sessionCandidateFingerprint(candidate);
     await this.auditLogStore.append({
       id: createId("audit"),
