@@ -1326,6 +1326,9 @@ export class GitHubTeamService {
     // An earlier attempt may have created the branch here without being able to push it.
     await this.runPublicationCommand(this.github.deleteLocalBranch(config.checkoutPath, config.repository.defaultBranch));
     await this.runPublicationCommand(this.github.checkoutOrphanBranch(config.checkoutPath, config.repository.defaultBranch));
+    // This commit goes to the default branch without a review, so it must contain nothing but the project file.
+    await this.runPublicationCommand(this.github.clearIndex(config.checkoutPath));
+    await this.runPublicationCommand(this.github.removeUntrackedOpenMembraneFiles(config.checkoutPath));
     const metadata = createProjectFile({ projectId: config.projectId, defaultBranch: config.repository.defaultBranch });
     await mkdir(dirname(config.checkoutPath), { recursive: true });
     await ensureRealDirectory(config.checkoutPath);

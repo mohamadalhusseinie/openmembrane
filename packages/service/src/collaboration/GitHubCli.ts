@@ -193,6 +193,11 @@ export class GitHubCli {
     return this.runCheckoutGit(checkoutPath, ["checkout", "--orphan", branch]);
   }
 
+  /** An orphan branch starts with everything that was staged before. */
+  clearIndex(checkoutPath: string): Promise<CommandResult> {
+    return this.runCheckoutGit(checkoutPath, ["read-tree", "--empty"]);
+  }
+
   fetchBranch(checkoutPath: string, branch: string): Promise<CommandResult> {
     return this.runCheckoutGit(
       checkoutPath,

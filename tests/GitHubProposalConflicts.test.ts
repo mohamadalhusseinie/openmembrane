@@ -429,6 +429,18 @@ describe("recovery of interrupted publications in a real repository", () => {
     expect(team.changedFiles(secondBranch)).toEqual([manifest, secondFile]);
   }, 120_000);
 
+  it("initializes the default branch with nothing but the project file", async () => {
+    const team = await setUp({ empty: true });
+    await mkdir(join(team.checkoutPath, ".openmembrane"), { recursive: true });
+    await writeFile(join(team.checkoutPath, ".openmembrane", "draft.json"), "{}", "utf8");
+    await writeFile(join(team.checkoutPath, "staged.txt"), "staged", "utf8");
+    execFileSync("git", ["-C", team.checkoutPath, "add", "--", "staged.txt"]);
+
+    await expect(team.service.publishAcceptedMemory(memory("mem_1", "Use signals."))).resolves.toMatchObject({ kind: "published" });
+
+    expect(team.onRemote("ls-tree", "-r", "--name-only", "main")).toBe(".openmembrane/project.json");
+  }, 120_000);
+
   it("publishes files that the user's own ignore rules match", async () => {
     const team = await setUp({ empty: true });
     await mkdir(join(team.checkoutPath, ".git", "info"), { recursive: true });

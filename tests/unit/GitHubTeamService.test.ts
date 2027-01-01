@@ -63,7 +63,7 @@ class ExpectedCommandRunner {
         return { exitCode: 1, stdout: "", stderr: "path does not exist" };
       }
       // By default, an open proposal already contains the default branch, and nothing is left to clean up.
-      if (command.executable === "git" && ["clean", "update-ref", "merge-base"].includes(command.args[2] ?? "")) return success();
+      if (command.executable === "git" && ["clean", "read-tree", "update-ref", "merge-base"].includes(command.args[2] ?? "")) return success();
       throw new Error(`Unexpected command: ${command.executable} ${command.args.join(" ")}`);
     }
     return result;
@@ -98,7 +98,7 @@ class InitialPublishThenUpdateRunner implements CommandRunner {
     if (command.executable === "git" && command.args.join("\u0000") === ["-C", this.checkoutPath, "checkout", "--force", "-B", proposalBranch, `origin/${proposalBranch}`].join("\u0000")) {
       return this.proposalBranchFetched ? success() : { exitCode: 1, stdout: "", stderr: "missing origin proposal branch" };
     }
-    if (command.executable === "git" && ["add", "clean", "merge-base"].includes(command.args[2] ?? "")) return success();
+    if (command.executable === "git" && ["add", "clean", "read-tree", "merge-base"].includes(command.args[2] ?? "")) return success();
     if (command.executable === "git" && command.args[2] === "commit") return success();
     if (command.executable === "git" && command.args[2] === "rev-parse") return proposalCommit();
     if (command.executable === "git" && command.args[2] === "push") {
