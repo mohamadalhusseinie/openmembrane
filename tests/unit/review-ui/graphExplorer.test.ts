@@ -233,8 +233,9 @@ describe("knowledge graph explorer helpers", () => {
     let text = "";
     const document: { activeElement: unknown; getElementById: (id: string) => unknown } = {
       activeElement: neighborButton,
-      getElementById: id => (id === "graph-inspector" ? inspector : { querySelectorAll: () => [] }),
+      getElementById: id => (id === "graph-inspector" ? inspector : id === "graph-selection-status" ? announcer : { querySelectorAll: () => [] }),
     };
+    const announcer = { textContent: "" };
     const inspector = {
       focus: vi.fn(() => { document.activeElement = inspector; }),
       contains: (element: unknown) => element === inspector,
@@ -250,7 +251,7 @@ describe("knowledge graph explorer helpers", () => {
       settle = () => outcome === "fails" ? reject(new Error("offline")) : resolve({ entity: {}, neighbors: [], edges: [] });
     });
     for (const name of ["renderGraph", "renderList", "frameGraph", "updateGraphStatus", "updateSelectionControls", "updateGraphListSelection", "renderInspector"]) context[name] = vi.fn();
-    const pending = runInContext("selectNode({ kind: 'memory', id: 'm1' }, 'inspector')", context);
+    const pending = runInContext("selectNode({ kind: 'memory', id: 'm1', label: 'decision', content: 'Use SQLite' }, 'inspector')", context);
     expect(document.activeElement).toBe(inspector);
     const elsewhere = {};
     if (outcome === "succeeds") document.activeElement = elsewhere;
@@ -258,6 +259,7 @@ describe("knowledge graph explorer helpers", () => {
     await pending;
     expect(document.activeElement).toBe(outcome === "succeeds" ? elsewhere : inspector);
     expect(inspector.focus).toHaveBeenCalledOnce();
+    expect(announcer.textContent).toBe(outcome === "succeeds" ? "Showing details for Use SQLite" : "Could not load node details: offline");
   });
 
   it.each(["succeeds", "fails"])("settles a load superseded by a relationship edit when the refresh %s", async outcome => {

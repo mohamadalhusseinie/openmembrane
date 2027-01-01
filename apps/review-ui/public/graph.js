@@ -1133,9 +1133,11 @@ async function selectNode(node, view) {
     });
     if (state.focused) frameGraph();
     updateGraphStatus();
+    getElement("graph-selection-status").textContent = `Showing details for ${(node.content || node.summary || node.label).slice(0, 120)}`;
   } catch (error) {
     if (detailRequestId !== state.detailRequestId || !state.selected || graphRefKey(state.selected) !== graphRefKey(node)) return;
     inspector.textContent = `Could not load node details: ${errorText(error)}`;
+    getElement("graph-selection-status").textContent = inspector.textContent;
     getElement("graph-focus").disabled = true;
   }
 }

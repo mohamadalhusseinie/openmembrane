@@ -192,7 +192,8 @@ Background controls become inert, Tab and Shift+Tab wrap inside (including
 from the programmatically focused workspace heading), and **Restore workspace**
 or Escape restores the previous focus. Escape in the filter panel closes that
 panel first. The exit remains reachable while scrolling. The drawing occupies
-the main stage; selection reveals a separately scrollable desktop inspector.
+the main stage; selection reveals a separately scrollable desktop inspector
+and announces the selected item, or a loading failure, to screen readers.
 On narrow screens details follow the drawing and have their own bounded scroll
 region. Full item content and review actions come first; technical metadata
 and relationship-editing tools remain available through disclosures. Connected
