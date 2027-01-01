@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { createId, nowIso } from "@openmembrane/shared";
 import { OpenMembraneError } from "../errors/OpenMembraneError";
 import type { AuditEvent, AuditLogStore, MemoryStore } from "../types/Storage";
-import type { ConflictResult } from "./ConflictDetector";
+import type { ConflictKind, ConflictResult } from "./ConflictDetector";
 
 /** Deferring is no resolution: an undecided candidate stays pending and the saved memory stays in use. */
 export const conflictResolutions = ["keep_existing", "replace_existing", "merge", "keep_both"] as const;
@@ -23,6 +23,20 @@ export function assertConflictToken(provided: string, current: string | undefine
     code: "VALIDATION_ERROR",
     message: "The conflict changed since it was loaded, so nothing was changed. Load it again before deciding.",
   });
+}
+
+/** Memories that earlier decisions replace, with the recorded kind. One that is still active was missed by an interruption. */
+export function recordedReplacements(events: readonly AuditEvent[], decidedFor: (event: AuditEvent) => boolean): Map<string, ConflictKind> {
+  const replaced = new Map<string, ConflictKind>();
+  for (const event of events) {
+    const { type, details } = event;
+    if (type !== "conflict_resolved" || !Array.isArray(details?.conflicts) || !decidedFor(event)) continue;
+    for (const { memoryId, kind } of details.conflicts as Array<{ memoryId: string; kind: ConflictKind }>) {
+      if (details.resolution === "keep_both") replaced.delete(memoryId);
+      else replaced.set(memoryId, kind);
+    }
+  }
+  return replaced;
 }
 
 /** The event comes first, because a retry skips a memory that is no longer active and would never add a missing one. */

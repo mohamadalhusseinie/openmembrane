@@ -2,7 +2,7 @@ import { createId, nowIso } from "@openmembrane/shared";
 import { MemoryClassifier } from "../classification/MemoryClassifier";
 import { Deduplicator, normalizeMemoryContent, sessionCandidateFingerprint } from "../deduplication/Deduplicator";
 import { ConflictDetector, type ConflictResult } from "../deduplication/ConflictDetector";
-import { supersedeReplaced } from "../deduplication/conflictResolution";
+import { recordedReplacements, supersedeReplaced } from "../deduplication/conflictResolution";
 import { OpenMembraneError } from "../errors/OpenMembraneError";
 import { SecretDetector } from "../filtering/SecretDetector";
 import { PolicyEngine } from "../policy/PolicyEngine";
@@ -82,10 +82,19 @@ export class MemoryApprovalService {
 
   /** Active memories the candidate contradicts now, which can differ from those recorded when it was queued. */
   async liveConflicts(candidate: MemoryCandidate, memories?: readonly MemoryEntry[]): Promise<ConflictResult[]> {
-    // A merge that stopped halfway has already saved the candidate's own memory.
+    // A decision that stopped halfway has already saved the candidate's own memory.
     const ownId = memoryIdForCandidate(candidate.id);
-    return new ConflictDetector().findConflicts(candidate, (memories ?? await this.memoryStore.list(candidate.projectId))
-      .filter((memory) => memory.status === "active" && memory.id !== ownId));
+    const others = (memories ?? await this.memoryStore.list(candidate.projectId))
+      .filter((memory) => memory.status === "active" && memory.id !== ownId);
+    const conflicts = new ConflictDetector().findConflicts(candidate, others);
+    // Merged text no longer contradicts the memories it replaces, so an interrupted merge is recognized by its record.
+    const unseen = others.filter(({ id }) => candidate.conflictWith?.includes(id) && !conflicts.some(({ memory }) => memory.id === id));
+    if (unseen.length === 0) return conflicts;
+    const replaced = recordedReplacements(await this.auditLogStore.list(candidate.projectId), ({ details }) => details?.candidateId === candidate.id);
+    return [...conflicts, ...unseen.flatMap((memory) => {
+      const kind = replaced.get(memory.id);
+      return kind === undefined ? [] : [{ memory, kind }];
+    })];
   }
 
   async pendingCandidate(projectId: string, candidateId: string): Promise<MemoryCandidate> {
@@ -154,7 +163,9 @@ export class MemoryApprovalService {
       }
     }, options.stage !== undefined);
     if (options.stage === undefined) {
-      for (const conflictId of replaces) {
+      // An interrupted attempt may have saved the candidate's own memory, which the reused one now replaces.
+      const retired = decided && duplicate !== undefined && duplicate.id !== ownId ? [...replaces, ownId] : replaces;
+      for (const conflictId of retired) {
         const conflict = await this.memoryStore.findById(projectId, conflictId);
         if (!conflict || conflict.status !== "active") continue;
         await supersedeReplaced(this.memoryStore, this.auditLogStore, projectId, conflictId, memory.id);

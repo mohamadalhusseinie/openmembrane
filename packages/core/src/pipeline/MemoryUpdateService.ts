@@ -1,6 +1,7 @@
 import { createId, nowIso } from "@openmembrane/shared";
 import { ConflictDetector, type ConflictResult } from "../deduplication/ConflictDetector";
-import { assertConflictToken, conflictResolvedEvent, conflictToken, supersedeReplaced } from "../deduplication/conflictResolution";
+import { normalizeMemoryContent } from "../deduplication/Deduplicator";
+import { assertConflictToken, conflictResolvedEvent, conflictToken, recordedReplacements, supersedeReplaced } from "../deduplication/conflictResolution";
 import { OpenMembraneError } from "../errors/OpenMembraneError";
 import { SecretDetector } from "../filtering/SecretDetector";
 import { PolicyEngine } from "../policy/PolicyEngine";
@@ -28,7 +29,7 @@ export interface MemoryUpdatePreview {
   existing: MemoryEntry;
   updated: MemoryEntry;
   previousSnapshot: Record<string, unknown>;
-  /** Conflicts with other active memories that the edit introduces, and those of an unfinished replacement. */
+  /** Conflicts with other active memories that the edit introduces or whose text it changes, and those of an unfinished replacement. */
   conflicts: ConflictResult[];
   conflictToken?: string;
 }
@@ -74,18 +75,6 @@ export class MemoryUpdateService {
     }
 
     return updated;
-  }
-
-  /** Memories that an earlier decision for this memory replaces. One that is still active was missed by an interruption. */
-  private async unfinishedReplacements(projectId: string, memoryId: string): Promise<string[]> {
-    const replaced = new Map<string, boolean>();
-    for (const { type, entityId, details } of await this.auditLogStore.list(projectId)) {
-      if (type !== "conflict_resolved" || entityId !== memoryId || !Array.isArray(details?.conflicts)) continue;
-      for (const conflict of details.conflicts as Array<{ memoryId: string }>) {
-        replaced.set(conflict.memoryId, details.resolution !== "keep_both");
-      }
-    }
-    return [...replaced].filter(([, value]) => value).map(([id]) => id);
   }
 
   async recordResolution(
@@ -216,12 +205,13 @@ export class MemoryUpdateService {
       updatedAt: now
     };
 
-    // Only what this edit introduces needs a decision; a conflict that was there before would block every edit.
+    // A conflict that was there before was accepted for the text it has now. Other edits must not ask about it again.
     const others = (await this.memoryStore.list(projectId)).filter((memory) => memory.status === "active" && memory.id !== memoryId);
     const detector = new ConflictDetector();
     const key = ({ memory, kind }: ConflictResult): string => `${memory.id}:${kind}`;
-    const known = new Set(detector.findConflicts(existing, others).map(key));
-    const unfinished = new Set(known.size === 0 ? [] : await this.unfinishedReplacements(projectId, memoryId));
+    const before = detector.findConflicts(existing, others);
+    const known = new Set(normalizeMemoryContent(existing.content) === normalizeMemoryContent(updated.content) ? before.map(key) : []);
+    const unfinished = before.length === 0 ? new Map() : recordedReplacements(await this.auditLogStore.list(projectId), ({ entityId }) => entityId === memoryId);
     const conflicts = detector.findConflicts(updated, others)
       .filter((conflict) => unfinished.has(conflict.memory.id) || !known.has(key(conflict)));
     return {

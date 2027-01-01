@@ -449,7 +449,7 @@ memory stays active meanwhile.
 | `merge` | Saved with the supplied `content` | Superseded |
 | `keep_both` | Saved | Unchanged |
 
-If an earlier `replace_existing` or `keep_both` decision saved the candidate but could
+If an earlier decision saved the candidate but could
 not finish, `keep_existing` is refused: repeat the earlier decision, then edit or
 remove the saved memory if needed.
 
@@ -472,9 +472,12 @@ pending and listed.
   original proposal as handled: processing the same session again does not bring
   it back after a merge.
 
-Editing a saved memory (`updateMemory`) runs the same check, but only for
-contradictions that the edit introduces, or that an interrupted replacement left
-behind. Such an edit is refused with
+If a merge is interrupted, the candidate stays pending with the merged text, and
+stays listed until every memory it replaces is superseded.
+
+Editing a saved memory (`updateMemory`) runs the same check. Contradictions that
+were there before are asked about again only if the edit changes the text, or if
+an interrupted replacement left them behind. Such an edit is refused with
 `MEMORY_CONFLICT` unless it carries `replace_existing` or `keep_both` with the
 token from `previewMemoryUpdate`. To keep the other memory, do not save the edit;
 to merge, save different content.

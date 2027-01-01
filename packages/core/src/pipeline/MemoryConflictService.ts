@@ -91,7 +91,10 @@ export class MemoryConflictService {
     return approvalService.accept(accepted, replaces, {
       beforeSave: async (memoryId) => {
         await record(memoryId);
-        if (input.resolution === "merge") await options.beforeChange?.();
+        if (input.resolution !== "merge") return;
+        await options.beforeChange?.();
+        // If anything after this fails, the merged text stays pending with its sensitivity, never the text that it replaced.
+        await this.options.pendingCandidateStore.save(accepted);
       },
       ...(options.beforeChange === undefined || input.resolution === "merge" ? {} : { beforeReuse: options.beforeChange }),
       ...(options.stage === undefined ? {} : { stage: options.stage }),
@@ -115,10 +118,9 @@ export class MemoryConflictService {
         details: { candidateId: candidate.id },
       });
     }
-    // The merged text can repeat what a confidential memory says, also one that an interrupted merge has already retired.
-    const saved = await this.options.memoryStore.findById(candidate.projectId, memoryIdForCandidate(candidate.id));
-    const sensitivity = [...conflicts.map(({ memory }) => memory.sensitivity), ...(saved === undefined ? [] : [saved.sensitivity])]
+    // The merged text can repeat what a confidential memory says.
+    const sensitivity = conflicts.map(({ memory }) => memory.sensitivity)
       .reduce<MemoryCandidate["sensitivity"]>((highest, value) => sensitivityRank(value) > sensitivityRank(highest) ? value : highest, merged.sensitivity);
-    return { ...merged, sensitivity };
+    return { ...merged, sensitivity, conflictWith: [...replaced] };
   }
 }
