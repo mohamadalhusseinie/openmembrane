@@ -1,5 +1,6 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import { trace } from "@opentelemetry/api";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createAdvisoryReviewEvaluator, defaultKnowledgeGateEvaluators, evaluateKnowledgeGate, MockInvariantReviewer
@@ -434,6 +435,24 @@ describe("invariant reviewer adapters", () => {
     await send();
     expect(mock).toHaveBeenCalledOnce();
     for (const spy of output) expect(spy).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["reviewer", () => new AnthropicInvariantReviewer(config).review(request, { signal })],
+    ["extractor", () => new AnthropicMemoryExtractor({ provider: "anthropic", enabled: true, ...config }).extract(session)]
+  ])("keeps the Anthropic %s SDK from tracing provider traffic", async (_name, send) => {
+    vi.stubEnv("ANTHROPIC_OPEN_TELEMETRY", "true");
+    vi.stubEnv("ANTHROPIC_OPEN_TELEMETRY_TRACES_CONTENT_MODE", "content");
+    const provider = { getTracer: vi.fn(() => { throw new Error("The SDK asked for a tracer."); }) };
+    trace.setGlobalTracerProvider(provider);
+    try {
+      const mock = stubFetch(anthropic);
+      await send();
+      expect(mock).toHaveBeenCalledOnce();
+      expect(provider.getTracer).not.toHaveBeenCalled();
+    } finally {
+      trace.disable();
+    }
   });
 
   it.each([

@@ -18,6 +18,8 @@ export class AnthropicInvariantReviewer implements InvariantReviewer {
       baseURL: config.baseUrl ?? "https://api.anthropic.com",
       // ANTHROPIC_LOG=debug would otherwise print the diff and the response.
       logLevel: "off",
+      // The SDK can otherwise copy prompts and responses into the host's trace spans.
+      openTelemetry: false,
       // Consent covers this endpoint only, not one it redirects to.
       fetchOptions: { redirect: "error" }
     });

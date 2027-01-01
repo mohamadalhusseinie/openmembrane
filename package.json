@@ -24,6 +24,7 @@
     "@changesets/cli": "^2.31.0",
     "@opencode-ai/plugin": "1.19.6",
     "@opencode-ai/sdk": "1.19.6",
+    "@opentelemetry/api": "^1.10.0",
     "@types/node": "^22.15.3",
     "tsup": "^8.5.1",
     "tsx": "^4.23.18",

@@ -19,7 +19,13 @@ for (const directory of [home, install, project]) mkdirSync(directory);
 
 const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(OPENMEMBRANE_|npm_)/i.test(name)));
 const userEnv = { ...env, HOME: home, USERPROFILE: home };
-const npm = (args, cwd) => execFileSync("npm", args, { cwd, env, encoding: "utf8", shell: process.platform === "win32" });
+// On Linux this takes precedence over the home directory and would reach the user's own daemon.
+delete userEnv.XDG_RUNTIME_DIR;
+// npm is a batch file on Windows; running it needs a shell, which would split paths that contain spaces.
+const npmCli = join(dirname(process.execPath), "node_modules/npm/bin/npm-cli.js");
+const npm = (args, cwd) => process.platform === "win32"
+  ? execFileSync(process.execPath, [npmCli, ...args], { cwd, env, encoding: "utf8" })
+  : execFileSync("npm", args, { cwd, env, encoding: "utf8" });
 const entry = join(install, "node_modules/openmembrane/dist/index.js");
 const run = (...args) => execFileSync(process.execPath, [entry, ...args], { cwd: project, env: userEnv, encoding: "utf8", timeout: 60_000 });
 
