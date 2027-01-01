@@ -1,6 +1,6 @@
 import type { ConflictResult } from "../deduplication/ConflictDetector";
 import { sessionCandidateFingerprint } from "../deduplication/Deduplicator";
-import { assertConflictToken, conflictResolvedEvent, conflictToken, type ConflictResolution } from "../deduplication/conflictResolution";
+import { assertConflictToken, conflictResolvedEvent, conflictToken, memoryVersion, type ConflictResolution } from "../deduplication/conflictResolution";
 import { OpenMembraneError } from "../errors/OpenMembraneError";
 import { sensitivityRank, type MemoryCandidate } from "../types/MemoryCandidate";
 import type { MemoryEntry, StageMemory } from "../types/MemoryEntry";
@@ -102,9 +102,7 @@ export class MemoryConflictService {
 
   private async describe(candidate: MemoryCandidate, memories?: readonly MemoryEntry[]): Promise<MemoryConflict> {
     const conflicts = await this.options.approvalService.liveConflicts(candidate, memories);
-    return { candidate, conflicts, conflictToken: conflictToken([
-      candidate.id, candidate.updatedAt, candidate.content, candidate.type, candidate.scope, candidate.sensitivity,
-    ], conflicts) };
+    return { candidate, conflicts, conflictToken: conflictToken(memoryVersion(candidate), conflicts) };
   }
 
   private async merge(candidate: MemoryCandidate, conflicts: readonly ConflictResult[], content: string): Promise<MemoryCandidate> {

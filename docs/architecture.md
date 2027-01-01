@@ -475,7 +475,7 @@ pending and listed.
 If a merge is interrupted, the candidate stays pending with the merged text, and
 stays listed until every memory it replaces is superseded, also if the candidate
 is edited meanwhile. If the memory that an interrupted decision saved was edited
-since, that edit wins: repeating the decision is refused with `MEMORY_CONFLICT`.
+or superseded since, that change wins: repeating the decision is refused with `MEMORY_CONFLICT`.
 Edit or supersede the saved memories directly, then reject the candidate.
 
 Editing a saved memory (`updateMemory`) runs the same check. Contradictions that

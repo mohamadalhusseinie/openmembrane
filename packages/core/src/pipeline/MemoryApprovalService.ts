@@ -109,16 +109,19 @@ export class MemoryApprovalService {
   }
 
   /**
-   * The memory that an interrupted decision already saved for this candidate. Repeating the decision overwrites or retires it,
-   * so it is refused once someone has edited that memory.
+   * The active memory that an interrupted decision already saved for this candidate. Repeating the decision overwrites or
+   * retires it, so that is refused once the memory was edited, or superseded if saving it again would bring it back.
    */
-  async alreadySaved(candidate: MemoryCandidate): Promise<MemoryEntry | undefined> {
+  async alreadySaved(candidate: MemoryCandidate, savesAgain = false): Promise<MemoryEntry | undefined> {
     const saved = await this.memoryStore.findById(candidate.projectId, memoryIdForCandidate(candidate.id));
-    if (saved?.status !== "active") return undefined;
-    if (saved.updatedAt === saved.approvedAt) return saved;
+    if (saved === undefined || (saved.status === "superseded" && !savesAgain)) return undefined;
+    const changed = saved.status === "active" ? "memory_updated" : "memory_superseded";
+    if (!(await this.auditLogStore.list(candidate.projectId)).some(({ type, entityId }) => type === changed && entityId === saved.id)) {
+      return saved.status === "active" ? saved : undefined;
+    }
     throw new OpenMembraneError({
       code: "MEMORY_CONFLICT",
-      message: "An interrupted decision already saved this candidate, and the saved memory was edited since, so nothing was changed. " +
+      message: "An interrupted decision already saved this candidate, and the saved memory was edited or superseded since, so nothing was changed. " +
         "Edit or supersede the saved memories directly, then reject the candidate.",
       details: { candidateId: candidate.id, memoryId: saved.id },
     });
@@ -145,8 +148,6 @@ export class MemoryApprovalService {
       });
     }
 
-    // With a review, the version in use stays as it is until the pull request is merged.
-    const alreadySaved = options.stage === undefined ? await this.alreadySaved(candidate) : undefined;
     const detector = new ConflictDetector();
     const decided = options.beforeSave !== undefined;
     // A duplicate is not staged, which would lose the replacements that the reviewer must see.
@@ -160,6 +161,8 @@ export class MemoryApprovalService {
     const fingerprint = sessionCandidateFingerprint(candidate);
     const approvedAt = nowIso();
     const ownId = memoryIdForCandidate(candidateId);
+    // With a review, the version in use stays as it is until the pull request is merged.
+    const alreadySaved = options.stage === undefined ? await this.alreadySaved(candidate, duplicate === undefined) : undefined;
     await options.beforeSave?.(duplicate?.id ?? ownId);
     if (duplicate !== undefined && duplicate.id !== ownId) await options.beforeReuse?.();
     const memory = duplicate ?? await saveAcceptedMemory(

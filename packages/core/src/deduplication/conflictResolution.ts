@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { createId, nowIso } from "@openmembrane/shared";
 import { OpenMembraneError } from "../errors/OpenMembraneError";
+import type { MemoryCandidate } from "../types/MemoryCandidate";
 import type { MemoryEntry } from "../types/MemoryEntry";
 import type { AuditEvent, AuditLogStore, MemoryStore } from "../types/Storage";
 import type { ConflictKind, ConflictResult } from "./ConflictDetector";
@@ -10,7 +11,7 @@ export const conflictResolutions = ["keep_existing", "replace_existing", "merge"
 export type ConflictResolution = (typeof conflictResolutions)[number];
 
 /** Everything that a reviewer can change. A shared memory can change without a new `updatedAt`. */
-export function memoryVersion(memory: MemoryEntry): readonly unknown[] {
+export function memoryVersion(memory: MemoryEntry | MemoryCandidate): readonly unknown[] {
   return [
     memory.id, memory.updatedAt, memory.content, memory.type, memory.scope, memory.sensitivity,
     memory.confidence, memory.reason, memory.tags,
@@ -40,8 +41,8 @@ export function recordedReplacements(events: readonly AuditEvent[], decidedFor: 
     const { type, details } = event;
     if (type !== "conflict_resolved" || !Array.isArray(details?.conflicts) || !decidedFor(event)) continue;
     for (const { memoryId, kind } of details.conflicts as Array<{ memoryId: string; kind: ConflictKind }>) {
-      if (details.resolution === "keep_both") replaced.delete(memoryId);
-      else replaced.set(memoryId, kind);
+      if (details.resolution === "replace_existing" || details.resolution === "merge") replaced.set(memoryId, kind);
+      else replaced.delete(memoryId);
     }
   }
   return replaced;
