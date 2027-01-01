@@ -329,7 +329,7 @@ describe("knowledge graph explorer helpers", () => {
     expect(context.setStatus).toHaveBeenLastCalledWith(expect.stringContaining(outcome === "fails" ? "could not refresh: offline" : "Manual relationship saved"), outcome === "fails" ? "error" : "success");
   });
 
-  it("fits the hidden 2D view when the drawing changes in 3D, but not when only centering", async () => {
+  it("fits the hidden 2D view when the drawing changes in 3D, but not when only moving the camera", async () => {
     const source = await readFile(new URL("../../../apps/review-ui/public/graph.js", import.meta.url), "utf8");
     const context = createContext({ URLSearchParams, createGraphTransition, graph2DFrame });
     runInContext(source.replace(/^import .*;\r?\n/gm, "").replace(/^export /gm, ""), context);
@@ -341,8 +341,15 @@ describe("knowledge graph explorer helpers", () => {
       frameGraph(true);
     `, context);
     expect(runInContext("state.panX", context)).toBe(9000);
-    runInContext("frameGraph()", context);
+    const controls = new Map<string, () => void>();
+    context.document = { getElementById: (id: string) => ({ addEventListener: (type: string, listener: () => void) => controls.set(`${id}:${type}`, listener) }) };
+    context.window = { addEventListener: vi.fn() };
+    runInContext("setupPanAndZoom()", context);
+    controls.get("graph-reset-view:click")!();
     expect(context.renderer.resetView).toHaveBeenCalledExactlyOnceWith(true);
+    expect(runInContext("state.panX", context)).toBe(9000);
+    runInContext("frameGraph()", context);
+    expect(context.renderer.resetView).toHaveBeenCalledTimes(2);
     const expected = graph2DFrame([{ x: 400, y: 300 }, { x: 600, y: 400 }]);
     expect(runInContext("({ zoom: state.zoom, panX: state.panX, panY: state.panY })", context)).toEqual(expected);
   });
@@ -351,7 +358,7 @@ describe("knowledge graph explorer helpers", () => {
     const source = await readFile(new URL("../../../apps/review-ui/public/graph.js", import.meta.url), "utf8");
     const context = createContext({ URLSearchParams, createGraphTransition, graph2DFrame });
     runInContext(source.replace(/^import .*;\r?\n/gm, "").replace(/^export /gm, ""), context);
-    const node = { kind: "memory", id: "m1" };
+    const node = { kind: "memory", id: "m1", label: "Storage" };
     const body = {};
     const makeRow = () => {
       const row = { dataset: node, focus: () => { document.activeElement = row; } };
@@ -373,10 +380,11 @@ describe("knowledge graph explorer helpers", () => {
     let settle!: (value: unknown) => void;
     context.apiRequest = () => new Promise(resolve => { settle = resolve; });
     runInContext("state.focused = true", context);
-    const selection = runInContext("selectNode({ kind: 'memory', id: 'm1' }, 'list')", context);
+    const selection = runInContext("selectNode({ kind: 'memory', id: 'm1', label: 'Storage' }, 'list')", context);
     runInContext("keepFocus(renderList)", context);
     settle({ entity: node, neighbors: [], edges: [] });
     await selection;
+    expect(context.renderInspector).toHaveBeenCalledOnce();
     expect(document.activeElement).toBe(row);
   });
 

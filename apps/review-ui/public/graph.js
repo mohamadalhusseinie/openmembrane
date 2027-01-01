@@ -1317,6 +1317,10 @@ function setupPanAndZoom() {
     zoom2D(1 / 1.2);
   });
   getElement("graph-reset-view").addEventListener("click", () => {
+    if (state.renderMode === "3d" && state.graph3d) {
+      state.graph3d.resetView(true);
+      return;
+    }
     frameGraph();
   });
 }
