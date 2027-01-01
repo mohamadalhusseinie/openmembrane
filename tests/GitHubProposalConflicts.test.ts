@@ -319,6 +319,24 @@ describe("conflicts between open memory pull requests", () => {
     expect(team.onRemote("rev-parse", secondBranch)).toBe(reviewCommit);
   }, 120_000);
 
+  it("keeps another memory's manifest entry that a reviewer changed", async () => {
+    const team = await setUp();
+    await team.service.publishAcceptedMemory(memory("mem_1", "Use signals."));
+    team.squashMerge(1);
+    await team.retrieve();
+    await team.service.publishAcceptedMemory(memory("mem_2", "Use stores."));
+    await team.service.publishAcceptedMemory(memory("mem_3", "Use effects."));
+    const proposed = team.read(secondBranch, manifest);
+    const memories = proposed.memories.map((item: { id: string }) => item.id === "mem_1" ? { ...item, contentHash: "0".repeat(64) } : item);
+    const reviewCommit = await team.commitAsReviewer(secondBranch, { [manifest]: JSON.stringify({ ...proposed, memories }, null, 2) + "\n" });
+    team.squashMerge(3);
+    expect(team.mergeable(secondBranch)).toBe(false);
+
+    await team.retrieve();
+
+    expect(team.onRemote("rev-parse", secondBranch)).toBe(reviewCommit);
+  }, 120_000);
+
   it("does not recreate a branch that was deleted while the conflict was resolved", async () => {
     const team = await setUp();
     await team.service.publishAcceptedMemory(memory("mem_1", "Use signals."));

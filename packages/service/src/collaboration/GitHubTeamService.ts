@@ -713,7 +713,7 @@ export class GitHubTeamService {
     if (proposed!.some((path) => path !== manifestFilePath && !ownPaths.has(path)) || shared!.some((path) => ownPaths.has(path))) return "blocked";
     // The manifest decides which memories are active, so either side can also add or remove one there without touching its file.
     const [before, after, current] = await Promise.all([mergeBase, head, base].map((revision) => this.manifestHashes(config, revision)));
-    const changedOther = [...before!.keys(), ...after!.keys()].some((id) => !ownIds.has(id) && before!.has(id) !== after!.has(id));
+    const changedOther = [...before!.keys(), ...after!.keys()].some((id) => !ownIds.has(id) && before!.get(id) !== after!.get(id));
     const changedOnDefaultBranch = [...ownIds].some((id) => before!.get(id) !== current!.get(id));
     const removedIds = [...ownIds].filter((id) => id !== proposal.memory.id || proposal.operation === "remove");
     const files = await Promise.all(removedIds.map((id) => this.github.showFile(checkoutPath, head, memoryFilePath(id))));
