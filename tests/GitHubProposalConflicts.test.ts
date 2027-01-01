@@ -61,7 +61,7 @@ async function setUp(options: { empty?: boolean } = {}) {
       return false;
     }
   };
-  const state = { failPushes: 0, failViews: 0, failEdits: 0, losePushAnswers: 0, now: Date.parse(startedAt), beforePush: undefined as (() => void) | undefined };
+  const state = { failPushes: 0, failViews: 0, failLists: 0, failEdits: 0, losePushAnswers: 0, now: Date.parse(startedAt), beforePush: undefined as (() => void) | undefined };
   const pullRequests: { branch: string; body: string; mergeCommit?: string; closed?: true }[] = [];
   const mergeable = (branch: string): boolean => succeeds("merge-tree", "--write-tree", "main", branch);
   const github = new GitHubCli({
@@ -89,6 +89,10 @@ async function setUp(options: { empty?: boolean } = {}) {
       }
       if (args[0] === "api") return ok("octocat\n");
       if (args[1] === "list") {
+        if (state.failLists > 0) {
+          state.failLists -= 1;
+          return failed;
+        }
         const head = args[args.indexOf("--head") + 1];
         return ok(JSON.stringify(pullRequests.flatMap(({ branch, body, mergeCommit, closed }, index) =>
           branch !== head || (args.includes("open") && (closed || mergeCommit !== undefined)) ? []
@@ -431,15 +435,48 @@ describe("conflicts between open memory pull requests", () => {
     expect(team.read(secondBranch, manifest).memories).toContainEqual({ id: "mem_1", contentHash: sharedMemoryContentHash(file) });
   }, 120_000);
 
-  it("does not overwrite a reviewer's change of another memory", async () => {
+  it("repeats a failed description without another push even if GitHub cannot list the pull request", async () => {
+    const team = await setUp();
+    await team.service.publishAcceptedMemory(memory("mem_1", "Use signals."));
+    team.state.failEdits = 1;
+    team.state.failLists = 1;
+    await team.service.updateProposal(memory("mem_1", "Use signals."), memory("mem_1", "Use computed signals."));
+    const branch = team.pullRequests[0]!.branch;
+    const reviewed = await team.commitAsReviewer(branch, { "NOTES.md": "Please discuss." });
+    team.state.failLists = 0;
+    team.state.now += 24 * 60 * 60_000;
+    await team.retrieve();
+
+    expect(team.state.failEdits).toBe(0);
+    expect(team.onRemote("rev-parse", branch)).toBe(reviewed);
+    expect((await team.collaborationStore.getProposal("project-a", "mem_1"))?.state).toBe("proposed");
+  }, 120_000);
+
+  it("restores a memory that only an earlier version of the pull request removed", async () => {
+    const team = await setUp();
+    await team.service.publishAcceptedMemory(memory("mem_1", "Use signals."));
+    team.squashMerge(1);
+    await team.retrieve();
+    await team.service.publishAcceptedMemory(memory("mem_2", "Use stores."), ["mem_1"]);
+    await team.service.updateProposal(memory("mem_2", "Use stores."), memory("mem_2", "Use one store."), []);
+
+    expect(team.read(secondBranch, firstFile)).toMatchObject({ content: "Use signals." });
+    expect(team.read(secondBranch, manifest).memories).toHaveLength(2);
+  }, 120_000);
+
+  it.each(["changed", "deleted", "unlisted"] as const)("does not overwrite another memory that a reviewer %s", async (change) => {
     const team = await setUp();
     await team.service.publishAcceptedMemory(memory("mem_1", "Use signals."));
     team.squashMerge(1);
     await team.retrieve();
     await team.service.publishAcceptedMemory(memory("mem_2", "Use stores."));
+    const list = team.read(secondBranch, manifest);
+    const unlisted = { [manifest]: JSON.stringify({ ...list, memories: list.memories.filter(({ id }: { id: string }) => id !== "mem_1") }, null, 2) };
     const reviewed = await team.commitAsReviewer(secondBranch, {
-      [firstFile]: JSON.stringify({ ...team.read(secondBranch, firstFile), content: "Use signals in new code." }),
-    });
+      changed: { [firstFile]: JSON.stringify({ ...team.read(secondBranch, firstFile), content: "Use signals in new code." }) },
+      deleted: { [firstFile]: undefined, ...unlisted },
+      unlisted,
+    }[change]);
 
     await expect(team.service.updateProposal(memory("mem_2", "Use stores."), memory("mem_2", "Use one store.")))
       .resolves.toMatchObject({ kind: "retry_scheduled" });

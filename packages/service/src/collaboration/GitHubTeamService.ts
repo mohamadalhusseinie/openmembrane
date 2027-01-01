@@ -724,7 +724,7 @@ export class GitHubTeamService {
       const { baseHashes: _checked, baseShared: _shared, ...content } = proposal;
       await this.writeProposalFiles(config, { ...content, memory: proposed ?? proposal.memory });
       await this.runPublicationCommand(this.github.addOpenMembraneFiles(checkoutPath));
-      await this.runPublicationCommand(this.github.commit(checkoutPath, `memory: resolve conflict of ${proposal.memory.id}`));
+      await this.runPublicationCommand(this.github.commit(checkoutPath, resolveCommitSubject(proposal.memory.id)));
       await this.runPublicationCommand(this.github.pushBranchFrom(checkoutPath, review.branch, reviewedCommit));
       await this.appendEvent(config.projectId, proposal.memory.id, "review_updated", { reviewUrl: review.url });
       return undefined;
@@ -1174,10 +1174,10 @@ export class GitHubTeamService {
         proposal = withoutRemovals(proposal, skippedRemovals);
         await this.recordSyncProblem(projectId, removalsSkipped(skippedRemovals), "publish_github_memory");
       }
-      await this.writeProposalFiles(config, proposal);
+      await this.writeProposalFiles(config, existingReview === undefined ? proposal : { ...proposal, review: existingReview });
       await this.runPublicationCommand(this.github.addOpenMembraneFiles(config.checkoutPath));
       // If only the answer to an earlier push was lost, the branch already has these files.
-      await this.runPublicationCommand(this.github.commit(config.checkoutPath, `memory: ${action} ${memoryId}`, { allowEmpty: true }));
+      await this.runPublicationCommand(this.github.commit(config.checkoutPath, proposalCommitSubject(action, memoryId), { allowEmpty: true }));
       const commit = parseCommit(await this.github.headCommit(config.checkoutPath));
       if (commit === undefined) throw new Error("The proposal commit could not be read.");
       proposal = { ...proposal, retry: { ...proposal.retry, commits: [...proposal.retry.commits ?? [], commit] } };
@@ -1224,16 +1224,16 @@ export class GitHubTeamService {
         await this.recordSyncProblem(projectId, sharedVersionRemoved, "publish_github_memory");
         return { kind: "rejected", code: "GITHUB_PROPOSAL_REJECTED", message: sharedVersionRemoved.message };
       }
+      // Pushing again could overwrite what reviewers change meanwhile, so only the description is repeated.
+      if (pushed && existingReview !== undefined) {
+        return this.schedulePublicationRetry({
+          ...proposal, review: existingReview, retry: { ...proposal.retry, descriptionPending: true },
+        }, timestamp, publicationFailed);
+      }
       const openReview = await this.findExistingPullRequest(config, branch, memoryId);
       const review = openReview ?? existingReview;
       // Until the push succeeds, an open pull request still shows reviewers the previous content.
       if (openReview !== undefined && pushed) {
-        // Reviewers must still learn that a memory stays which the previous version removed.
-        if (isUpdate && proposal.skippedRemovalIds !== undefined) {
-          return this.schedulePublicationRetry({
-            ...proposal, review: openReview, retry: { ...proposal.retry, descriptionPending: true },
-          }, timestamp, publicationFailed);
-        }
         const recovered: CollaborationProposal = {
           ...proposal,
           state: "proposed",
@@ -1243,7 +1243,7 @@ export class GitHubTeamService {
         };
         try {
             await this.collaborationStore.saveProposal(recovered);
-            await this.appendEvent(projectId, memoryId, isUpdate ? "review_updated" : "review_created", { reviewUrl: openReview.url });
+            await this.appendEvent(projectId, memoryId, "review_created", { reviewUrl: openReview.url });
             return { kind: "published", proposal: recovered };
         } catch {
           // Retry state below remains the durable fallback if recovery cannot be persisted.
@@ -1427,43 +1427,49 @@ export class GitHubTeamService {
 
   /**
    * Shared memories whose file on the proposal branch is missing or older than the one on the default branch, for example
-   * because an earlier version of this proposal removed the memory. The manifest describes the default branch's version.
+   * because an earlier version of this proposal removed the memory. Blocks if a reviewer changed or removed one of them.
    */
   private async outdatedFiles(
     config: CollaborationProjectConfig,
-    { review, removalMemoryIds = [], skippedRemovalIds = [] }: CollaborationProposal,
+    { memory, review }: CollaborationProposal,
     shared: readonly SharedMemoryEntry[],
   ): Promise<SharedMemoryEntry[]> {
-    const contentHash = (path: string, content: string): string | undefined => {
-      const memory = validateMemoryFiles([{ path, content }], config.projectId).valid[0];
-      return memory === undefined ? undefined : sharedMemoryContentHash(memory);
+    const assertOwnChange = async (path: string, text?: string): Promise<void> => {
+      if (review === undefined) return;
+      const result = await this.github.lastChangeSubject(config.checkoutPath, config.repository.defaultBranch, path, text);
+      if (!succeeded(result)) throw new Error("The history of the proposal branch could not be read.");
+      const subject = result.stdout.trim();
+      if (subject !== "" && !proposalCommitSubjects(memory.id).includes(subject)) throw new PublicationBlockedError(proposalConflict(review));
     };
     const present = new Set(await readdir(join(config.checkoutPath, ".openmembrane", "memories")));
-    const writtenHere = new Set([...removalMemoryIds, ...skippedRemovalIds]);
+    const listed = await this.listedOnBranch(config);
     const outdated: SharedMemoryEntry[] = [];
-    let mergeBase: string | undefined;
     for (const entry of shared) {
       const path = memoryFilePath(entry.id);
-      if (!present.has(`${entry.id}.json`)) {
-        outdated.push(entry);
-        continue;
+      if (listed !== undefined && !listed.has(entry.id)) await assertOwnChange(".openmembrane/manifest.json", `"${entry.id}"`);
+      if (present.has(`${entry.id}.json`)) {
+        const file = join(config.checkoutPath, path);
+        // A link committed to the branch must not lead to reading anything else.
+        const content = (await lstat(file)).isFile() ? await readFile(file, "utf8") : "";
+        const current = validateMemoryFiles([{ path, content }], config.projectId).valid[0];
+        if (current !== undefined && sharedMemoryContentHash(current) === sharedMemoryContentHash(entry)) continue;
       }
-      const file = join(config.checkoutPath, path);
-      // A link committed to the branch must not lead to reading anything else.
-      const hash = (await lstat(file)).isFile() ? contentHash(path, await readFile(file, "utf8")) : undefined;
-      if (hash === sharedMemoryContentHash(entry)) continue;
-      if (review !== undefined && !writtenHere.has(entry.id)) {
-        mergeBase ??= parseCommit(await this.github.mergeBase(config.checkoutPath, `origin/${config.repository.defaultBranch}`, "HEAD"));
-        const before = mergeBase === undefined ? undefined : await this.github.showFile(config.checkoutPath, mergeBase, path);
-        if (before?.errorCode !== undefined) throw new Error("The proposal branch could not be compared.");
-        // Only a reviewer changes a memory that this proposal is not about.
-        if (before === undefined || !succeeded(before) || hash === undefined || contentHash(path, before.stdout) !== hash) {
-          throw new PublicationBlockedError(proposalConflict(review));
-        }
-      }
+      await assertOwnChange(path);
       outdated.push(entry);
     }
     return outdated;
+  }
+
+  /** The memories in the manifest of the checked-out branch, or undefined if it has no readable one. */
+  private async listedOnBranch(config: CollaborationProjectConfig): Promise<Set<string> | undefined> {
+    const file = join(config.checkoutPath, ".openmembrane", "manifest.json");
+    try {
+      if (!(await lstat(file)).isFile()) return undefined;
+      const { memories } = JSON.parse(await readFile(file, "utf8")) as { memories: { id: string }[] };
+      return new Set(memories.map(({ id }) => id));
+    } catch {
+      return undefined;
+    }
   }
 
   private async ensureDefaultBranch(config: CollaborationProjectConfig): Promise<void> {
@@ -1958,6 +1964,12 @@ function withKnownVersion(decision: ProposalDecision, existing: CollaborationPro
     baseHashes: [...new Set([...decision.baseHashes, ...existing.baseHashes ?? [], sharedMemoryContentHash(existing.memory)])],
   };
 }
+
+const proposalCommitSubject = (action: "update" | "propose", memoryId: string): string => `memory: ${action} ${memoryId}`;
+const resolveCommitSubject = (memoryId: string): string => `memory: resolve conflict of ${memoryId}`;
+/** Tells OpenMembrane's commits on a proposal branch from those of reviewers. */
+const proposalCommitSubjects = (memoryId: string): string[] =>
+  [proposalCommitSubject("update", memoryId), proposalCommitSubject("propose", memoryId), resolveCommitSubject(memoryId)];
 
 function proposalPullRequest(config: CollaborationProjectConfig, proposal: CollaborationProposal, branch: string, action: "update" | "propose") {
   return {

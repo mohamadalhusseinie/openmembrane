@@ -449,6 +449,10 @@ memory stays active meanwhile.
 | `merge` | Saved with the supplied `content` | Superseded |
 | `keep_both` | Saved | Unchanged |
 
+If an earlier `replace_existing` or `keep_both` decision saved the candidate but could
+not finish, `keep_existing` is refused: repeat the earlier decision, then edit or
+remove the saved memory if needed.
+
 There is no operation for deferring: a candidate without a decision stays
 pending and listed.
 

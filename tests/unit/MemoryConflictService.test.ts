@@ -213,6 +213,9 @@ describe("MemoryConflictService", () => {
     const decide = async () => conflicts.resolve("project-a", { candidateId: "cand_new", conflictToken: await token(), resolution: "replace_existing" });
     await expect(decide()).rejects.toThrow("Unavailable");
     fail = false;
+    // The text is already saved, so the opposite decision would leave both memories active.
+    await expect(conflicts.resolve("project-a", { candidateId: "cand_new", conflictToken: await token(), resolution: "keep_existing" }))
+      .rejects.toMatchObject({ code: "VALIDATION_ERROR" });
     await decide();
     expect(await status()).toEqual({ [react]: "superseded", [angular]: "active" });
     expect((await auditLogStore.list("project-a")).filter(({ type, entityId }) => type === "memory_superseded" && entityId === "mem_old"))
