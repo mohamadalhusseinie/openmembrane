@@ -98,6 +98,7 @@ class InitialPublishThenUpdateRunner implements CommandRunner {
     }
     if (command.executable === "git" && command.args[2] === "add") return success();
     if (command.executable === "git" && command.args[2] === "commit") return success();
+    if (command.executable === "git" && command.args[2] === "rev-parse") return proposalCommit();
     if (command.executable === "git" && command.args[2] === "push") {
       this.initialBranchPushed = true;
       return success();
@@ -110,6 +111,10 @@ class InitialPublishThenUpdateRunner implements CommandRunner {
     if (command.executable === "gh" && command.args[0] === "pr" && command.args[1] === "edit") return success();
     throw new Error(`Unexpected command: ${command.executable} ${command.args.join(" ")}`);
   }
+}
+
+function proposalCommit(): CommandResult {
+  return { exitCode: 0, stdout: "c0ffee2\n", stderr: "" };
 }
 
 class PublicationRunner implements CommandRunner {
@@ -162,6 +167,7 @@ class PublicationRunner implements CommandRunner {
       this.currentBranch = command.args[4] ?? "";
       return success();
     }
+    if (command.executable === "git" && command.args[2] === "rev-parse") return proposalCommit();
     if (command.executable === "git" && command.args[2] === "commit") {
       try {
         this.committedManifests.push({
@@ -444,6 +450,7 @@ function addPublicationCommands(
   runner.respond("git", ["-C", checkoutPath, "checkout", "-B", branch, input.startPoint ?? "origin/main"], success());
   runner.respond("git", ["-C", checkoutPath, "add", "--", ".openmembrane"], success());
   runner.respond("git", ["-C", checkoutPath, "commit", "-m", input.commitMessage], success());
+  runner.respond("git", ["-C", checkoutPath, "rev-parse", "HEAD"], proposalCommit());
   runner.respond("git", ["-C", checkoutPath, "push", "origin", `HEAD:refs/heads/${branch}`], success());
   if (input.pr === "create") {
     runner.respond(
@@ -1295,6 +1302,7 @@ describe("GitHubTeamService proposal publication", () => {
     runner.respond("git", ["-C", checkoutPath, "checkout", "-B", "openmembrane/memory/mem_1", "origin/openmembrane/memory/mem_1"], success());
     runner.respond("git", ["-C", checkoutPath, "add", "--", ".openmembrane"], success());
     runner.respond("git", ["-C", checkoutPath, "commit", "-m", "memory: update mem_1"], success());
+    runner.respond("git", ["-C", checkoutPath, "rev-parse", "HEAD"], proposalCommit());
     runner.respond("git", ["-C", checkoutPath, "push", "origin", "HEAD:refs/heads/openmembrane/memory/mem_1"], success());
     runner.respond(
       "gh",
@@ -1377,6 +1385,7 @@ describe("GitHubTeamService proposal publication", () => {
     runner.respond("git", ["-C", githubProjectConfig(storageDir).checkoutPath, "checkout", "-B", "openmembrane/memory/mem_1", "origin/openmembrane/memory/mem_1"], success());
     runner.respondSequence("git", ["-C", githubProjectConfig(storageDir).checkoutPath, "add", "--", ".openmembrane"], [success(), success()]);
     runner.respond("git", ["-C", githubProjectConfig(storageDir).checkoutPath, "commit", "-m", "memory: update mem_1"], success());
+    runner.respondSequence("git", ["-C", githubProjectConfig(storageDir).checkoutPath, "rev-parse", "HEAD"], [proposalCommit(), proposalCommit()]);
     runner.respondSequence(
       "git",
       ["-C", githubProjectConfig(storageDir).checkoutPath, "push", "origin", "HEAD:refs/heads/openmembrane/memory/mem_1"],
@@ -2051,9 +2060,9 @@ describe("GitHubTeamService refreshBeforeRetrieval", () => {
   });
 
   it.each([
-    ["finishes", "after the push", "2026-09-12T12:04:00.000Z", 0, "active", "Reviewed wording."],
-    ["proposes", "before the push", "2026-09-12T12:06:00.000Z", 1, "proposed", undefined],
-  ])("%s a retry whose pull request reviewers edited and merged %s", async (_outcome, _order, pushedAt, creations, state, imported) => {
+    ["finishes", "with the pending commit", "c0ffee2\nc0ffee3\n", 0, "active", "Reviewed wording."],
+    ["proposes", "without the pending commit", "c0ffee3\n", 1, "proposed", undefined],
+  ])("%s a retry whose pull request reviewers edited and merged %s", async (_outcome, _contents, commits, creations, state, imported) => {
     const storageDir = await createStorageDir();
     const reviewed = sharedMemory({ content: "Reviewed wording." });
     const publication = new PublicationRunner(githubProjectConfig(storageDir).checkoutPath, [reviewed]);
@@ -2063,6 +2072,7 @@ describe("GitHubTeamService refreshBeforeRetrieval", () => {
     const { service, collaborationStore, memoryStore } = createService(storageDir, {
       run: async (command) => {
         if (command.args[0] === "pr" && command.args[1] === "view") return mergedPullRequest();
+        if (command.args.includes("repos/team/project-memory/pulls/42/commits")) return { exitCode: 0, stdout: commits, stderr: "" };
         if (isRepositoryView(command)) return repositoryView({ isPrivate: true });
         return (refreshing ? refresh : publication).run(command);
       },
@@ -2076,7 +2086,7 @@ describe("GitHubTeamService refreshBeforeRetrieval", () => {
       state: "sync_failed",
       retry: {
         status: "scheduled", attempts: 1, nextAttemptAt: "2026-09-12T11:00:00.000Z",
-        branch: "openmembrane/memory/mem_1", pushedAt,
+        branch: "openmembrane/memory/mem_1", commit: "c0ffee2",
       },
     });
 
@@ -2090,7 +2100,7 @@ describe("GitHubTeamService refreshBeforeRetrieval", () => {
     await expect(collaborationStore.getProposal("project-a", "mem_1")).resolves.toMatchObject({ state });
   });
 
-  it("records when the content reached the branch until publication is confirmed", async () => {
+  it("keeps the commit of the pending content until publication is confirmed", async () => {
     const storageDir = await createStorageDir();
     const publication = new PublicationRunner(githubProjectConfig(storageDir).checkoutPath);
     let duringCreation: CollaborationProposal | undefined;
@@ -2106,11 +2116,11 @@ describe("GitHubTeamService refreshBeforeRetrieval", () => {
     await collaborationStore.saveProjectConfig(githubProjectConfig(storageDir));
 
     await expect(service.publishAcceptedMemory(acceptedMemory())).resolves.toMatchObject({ kind: "retry_scheduled" });
-    expect(duringCreation).toMatchObject({ state: "sync_failed", retry: { attempts: 1, pushedAt: configuredAt } });
-    await expect(collaborationStore.getProposal("project-a", "mem_1")).resolves.toMatchObject({ retry: { pushedAt: configuredAt } });
+    expect(duringCreation).toMatchObject({ state: "sync_failed", retry: { attempts: 1, commit: "c0ffee2" } });
+    await expect(collaborationStore.getProposal("project-a", "mem_1")).resolves.toMatchObject({ retry: { commit: "c0ffee2" } });
 
     await service.updateProposal("mem_1", acceptedMemory({ content: "Use signals." }));
-    expect((await collaborationStore.getProposal("project-a", "mem_1"))?.retry).not.toHaveProperty("pushedAt");
+    expect((await collaborationStore.getProposal("project-a", "mem_1"))?.retry).not.toHaveProperty("commit");
   });
 
   it("imports a merged replacement over its superseded local proposal staging record", async () => {

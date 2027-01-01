@@ -266,7 +266,10 @@ check times out, the remaining checks wait for the next refresh.
 
 An accepted memory is recorded as a proposal first and then saved locally as not in
 use, both before the first GitHub request. If the daemon stops at any point, the
-memory stays unused until it is reviewed, and the next retry publishes it.
+memory stays unused until it is reviewed, and the next retry publishes it. If the
+approval of a candidate stopped halfway, rejecting or editing the candidate
+withdraws the queued proposal. Once its content may be on GitHub, this is refused,
+because only the pull request can decide then.
 
 A push that reaches its time limit may already have been accepted by GitHub. The
 proposal stays `sync_failed` until a push is confirmed, even when its pull request

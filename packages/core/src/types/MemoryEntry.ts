@@ -29,6 +29,10 @@ export interface MemoryEntry {
   supersededAt?: string;
 }
 
+export function memoryIdForCandidate(candidateId: string): string {
+  return candidateId.replace(/^cand_/, "mem_");
+}
+
 /** Hands an accepted memory to a review. It runs before the memory is saved, which then happens without putting it in use. */
 export type StageMemory = (memory: MemoryEntry, replaces: string[]) => Promise<void>;
 
@@ -51,7 +55,7 @@ export function memoryEntryFromCandidate(candidate: MemoryCandidate, approvedAt:
   }
 
   return {
-    id: candidate.id.replace(/^cand_/, "mem_"),
+    id: memoryIdForCandidate(candidate.id),
     projectId: candidate.projectId,
     type: candidate.type,
     content: candidate.content,

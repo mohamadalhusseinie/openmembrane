@@ -1,5 +1,5 @@
 import { resolve } from "node:path";
-import { rankMemories, annotateConflicts, SecretDetector, OpenMembraneError, mapPipelineResult, normalizeOpenMembraneError, type Confidence, type DiagnosticSeverity, type IngestionRequest, type IngestionResult, type MemoryCandidate, type MemoryScope, type MemorySearchOptions, type MemoryType, type SecretFinding } from "@openmembrane/core";
+import { memoryIdForCandidate, rankMemories, annotateConflicts, SecretDetector, OpenMembraneError, mapPipelineResult, normalizeOpenMembraneError, type Confidence, type DiagnosticSeverity, type IngestionRequest, type IngestionResult, type MemoryCandidate, type MemoryScope, type MemorySearchOptions, type MemoryType, type SecretFinding } from "@openmembrane/core";
 import type { ExportTarget } from "@openmembrane/exporters";
 import { createId, nowIso } from "@openmembrane/shared";
 import type { CollaborationProposal, MemoryEntry, StageMemory } from "@openmembrane/core";
@@ -376,6 +376,7 @@ export function createProjectOperations(context: ProjectState) {
 
     updateMemoryCandidate: async (input: UpdateMemoryCandidateInput) => {
       const projectId = resolveProjectId(context, input.projectId);
+      await withdrawQueuedProposal(context, projectId, input.candidateId);
       return new EvidenceFreshnessChecker(context.projectRoot).annotate(await context.approvalService.updateRepositoryCandidate(projectId, {
         candidateId: input.candidateId, runId: input.runId, expectedUpdatedAt: input.expectedUpdatedAt,
         ...(input.content === undefined ? {} : { content: input.content }),
@@ -395,6 +396,7 @@ export function createProjectOperations(context: ProjectState) {
     rejectMemoryCandidate: async (input: RejectMemoryCandidateInput) => {
       const projectId = resolveProjectId(context, input.projectId);
       return withInferredRelationshipRefresh(context, projectId, async () => {
+        await withdrawQueuedProposal(context, projectId, input.candidateId);
         await context.approvalService.reject(projectId, input.candidateId, input.reason);
         return {
           projectId,
@@ -541,8 +543,13 @@ export function createProjectOperations(context: ProjectState) {
 
     rejectAllCandidates: async (input: RejectAllCandidatesInput) => {
       const projectId = resolveProjectId(context, input.projectId);
-      return withInferredRelationshipRefresh(context, projectId, () =>
-        context.approvalService.rejectAll(projectId, input.reason, input.runId));
+      return withInferredRelationshipRefresh(context, projectId, async () => {
+        for (const candidate of await context.pendingCandidateStore.list(projectId)) {
+          if (input.runId !== undefined && candidate.source.repository?.runId !== input.runId) continue;
+          await withdrawQueuedProposal(context, projectId, candidate.id);
+        }
+        return context.approvalService.rejectAll(projectId, input.reason, input.runId);
+      });
     },
 
     remember: async (input: RememberInput) => {
@@ -649,6 +656,15 @@ async function approveCandidateInGitHubMode(
   if (staged === undefined) return memory;
   await recordGitHubProposalStaging(context, projectId, memory.id);
   return { ...memory, ...await context.githubTeamService.publishAcceptedMemory(memory, staged.removals, staged.recorded) };
+}
+
+/** An approval that stopped halfway leaves its candidate pending although the publication is already queued. */
+async function withdrawQueuedProposal(context: OpenMembraneMcpContext, projectId: string, candidateId: string): Promise<void> {
+  if (await context.pendingCandidateStore.findById(projectId, candidateId) === undefined) return;
+  if (await context.githubTeamService.withdrawQueuedProposal(projectId, memoryIdForCandidate(candidateId))) return;
+  const message = `Candidate ${candidateId} was already approved and its proposal may be on GitHub. ` +
+    "Approve it again to finish, then edit or close its pull request.";
+  throw new OpenMembraneError({ code: "VALIDATION_ERROR", message, safeMessage: message, details: { candidateId } });
 }
 
 interface GitHubStaging {

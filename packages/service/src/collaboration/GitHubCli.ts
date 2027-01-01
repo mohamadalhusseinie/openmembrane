@@ -107,6 +107,10 @@ export class GitHubCli {
     return this.runGh(["pr", "view", number, "--repo", repository, "--json", "number,url,state,mergedAt,mergeCommit,closedAt,reviewDecision"]);
   }
 
+  pullRequestCommits(host: string, repository: string, number: string): Promise<CommandResult> {
+    return this.runGh(["api", "--hostname", host, "--paginate", `repos/${repository}/pulls/${number}/commits`, "--jq", ".[].sha"]);
+  }
+
   /** `gh pr view` cannot report who closed a pull request, so this asks the API. */
   pullRequestCloser(host: string, repository: string, number: string): Promise<CommandResult> {
     return this.runGh(["api", "--hostname", host, `repos/${repository}/issues/${number}`, "--jq", ".closed_by.login"]);
@@ -178,6 +182,10 @@ export class GitHubCli {
       "diff", "--name-status", fromCommit, toCommit, "--",
       ".openmembrane/manifest.json", ".openmembrane/memories",
     ], { objectsOnly: true });
+  }
+
+  headCommit(checkoutPath: string): Promise<CommandResult> {
+    return this.runCheckoutGit(checkoutPath, ["rev-parse", "HEAD"], { objectsOnly: true });
   }
 
   isAncestor(checkoutPath: string, ancestor: string, commit: string): Promise<CommandResult> {

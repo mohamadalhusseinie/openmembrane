@@ -456,8 +456,10 @@ export class GitHubTeamService {
     } catch {
       return false;
     }
-    if (await this.connectedProjectConfig(entry.projectId) === undefined ||
-      await this.collaborationStore.getProposal(entry.projectId, entry.id) !== undefined) return false;
+    if (await this.connectedProjectConfig(entry.projectId) === undefined) return false;
+    const existing = await this.collaborationStore.getProposal(entry.projectId, entry.id);
+    // A withdrawn proposal never reached GitHub, so accepting its candidate again starts over.
+    if (existing !== undefined && (existing.state !== "rejected" || existing.review !== undefined)) return false;
     const timestamp = this.now();
     const proposal = acceptedAt(onBranch(
       this.proposalForAttempt(undefined, memory, timestamp, false, "upsert", removalMemoryIds),
@@ -465,6 +467,22 @@ export class GitHubTeamService {
     ), timestamp);
     await this.collaborationStore.saveProposal(this.failedProposal(proposal, timestamp, publicationFailed.code));
     return true;
+  }
+
+  /**
+   * Withdraws a publication that was queued for a candidate whose approval did not finish.
+   * Returns false when its content may already be on GitHub, where only the pull request can decide.
+   */
+  async withdrawQueuedProposal(projectId: string, memoryId: string): Promise<boolean> {
+    return this.runProjectOperation(projectId, async () => {
+      const proposal = await this.collaborationStore.getProposal(projectId, memoryId);
+      if (proposal === undefined || proposal.state === "rejected") return true;
+      if (proposal.state !== "sync_failed" || proposal.review !== undefined || proposal.retry.commit !== undefined) return false;
+      await this.collaborationStore.saveProposal({
+        ...proposal, state: "rejected", retry: { status: "not_scheduled", attempts: 0 }, updatedAt: this.now(),
+      });
+      return true;
+    });
   }
 
   async updateProposal(memoryId: string, entry: MemoryEntry): Promise<PublishAcceptedMemoryResult> {
@@ -852,7 +870,8 @@ export class GitHubTeamService {
     if (reviewView?.state === "MERGED") {
       const review = mergedReview(existing!.review!, reviewView);
       if (automaticRetry) {
-        const shared = pushedBefore(existing!, reviewView.mergedAt) || await this.isShared(config, existing!);
+        const contained = await this.reviewContained(config, existing!);
+        const shared = contained === false ? await this.isShared(config, existing!) : contained;
         if (shared === undefined) return this.schedulePublicationRetry(existing!, timestamp, publicationFailed);
         if (shared) {
           // The next refresh activates it together with importing the merged snapshot and its removals.
@@ -906,12 +925,13 @@ export class GitHubTeamService {
       await this.writeProposalFiles(config, memory, proposal.operation ?? "upsert", proposal.removalMemoryIds ?? []);
       await this.runPublicationCommand(this.github.addOpenMembraneFiles(config.checkoutPath));
       await this.runPublicationCommand(this.github.commit(config.checkoutPath, `memory: ${action} ${memoryId}`));
+      const commit = parseCommit(await this.github.headCommit(config.checkoutPath));
+      if (commit === undefined) throw new Error("The proposal commit could not be read.");
+      proposal = { ...proposal, retry: { ...proposal.retry, commit } };
       // Saved first, so that an interrupted daemon still finds the branch and its pull request.
       await this.collaborationStore.saveProposal(this.failedProposal(proposal, timestamp, publicationFailed.code));
       await this.runPublicationCommand(this.github.pushBranch(config.checkoutPath, branch));
       pushed = true;
-      proposal = { ...proposal, retry: { ...proposal.retry, pushedAt: this.now() } };
-      await this.collaborationStore.saveProposal(this.failedProposal(proposal, timestamp, publicationFailed.code));
 
       const pullRequest = {
         repository: repositoryAddress(config.repository),
@@ -972,6 +992,22 @@ export class GitHubTeamService {
         ...(review === undefined ? {} : { review }),
       }, timestamp, publicationFailed);
     }
+  }
+
+  /**
+   * Whether the pull request contained the pending content, even if reviewers then edited it. Returns undefined when GitHub
+   * cannot answer. Times prove nothing here, because the clocks of this machine and GitHub may differ.
+   */
+  private async reviewContained(config: CollaborationProjectConfig, proposal: CollaborationProposal): Promise<boolean | undefined> {
+    const commit = proposal.retry.commit;
+    if (commit === undefined || proposal.review === undefined) return false;
+    const result = await this.github.pullRequestCommits(
+      config.repository.host,
+      `${config.repository.owner}/${config.repository.name}`,
+      proposal.review.id,
+    );
+    if (!succeeded(result)) return undefined;
+    return result.stdout.split(/\r?\n/).includes(commit);
   }
 
   private async schedulePublicationRetry(
@@ -1233,7 +1269,7 @@ export class GitHubTeamService {
         nextAttemptAt: new Date(Date.parse(timestamp) + retryDelayMs(attempts)).toISOString(),
         ...(proposal.retry.branch === undefined ? {} : { branch: proposal.retry.branch }),
         ...(proposal.retry.acceptedAt === undefined ? {} : { acceptedAt: proposal.retry.acceptedAt }),
-        ...(proposal.retry.pushedAt === undefined ? {} : { pushedAt: proposal.retry.pushedAt }),
+        ...(proposal.retry.commit === undefined ? {} : { commit: proposal.retry.commit }),
         failureCode,
       },
       updatedAt: timestamp,
@@ -1502,14 +1538,8 @@ function onBranch(proposal: CollaborationProposal, branch: string): Collaboratio
 }
 
 function acceptedAt(proposal: CollaborationProposal, timestamp: string): CollaborationProposal {
-  const { pushedAt: _previousContent, ...retry } = proposal.retry;
+  const { commit: _previousContent, ...retry } = proposal.retry;
   return { ...proposal, retry: { ...retry, acceptedAt: timestamp } };
-}
-
-/** A pull request merged after the push contained the pending content, even if reviewers then edited it. */
-function pushedBefore(proposal: CollaborationProposal, mergedAt: string | undefined): boolean {
-  return mergedAt !== undefined && proposal.retry.pushedAt !== undefined &&
-    Date.parse(mergedAt) > Date.parse(proposal.retry.pushedAt);
 }
 
 function acceptedAfter(proposal: CollaborationProposal, closedAt: string | undefined): boolean {

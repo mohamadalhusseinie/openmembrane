@@ -323,6 +323,37 @@ describe("Project service operations", () => {
     await expect(context.collaborationStore.listProposals("project-a")).resolves.toMatchObject([{ state: "sync_failed" }]);
   });
 
+  it.each(["rejectMemoryCandidate", "rejectAllCandidates"] as const)("%s withdraws the queued proposal of an unfinished approval", async (operation) => {
+    const { context, handlers } = await createHandlers({ githubRunner: new GitHubModeRunner() });
+    await configureGitHubMode(handlers);
+    await context.pendingCandidateStore.save(candidate({ id: "cand_manual", projectId: "project-a", content: "Use standalone route components." }));
+    vi.spyOn(context.memoryStore, "save").mockRejectedValueOnce(new Error("stopped"));
+    await expect(handlers.approveMemoryCandidate({ candidateId: "cand_manual" })).rejects.toThrow();
+
+    await handlers[operation]({ candidateId: "cand_manual" });
+
+    await expect(context.pendingCandidateStore.list("project-a")).resolves.toEqual([]);
+    await expect(context.collaborationStore.getProposal("project-a", "mem_manual")).resolves.toMatchObject({
+      state: "rejected", retry: { status: "not_scheduled" },
+    });
+    await context.pendingCandidateStore.save(candidate({ id: "cand_manual", projectId: "project-a", content: "Use standalone route components." }));
+    vi.spyOn(context.memoryStore, "save").mockRejectedValueOnce(new Error("stopped"));
+    await expect(handlers.approveMemoryCandidate({ candidateId: "cand_manual" })).rejects.toThrow();
+    await expect(context.collaborationStore.getProposal("project-a", "mem_manual")).resolves.toMatchObject({ state: "sync_failed" });
+  });
+
+  it("does not reject a candidate locally when its proposal may already be on GitHub", async () => {
+    const { context, handlers } = await createHandlers({ githubRunner: new GitHubModeRunner() });
+    await configureGitHubMode(handlers);
+    const pending = candidate({ id: "cand_manual", projectId: "project-a", content: "Use standalone route components." });
+    await context.pendingCandidateStore.save(pending);
+    await handlers.approveMemoryCandidate({ candidateId: "cand_manual" });
+    await context.pendingCandidateStore.save(pending);
+
+    await expect(handlers.rejectMemoryCandidate({ candidateId: "cand_manual" })).rejects.toThrow("already approved");
+    await expect(context.pendingCandidateStore.list("project-a")).resolves.toHaveLength(1);
+  });
+
   it("publishes an automatically accepted GitHub proposal when its memory_saved audit write fails", async () => {
     const { context, handlers } = await createHandlers({ githubRunner: new GitHubModeRunner() });
     await configureGitHubMode(handlers);
