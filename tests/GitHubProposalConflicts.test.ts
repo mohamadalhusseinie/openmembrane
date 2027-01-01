@@ -387,6 +387,21 @@ describe("conflicts between open memory pull requests", () => {
     expect([secondBranch, thirdBranch].map((branch) => team.mergeable(branch))).toEqual([false, true]);
   }, 120_000);
 
+  it("resolves a conflict although another publication keeps failing", async () => {
+    const team = await setUp();
+    await team.service.publishAcceptedMemory(memory("mem_1", "Use signals."));
+    await team.service.publishAcceptedMemory(memory("mem_2", "Use stores."));
+    team.state.failPushes = 2;
+    await team.service.publishAcceptedMemory(memory("mem_3", "Use effects."));
+    team.squashMerge(1);
+
+    team.state.now += 24 * 60 * 60_000;
+    await team.retrieve();
+
+    await expect(team.collaborationStore.getProposal("project-a", "mem_3")).resolves.toMatchObject({ state: "sync_failed" });
+    expect(team.mergeable(secondBranch)).toBe(true);
+  }, 120_000);
+
   it("does not recreate a branch that was deleted while the conflict was resolved", async () => {
     const team = await setUp();
     await team.service.publishAcceptedMemory(memory("mem_1", "Use signals."));
@@ -478,5 +493,6 @@ describe("recovery of interrupted publications in a real repository", () => {
 
     await expect(team.collaborationStore.getProposal("project-a", "mem_1")).resolves.toMatchObject({ state: "proposed" });
     expect(team.pullRequests).toEqual([{ branch: firstBranch }]);
+    await expect(team.collaborationStore.getProjectConfig("project-a")).resolves.toMatchObject({ repositoryInitialized: true });
   }, 120_000);
 });

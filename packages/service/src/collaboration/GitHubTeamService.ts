@@ -601,10 +601,8 @@ export class GitHubTeamService {
 
     const now = this.now();
     const proposals = await this.collaborationStore.listProposals(projectId);
-    let published = false;
     for (const proposal of proposals) {
       if (proposal.state !== "sync_failed" || proposal.retry.nextAttemptAt === undefined || proposal.retry.nextAttemptAt > now) continue;
-      published = true;
       await this.publishProjectMemory(
         projectId,
         proposal.memory.id,
@@ -614,7 +612,7 @@ export class GitHubTeamService {
         true,
       );
     }
-    if (!published) await this.resolveNextProposalConflict(projectId);
+    await this.resolveNextProposalConflict(projectId);
   }
 
   /**
@@ -1319,6 +1317,7 @@ export class GitHubTeamService {
       if (validation.kind !== "valid" || validation.value.defaultBranch !== config.repository.defaultBranch) {
         throw new Error("Default branch OpenMembrane metadata is invalid.");
       }
+      await this.collaborationStore.saveProjectConfig({ ...config, repositoryInitialized: true, updatedAt: this.now() });
       return;
     }
     if (projectFile.errorCode !== undefined) throw new Error("Default branch OpenMembrane metadata could not be read.");
