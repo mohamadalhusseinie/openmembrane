@@ -460,10 +460,10 @@ describe("invariant reviewer adapters", () => {
     }
   });
 
-  it("keeps the key and the request out of Node's debug log", async () => {
-    let authorization: string | undefined;
+  async function reviewInSubprocess(key: string): Promise<{ stdout: string; stderr: string; received: unknown[] }> {
+    const received: unknown[] = [];
     const server = createServer((incoming, reply) => {
-      authorization = incoming.headers.authorization;
+      received.push(incoming.headers.authorization);
       reply.end("{}");
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -471,21 +471,35 @@ describe("invariant reviewer adapters", () => {
       const module = pathToFileURL(resolvePath("packages/core/src/knowledgeGate/postReviewRequest.ts")).href;
       const options = {
         baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, path: "/v1",
-        headers: { authorization: "Bearer dummy-key" }, body: { text: "private-diff" }
+        headers: { authorization: `Bearer ${key}` }, body: { text: "private-diff" }
       };
       const script = `import { postReviewRequest } from ${JSON.stringify(module)};
-        await postReviewRequest({ ...${JSON.stringify(options)}, signal: new AbortController().signal });`;
+        await postReviewRequest({ ...${JSON.stringify(options)}, signal: new AbortController().signal })
+          .then(() => console.log("answered"), () => console.log("failed"));`;
       const loader = pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href;
-      const { stderr } = await promisify(execFile)(process.execPath, ["--import", loader, "--input-type=module", "-e", script], {
-        env: { ...process.env, NODE_DEBUG: "http,net,stream" }, maxBuffer: 16 * 1024 * 1024
+      const output = await promisify(execFile)(process.execPath, ["--import", loader, "--input-type=module", "-e", script], {
+        env: { ...process.env, NODE_DEBUG: "http,net,stream" }, maxBuffer: 16 * 1024 * 1024, timeout: 20_000
       });
-      expect(authorization).toBe("Bearer dummy-key");
-      expect(stderr).toContain("HTTP");
-      expect(stderr).not.toMatch(/dummy-key|private-diff/);
+      return { ...output, received };
     } finally {
+      server.closeAllConnections();
       server.close();
     }
-  });
+  }
+
+  it("keeps the key and the request out of Node's debug log", async () => {
+    const { stdout, stderr, received } = await reviewInSubprocess("dummy-key");
+    expect(stdout.trim()).toBe("answered");
+    expect(received).toEqual(["Bearer dummy-key"]);
+    expect(stderr).toContain("HTTP");
+    expect(stderr).not.toMatch(/dummy-key|private-diff/);
+  }, 30_000);
+
+  it("lets the process exit when the key is not a valid header value", async () => {
+    const { stdout, received } = await reviewInSubprocess("bad\nkey");
+    expect(stdout.trim()).toBe("failed");
+    expect(received).toEqual([]);
+  }, 30_000);
 
   it("stops reading an oversized response and reports failures by status", async () => {
     let chunks = 0;

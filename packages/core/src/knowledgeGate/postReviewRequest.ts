@@ -47,11 +47,17 @@ function fetchDirectly(
         reject(error);
       }
     }).on("error", reject);
-    // Not passed as options, because NODE_DEBUG=http prints those, including the key.
-    for (const [name, value] of Object.entries(headers)) outgoing.setHeader(name, value);
-    // Unlike `fetch`, this transport does not decompress.
-    outgoing.setHeader("accept-encoding", "identity");
-    outgoing.end(body);
+    try {
+      // Not passed as options, because NODE_DEBUG=http prints those, including the key.
+      for (const [name, value] of Object.entries(headers)) outgoing.setHeader(name, value);
+      // Unlike `fetch`, this transport does not decompress.
+      outgoing.setHeader("accept-encoding", "identity");
+      outgoing.end(body);
+    } catch (error) {
+      // An invalid header value: the connection is already opening and would keep the process running.
+      outgoing.destroy();
+      reject(error);
+    }
   });
 }
 
