@@ -108,7 +108,7 @@ export function createAdvisoryReviewEvaluator(options: AdvisoryReviewOptions): K
       const parsed = parseAdvisoryReview(raw, rule);
       if (!parsed) return inconclusive("review_invalid_output");
 
-      const safeRationale = rationaleFilter(files);
+      const safeRationale = rationaleFilter(prepared.sentFiles);
       const suggestions = new Map<string, AdvisorySuggestion>();
       for (const { citation, rationale, confidence } of parsed) {
         const key = citationKey(citation.path, citation.side, citation.line);

@@ -286,6 +286,17 @@ describe("advisory review data boundaries", () => {
     expect(records[0]?.suggestions[0]?.rationale).toContain("withheld");
   });
 
+  it("checks rationales quickly when a large file was left out of the request", async () => {
+    const suggestions = Array.from({ length: 20 }, (_item, index) => suggestion({ line: index + 1, rationale: `${"The captured total is not checked first. ".repeat(7)}${index}` }));
+    const small = addedFile("src/refund.ts", Array.from({ length: 20 }, (_item, index) => `call${index}();`));
+    const large = addedFile("fixtures/data.jsonl", Array.from({ length: 4_000 }, (_item, index) => `${index} ${"ab ".repeat(600)}`));
+    const evaluator = createAdvisoryReviewEvaluator({ sendRulesAndDiffsToReviewer: true, reviewer: new MockInvariantReviewer(response(suggestions)) });
+    const started = performance.now();
+    const outcome = await evaluator.evaluate(rule(), [small, large], [small, large]);
+    expect(outcome).toMatchObject({ unevaluatedPaths: ["fixtures/data.jsonl"] });
+    expect(performance.now() - started).toBeLessThan(3_000);
+  });
+
   it("prepares long separator lines quickly", async () => {
     const reviewer = new MockInvariantReviewer(response([]));
     const started = performance.now();
