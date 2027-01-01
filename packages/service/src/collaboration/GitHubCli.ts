@@ -107,6 +107,10 @@ export class GitHubCli {
     return this.runGh(["pr", "view", number, "--repo", repository, "--json", "number,url,state,mergedAt,mergeCommit,closedAt,reviewDecision,mergeable"]);
   }
 
+  pullRequestBody(repository: string, number: string): Promise<CommandResult> {
+    return this.runGh(["pr", "view", number, "--repo", repository, "--json", "body"]);
+  }
+
   pullRequestCommits(host: string, repository: string, number: string): Promise<CommandResult> {
     return this.runGh(["api", "--hostname", host, "--paginate", `repos/${repository}/pulls/${number}/commits`, "--jq", ".[].sha"]);
   }
@@ -189,11 +193,16 @@ export class GitHubCli {
     return this.runCheckoutGit(checkoutPath, ["show", `${revision}:${path}`], { objectsOnly: true });
   }
 
-  /** The subject of the last commit on HEAD, but not on the given branch, that changed the file or how often the text occurs in it. A merge counts if its version differs from that of any parent. */
-  lastChangeSubject(checkoutPath: string, branch: string, path: string, text?: string): Promise<CommandResult> {
+  /** Hash and subject of the commits on HEAD that the given remote branch does not have, newest first. */
+  commitsSince(checkoutPath: string, branch: string): Promise<CommandResult> {
     return this.runCheckoutGit(checkoutPath, [
-      "log", "-1", "--format=%s", "--no-show-signature", "--full-history", "-m", "--no-patch", ...(text === undefined ? [] : [`-S${text}`]), `origin/${branch}..HEAD`, "--", path,
+      "log", "--topo-order", "--format=%H %s", "--no-show-signature", `origin/${branch}..HEAD`, "--",
     ], { objectsOnly: true });
+  }
+
+  /** Mode, type, object hash and path of each memory file, separated by NUL. */
+  memoryFiles(checkoutPath: string, revision: string): Promise<CommandResult> {
+    return this.runCheckoutGit(checkoutPath, ["ls-tree", "-r", "-z", revision, "--", ".openmembrane/memories/"], { objectsOnly: true });
   }
 
   checkoutOrphanBranch(checkoutPath: string, branch: string): Promise<CommandResult> {
@@ -205,10 +214,11 @@ export class GitHubCli {
     return this.runCheckoutGit(checkoutPath, ["read-tree", "--empty"]);
   }
 
-  fetchBranch(checkoutPath: string, branch: string): Promise<CommandResult> {
+  /** A rewritten branch is refused unless the caller checks its content. */
+  fetchBranch(checkoutPath: string, branch: string, { rewritten = false } = {}): Promise<CommandResult> {
     return this.runCheckoutGit(
       checkoutPath,
-      ["fetch", "origin", `refs/heads/${branch}:refs/remotes/origin/${branch}`],
+      ["fetch", "origin", `${rewritten ? "+" : ""}refs/heads/${branch}:refs/remotes/origin/${branch}`],
       {},
       githubCommandTimeoutsMs.transfer,
     );

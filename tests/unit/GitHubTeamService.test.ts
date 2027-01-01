@@ -91,14 +91,14 @@ class InitialPublishThenUpdateRunner implements CommandRunner {
     if (command.executable === "git" && command.args.join("\u0000") === ["-C", this.checkoutPath, "checkout", "--force", "-B", proposalBranch, "origin/main"].join("\u0000")) {
       return success();
     }
-    if (command.executable === "git" && command.args.join("\u0000") === ["-C", this.checkoutPath, "fetch", "origin", `refs/heads/${proposalBranch}:refs/remotes/origin/${proposalBranch}`].join("\u0000")) {
+    if (command.executable === "git" && command.args.join("\u0000") === ["-C", this.checkoutPath, "fetch", "origin", `+refs/heads/${proposalBranch}:refs/remotes/origin/${proposalBranch}`].join("\u0000")) {
       this.proposalBranchFetched = true;
       return success();
     }
     if (command.executable === "git" && command.args.join("\u0000") === ["-C", this.checkoutPath, "checkout", "--force", "-B", proposalBranch, `origin/${proposalBranch}`].join("\u0000")) {
       return this.proposalBranchFetched ? success() : { exitCode: 1, stdout: "", stderr: "missing origin proposal branch" };
     }
-    if (command.executable === "git" && ["add", "clean", "read-tree", "merge-base"].includes(command.args[2] ?? "")) return success();
+    if (command.executable === "git" && ["add", "clean", "read-tree", "merge-base", "log"].includes(command.args[2] ?? "")) return success();
     if (command.executable === "git" && command.args[2] === "commit") return success();
     if (command.executable === "git" && command.args[2] === "rev-parse") return proposalCommit();
     if (command.executable === "git" && command.args[2] === "push") {
@@ -436,6 +436,8 @@ function proposalBody(change: "create" | "update"): string {
     "- Sensitivity: `internal`",
     `- Change: \`${change}\``,
     "",
+    "<!-- /openmembrane:memory -->",
+    "",
   ].join("\n");
 }
 
@@ -447,7 +449,7 @@ function addPublicationCommands(
   const checkoutPath = githubProjectConfig(storageDir).checkoutPath;
   const branch = "openmembrane/memory/mem_1";
   if (input.startPoint === `origin/${branch}`) {
-    runner.respond("git", ["-C", checkoutPath, "fetch", "origin", `refs/heads/${branch}:refs/remotes/origin/${branch}`], success());
+    runner.respond("git", ["-C", checkoutPath, "fetch", "origin", `+refs/heads/${branch}:refs/remotes/origin/${branch}`], success());
   }
   runner.respond("git", ["-C", checkoutPath, "checkout", "--force", "-B", branch, input.startPoint ?? "origin/main"], success());
   runner.respond("git", ["-C", checkoutPath, "add", "--force", "--", ".openmembrane"], success());
@@ -1372,7 +1374,7 @@ describe("GitHubTeamService proposal publication", () => {
     });
 
     expect(runner.commands.map((command) => `${command.executable} ${command.args.join(" ")}`)).toContain(
-      `git -C ${config.checkoutPath} fetch origin refs/heads/openmembrane/memory/mem_1:refs/remotes/origin/openmembrane/memory/mem_1`,
+      `git -C ${config.checkoutPath} fetch origin +refs/heads/openmembrane/memory/mem_1:refs/remotes/origin/openmembrane/memory/mem_1`,
     );
   });
 
@@ -1380,7 +1382,7 @@ describe("GitHubTeamService proposal publication", () => {
     const storageDir = await createStorageDir();
     const runner = new ExpectedCommandRunner();
     const checkoutPath = githubProjectConfig(storageDir).checkoutPath;
-    runner.respond("git", ["-C", checkoutPath, "fetch", "origin", "refs/heads/openmembrane/memory/mem_1:refs/remotes/origin/openmembrane/memory/mem_1"], success());
+    runner.respond("git", ["-C", checkoutPath, "fetch", "origin", "+refs/heads/openmembrane/memory/mem_1:refs/remotes/origin/openmembrane/memory/mem_1"], success());
     runner.respond("git", ["-C", checkoutPath, "checkout", "--force", "-B", "openmembrane/memory/mem_1", "origin/openmembrane/memory/mem_1"], success());
     runner.respond("git", ["-C", checkoutPath, "add", "--force", "--", ".openmembrane"], success());
     runner.respond("git", ["-C", checkoutPath, "commit", "--allow-empty", "-m", "memory: update mem_1"], success());
@@ -1461,7 +1463,7 @@ describe("GitHubTeamService proposal publication", () => {
     addPullRequestDiscovery(runner, [noOpenPullRequest(), openPullRequest()]);
     runner.respond(
       "git",
-      ["-C", githubProjectConfig(storageDir).checkoutPath, "fetch", "origin", "refs/heads/openmembrane/memory/mem_1:refs/remotes/origin/openmembrane/memory/mem_1"],
+      ["-C", githubProjectConfig(storageDir).checkoutPath, "fetch", "origin", "+refs/heads/openmembrane/memory/mem_1:refs/remotes/origin/openmembrane/memory/mem_1"],
       success(),
     );
     runner.respond("git", ["-C", githubProjectConfig(storageDir).checkoutPath, "checkout", "--force", "-B", "openmembrane/memory/mem_1", "origin/openmembrane/memory/mem_1"], success());
@@ -1869,6 +1871,7 @@ function pullRequestView(input: {
       mergeCommit: input.mergeCommit === undefined ? null : { oid: input.mergeCommit },
       closedAt: input.closedAt ?? null,
       reviewDecision: input.reviewDecision ?? null,
+      body: "",
     }),
     stderr: "",
   };

@@ -81,8 +81,22 @@ that replaces others also removes those in the same pull request, but only in th
 version you decided about. If the default branch has a newer version by then, that
 memory stays, the description says so, and `GITHUB_REMOVAL_SKIPPED` is recorded.
 If only that description cannot be saved, a later retry adds it without touching
-the branch. An edit that would overwrite a reviewer's change to another memory in
-the same pull request is not pushed and records `GITHUB_PROPOSAL_CONFLICT`.
+the branch.
+
+Before OpenMembrane updates an open pull request, it compares the branch with the
+version it published last. Nothing is pushed, and `GITHUB_PROPOSAL_CONFLICT` is
+recorded, if your change would undo something a reviewer decided there, such as
+
+- an edit of the proposed memory or of another one,
+- keeping a memory that the proposal removes, or
+- adding or removing a memory in the manifest.
+
+Merge or close the pull request first. Repeat your change afterwards if it is
+still needed and was not proposed again. Merging the default branch into the
+proposal branch is not such a change, nor is an edit that already matches yours.
+OpenMembrane recognizes its own commits by the hashes that it stores with the
+proposal, not by their subject.
+
 Editing or superseding a shared memory works the same way: if the default branch
 has a newer version than the local copy you changed, nothing is published and
 `GITHUB_MEMORY_CHANGED` is recorded. Retrieval imports the newer version; review
@@ -97,6 +111,8 @@ files contain no proposal data.
 - Later change: branch `openmembrane/memory-update/<id>/<timestamp>`.
 - The description starts with `<!-- openmembrane:memory=<id> -->`, which is how a
   client finds its open pull request again. Keep this line.
+- OpenMembrane only rewrites the part of the description from that line to
+  `<!-- /openmembrane:memory -->`. Write your own notes before or after it.
 
 ### Conflicting pull requests
 
@@ -129,7 +145,7 @@ Each client also records the proposals it created, in its local store:
 | State | Meaning | Next step |
 |---|---|---|
 | `proposed` | The pull request is open | Merge or close it |
-| `sync_failed` | Publishing failed. Reviewers may not have the latest version | Retried automatically with increasing delay, on the same branch. An edit accepted during the delay replaces the pending content. If the pull request was closed after you last accepted the content, it becomes `rejected` instead; if it was closed at least five minutes before that, the newer content gets a new pull request. With less time between them the order is uncertain, because your clock and GitHub's may differ, and it becomes `rejected`. If it was merged and the default branch has the pending content, or the merged pull request lists a commit with it (reviewers may have edited it afterwards), it becomes `proposed` and the next import makes it `active`; otherwise the pending content gets a new pull request. While GitHub cannot report the pull request, nothing is published |
+| `sync_failed` | Publishing failed. Reviewers may not have the latest version | Retried automatically with increasing delay, on the same branch. An edit accepted during the delay replaces the pending content. If the earlier push did arrive, only the description is updated. If the pull request was closed after you last accepted the content, it becomes `rejected` instead; if it was closed at least five minutes before that, the newer content gets a new pull request. With less time between them the order is uncertain, because your clock and GitHub's may differ, and it becomes `rejected`. If it was merged and the default branch has the pending content, or the merged pull request lists a commit with it (reviewers may have edited it afterwards), it becomes `proposed` and the next import makes it `active`; otherwise the pending content gets a new pull request. While GitHub cannot report the pull request, nothing is published |
 | `active` | The pull request was merged and the default branch was imported | None |
 | `rejected` | The pull request was closed without merging, the candidate was rejected or edited locally before anything was sent, or the team removed the memory before an edit of it was published | Never proposed again automatically. Repeat the edit, or save a new memory again, to open a new pull request |
 | `conflict` | The default branch has other content than an active local memory | Compare both, then edit the memory |
