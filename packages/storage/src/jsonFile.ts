@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { chmod, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, chown, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { OpenMembraneError } from "@openmembrane/core";
@@ -56,22 +56,35 @@ async function writeAtomically(filePath: string, value: unknown): Promise<void> 
   const temporary = `${filePath}.${randomUUID()}.tmp`;
   try {
     await writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
-    const mode = await currentMode(filePath);
-    if (mode !== undefined && mode !== 0o600) await chmod(temporary, mode);
+    await copyPermissions(filePath, temporary);
     await replace(temporary, filePath);
   } finally {
     await rm(temporary, { force: true });
   }
 }
 
-async function currentMode(filePath: string): Promise<number | undefined> {
-  if (process.platform === "win32") return undefined;
+async function copyPermissions(source: string, target: string): Promise<void> {
+  if (process.platform === "win32") return;
+  let original;
   try {
-    return (await stat(filePath)).mode & 0o777;
+    original = await stat(source);
   } catch (error) {
-    if (isNotFoundError(error)) return undefined;
+    if (isNotFoundError(error)) return;
     throw error;
   }
+  const mode = original.mode & 0o777;
+  if (mode === 0o600) return;
+  const created = await stat(target);
+  if (created.gid !== original.gid) {
+    try {
+      await chown(target, created.uid, original.gid);
+    } catch {
+      // Without its original group, the file would become readable for a different one.
+      await chmod(target, mode & 0o700);
+      return;
+    }
+  }
+  await chmod(target, mode);
 }
 
 /** On Windows a file cannot be replaced while another reader or a virus scanner has it open. */

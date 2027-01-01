@@ -35,6 +35,13 @@ it.skipIf(process.platform === "win32")("keeps the permissions of a replaced fil
     await fs.chmod(path, 0o640);
     await writeJsonObject(path, { content: "Use stores." });
     expect(await modeOf(path)).toBe(0o640);
+
+    const { mode, gid } = await fs.stat(path);
+    vi.spyOn(fs, "stat").mockResolvedValueOnce({ mode, gid: gid + 1 } as Awaited<ReturnType<typeof fs.stat>>);
+    const chown = vi.spyOn(fs, "chown").mockRejectedValueOnce(new Error("Not permitted"));
+    await writeJsonObject(path, { content: "Use signals." });
+    expect(chown).toHaveBeenCalledWith(expect.any(String), expect.any(Number), gid + 1);
+    expect(await modeOf(path)).toBe(0o600);
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }

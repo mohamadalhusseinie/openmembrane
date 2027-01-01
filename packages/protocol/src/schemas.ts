@@ -174,7 +174,7 @@ const publicationShapes = [
   { kind: z.literal("published"), proposal: collaborationProposalSchema },
   { kind: z.literal("retry_scheduled"), code: z.literal("GITHUB_PUBLICATION_FAILED"), nextAttemptAt: text },
   { kind: z.literal("retry_deferred"), nextAttemptAt: text },
-  { kind: z.literal("rejected"), code: z.enum(["GITHUB_TEAM_NOT_CONFIGURED", "GITHUB_MEMORY_INVALID"]), message: text },
+  { kind: z.literal("rejected"), code: z.enum(["GITHUB_TEAM_NOT_CONFIGURED", "GITHUB_MEMORY_INVALID", "GITHUB_PROPOSAL_REJECTED"]), message: text },
 ] as const;
 export const memoryMutationResponseSchema = z.union([
   memoryEntrySchema.extend(publicationShapes[0]).strict(),

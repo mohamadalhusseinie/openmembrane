@@ -1180,9 +1180,6 @@ export class GitHubTeamService {
       proposal = { ...proposal, retry: { ...proposal.retry, commits: [...proposal.retry.commits ?? [], commit] } };
       // Saved first, so that an interrupted daemon still finds the branch and its pull request.
       await this.collaborationStore.saveProposal(this.failedProposal(proposal, timestamp, publicationFailed.code));
-      await this.runPublicationCommand(this.github.pushBranch(config.checkoutPath, branch));
-      pushed = true;
-
       const pullRequest = {
         repository: repositoryAddress(config.repository),
         base: config.repository.defaultBranch,
@@ -1190,6 +1187,11 @@ export class GitHubTeamService {
         title: `memory: ${action} ${memoryId}`,
         body: proposalDescription(memory, proposal.operation === "remove" ? "remove" : action === "propose" ? "create" : "update", proposal.skippedRemovalIds ?? []),
       };
+      // Reviewers must learn about a skipped removal, so its description comes first. Later it could fail after the push.
+      const describedFirst = existingReview !== undefined && proposal.skippedRemovalIds !== undefined;
+      if (describedFirst) await this.runPublicationCommand(this.github.updatePullRequest({ ...pullRequest, number: existingReview.id }));
+      await this.runPublicationCommand(this.github.pushBranch(config.checkoutPath, branch));
+      pushed = true;
       let review = existingReview;
       if (review === undefined) {
         const result = await this.github.createPullRequest(pullRequest);
@@ -1201,7 +1203,7 @@ export class GitHubTeamService {
           branch,
         };
         if (review === undefined) throw new Error("Pull request creation failed.");
-      } else {
+      } else if (!describedFirst) {
         await this.runPublicationCommand(this.github.updatePullRequest({ ...pullRequest, number: review.id }));
       }
 
@@ -1231,9 +1233,7 @@ export class GitHubTeamService {
       const openReview = await this.findExistingPullRequest(config, branch, memoryId);
       const review = openReview ?? existingReview;
       // Until the push succeeds, an open pull request still shows reviewers the previous content.
-      // The description of an updated pull request may be the only place that tells them about a skipped removal.
-      const describesSkippedRemovals = !isUpdate || proposal.skippedRemovalIds === undefined;
-      if (openReview !== undefined && pushed && describesSkippedRemovals) {
+      if (openReview !== undefined && pushed) {
         const recovered: CollaborationProposal = {
           ...proposal,
           state: "proposed",

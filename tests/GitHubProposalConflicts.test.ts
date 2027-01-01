@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { CollaborationProjectConfig, MemoryEntry } from "@openmembrane/core";
+import { memoryMutationResponseSchema } from "@openmembrane/protocol";
 import { JsonCollaborationStore, JsonDiagnosticsLogStore, JsonMemoryStore } from "@openmembrane/storage";
 import { GitHubCli, type CommandResult } from "../packages/service/src/collaboration/GitHubCli";
 import { createMemoryFile, sharedMemoryContentHash } from "../packages/service/src/collaboration/GitHubRepository";
@@ -382,6 +383,7 @@ describe("conflicts between open memory pull requests", () => {
 
     await team.service.updateProposal(memory("mem_2", "Use stores."), memory("mem_2", "Use stores for shared state."), ["mem_1"]);
     expect(team.pullRequests[1]?.body).not.toContain("Not removed");
+    expect(team.read(secondBranch, secondFile)).toMatchObject({ content: "Use stores." });
     team.state.now += 24 * 60 * 60_000;
     await team.retrieve();
 
@@ -405,6 +407,8 @@ describe("conflicts between open memory pull requests", () => {
       await team.retrieve();
     } else {
       expect(result).toMatchObject({ kind: "rejected" });
+      // The daemon validates every answer, so an unknown code would hide the explanation from the user.
+      expect(memoryMutationResponseSchema.safeParse({ ...seen, ...result }).error).toBeUndefined();
     }
 
     expect(team.pullRequests).toHaveLength(1);
