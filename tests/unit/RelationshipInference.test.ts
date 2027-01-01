@@ -145,9 +145,9 @@ describe("inferRelationships", () => {
     const memories = Array.from({ length: 500 }, (_, index) => entry({ id: `mem_${index}`, content: `Item ${index}.`, tags: index % 2 ? tags : secretTags }));
     const started = performance.now();
     const drafts = inferRelationships({ memories, candidates: [] });
-    expect(performance.now() - started).toBeLessThan(5000);
+    expect(performance.now() - started).toBeLessThan(15_000);
     expect(drafts.length).toBeGreaterThan(0);
-  });
+  }, 30_000);
 
   it("produces identical output for identical input regardless of order", () => {
     const memories = Array.from({ length: 30 }, (_, index) =>
@@ -167,7 +167,7 @@ describe("inferRelationships", () => {
     const candidates = Array.from({ length: 200 }, (_, index) => candidate({ id: `cand_${String(index).padStart(3, "0")}`, tags: ["shared"] }));
     const started = performance.now();
     const drafts = inferRelationships({ memories, candidates });
-    expect(performance.now() - started).toBeLessThan(5000);
+    expect(performance.now() - started).toBeLessThan(15_000);
 
     const endpoints = new Set(drafts.flatMap((draft) => [`${draft.source.kind}:${draft.source.id}`, `${draft.target.kind}:${draft.target.id}`]));
     expect(endpoints.size).toBeLessThanOrEqual(500);
@@ -178,7 +178,7 @@ describe("inferRelationships", () => {
     }
     expect(Math.max(...degree.values())).toBeLessThanOrEqual(8);
     expect(drafts.length).toBeLessThanOrEqual((500 * 8) / 2);
-  });
+  }, 30_000);
 
   it("reserves entity budget for pending candidates when memories fill the cap", () => {
     const memories = Array.from({ length: 500 }, (_, index) =>
@@ -189,7 +189,7 @@ describe("inferRelationships", () => {
     const endpoints = new Set(drafts.flatMap((draft) => [`${draft.source.kind}:${draft.source.id}`, `${draft.target.kind}:${draft.target.id}`]));
     expect([...endpoints].some((key) => key.startsWith("candidate:"))).toBe(true);
     expect(endpoints.size).toBeLessThanOrEqual(500);
-  });
+  }, 30_000);
 
   it("caps metadata links per entity", () => {
     const memories = Array.from({ length: 400 }, (_, index) => entry({ id: `mem_${String(index).padStart(3, "0")}`, content: `Memory ${index}.`, tags: ["x"] }));

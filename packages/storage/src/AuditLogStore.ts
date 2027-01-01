@@ -1,5 +1,5 @@
-import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { processedSessionFingerprint, type AuditEvent, type AuditLogStore } from "@openmembrane/core";
 import { readJsonArray, readJsonObject, writeJsonArray, writeJsonObject } from "./jsonFile";
@@ -24,13 +24,7 @@ export class JsonAuditLogStore implements AuditLogStore {
     }
     const rows = await readJsonArray<AuditEvent>(this.filePath);
     rows.push(event);
-    const temporary = `${this.filePath}.${randomUUID()}.tmp`;
-    try {
-      await writeJsonArray(temporary, rows);
-      await rename(temporary, this.filePath);
-    } finally {
-      await rm(temporary, { force: true });
-    }
+    await writeJsonArray(this.filePath, rows);
     if (fingerprint) {
       await writeJsonObject(this.sessionIndexPath(event.projectId, fingerprint), {});
       await writeFile(this.sessionIndexReadyPath, "");

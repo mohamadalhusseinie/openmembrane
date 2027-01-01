@@ -182,8 +182,16 @@ export class SecretDetector {
 
   /** For free text written to the audit log. What cannot be redacted precisely is left out. */
   redactForAudit(text: string): string {
-    const { redactedText } = this.redact(text);
-    return this.containsSecretInAnyCase(redactedText.replace(/\[REDACTED:[^\]]+\]/g, "")) ? "[REDACTED]" : redactedText;
+    const { redactedText, findings } = this.redact(text);
+    // Only what is outside the redacted spans is checked. Markers that were already in the text are not trusted.
+    const kept: string[] = [];
+    let cursor = 0;
+    for (const { start, end } of findings) {
+      if (start > cursor) kept.push(text.slice(cursor, start));
+      cursor = Math.max(cursor, end);
+    }
+    kept.push(text.slice(cursor));
+    return this.containsSecretInAnyCase(kept.join("\n")) ? "[REDACTED]" : redactedText;
   }
 
   redact(text: string): RedactionResult {

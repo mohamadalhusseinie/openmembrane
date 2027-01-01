@@ -632,6 +632,29 @@ describe("Project service operations", () => {
     }
   });
 
+  it("hands no Team change to review before its decision is recorded", async () => {
+    const { context, handlers } = await createHandlers({ githubRunner: new GitHubModeRunner() });
+    await configureGitHubMode(handlers);
+    await context.memoryStore.save(entry({ id: "mem_pnpm", content: "Use pnpm for package management.", source: { kind: "import", tool: "github" } }));
+    await context.memoryStore.save(entry({ id: "mem_edit", content: "Keep files focused.", source: { kind: "import", tool: "github" } }));
+    await context.pendingCandidateStore.save(candidate({ id: "cand_yarn", content: "Use yarn for package management." }));
+    const append = context.auditLogStore.append.bind(context.auditLogStore);
+    context.auditLogStore.append = async (event) => {
+      if (event.type === "conflict_resolved") throw new Error("simulated audit failure");
+      await append(event);
+    };
+    const [conflict] = await handlers.listMemoryConflicts({});
+    await expect(handlers.resolveMemoryConflict({
+      candidateId: "cand_yarn", conflictToken: conflict!.conflictToken, resolution: "replace_existing",
+    })).rejects.toThrow("simulated audit failure");
+    const edit = { memoryId: "mem_edit", content: "Use yarn for package management." };
+    const { conflictToken } = await handlers.previewMemoryUpdate(edit);
+    await expect(handlers.updateMemory({ ...edit, conflictResolution: { resolution: "replace_existing", conflictToken: conflictToken! } }))
+      .rejects.toThrow("simulated audit failure");
+    await expect(context.collaborationStore.listProposals("project-a")).resolves.toEqual([]);
+    await expect(context.pendingCandidateStore.list("project-a")).resolves.toHaveLength(1);
+  });
+
   it("retains an automatic GitHub proposal when proposal-stage audit persistence fails", async () => {
     const { context, handlers } = await createHandlers({ githubRunner: new GitHubModeRunner() });
     await configureGitHubMode(handlers);

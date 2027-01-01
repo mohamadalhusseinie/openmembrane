@@ -133,7 +133,7 @@ export async function createProjectState(
     memoryStore,
     auditLogStore
   });
-  const conflictService = new MemoryConflictService({ approvalService, pendingCandidateStore, auditLogStore });
+  const conflictService = new MemoryConflictService({ approvalService, memoryStore, pendingCandidateStore, auditLogStore });
   const ingestionService = new IngestionService({ pipeline });
   const localIngestionService = new IngestionService({
     pipeline: new MemoryPipeline({ ...pipelineStores, extractor: new MockMemoryExtractor() }),

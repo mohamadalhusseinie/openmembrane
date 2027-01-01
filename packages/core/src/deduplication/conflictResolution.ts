@@ -27,7 +27,7 @@ export function conflictResolvedEvent(
   projectId: string,
   resolution: ConflictResolution,
   conflicts: readonly ConflictResult[],
-  subject: { memoryId?: string; candidateId?: string },
+  subject: { memoryId?: string; candidateId?: string; sessionFingerprint?: string },
 ): AuditEvent {
   return {
     id: createId("audit"), projectId, type: "conflict_resolved", createdAt: nowIso(),

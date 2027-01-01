@@ -25,9 +25,10 @@ export interface MemoryUpdateResolution {
 }
 
 export interface MemoryUpdatePreview {
+  existing: MemoryEntry;
   updated: MemoryEntry;
   previousSnapshot: Record<string, unknown>;
-  /** Conflicts with other active memories that the edit introduces. */
+  /** Conflicts with other active memories that the edit introduces, and those of an unfinished replacement. */
   conflicts: ConflictResult[];
   conflictToken?: string;
 }
@@ -55,7 +56,7 @@ export class MemoryUpdateService {
   async update(projectId: string, memoryId: string, fields: MemoryUpdateFields, resolution?: MemoryUpdateResolution): Promise<MemoryEntry> {
     const { updated, previousSnapshot, conflicts } = await this.prepare(projectId, memoryId, fields, resolution);
     const now = updated.updatedAt;
-    // Recorded first: once the edit is saved, its conflicts are no longer new and the decision could not be repeated.
+    // Recorded first, so that an interrupted replacement can be recognized and repeated.
     if (resolution !== undefined) await this.recordResolution(projectId, memoryId, resolution, conflicts);
     await this.memoryStore.save(updated);
     await this.auditLogStore.append({
@@ -77,6 +78,18 @@ export class MemoryUpdateService {
     }
 
     return updated;
+  }
+
+  /** Memories that an earlier decision for this memory replaces. One that is still active was missed by an interruption. */
+  private async unfinishedReplacements(projectId: string, memoryId: string): Promise<string[]> {
+    const replaced = new Map<string, boolean>();
+    for (const { type, entityId, details } of await this.auditLogStore.list(projectId)) {
+      if (type !== "conflict_resolved" || entityId !== memoryId || !Array.isArray(details?.conflicts)) continue;
+      for (const conflict of details.conflicts as Array<{ memoryId: string }>) {
+        replaced.set(conflict.memoryId, details.resolution !== "keep_both");
+      }
+    }
+    return [...replaced].filter(([, value]) => value).map(([id]) => id);
   }
 
   async recordResolution(
@@ -211,8 +224,12 @@ export class MemoryUpdateService {
     const others = (await this.memoryStore.list(projectId)).filter((memory) => memory.status === "active" && memory.id !== memoryId);
     const detector = new ConflictDetector();
     const known = new Set(detector.findConflicts(existing, others).map(({ memory }) => memory.id));
+    if (known.size > 0) {
+      for (const id of await this.unfinishedReplacements(projectId, memoryId)) known.delete(id);
+    }
     const conflicts = detector.findConflicts(updated, others).filter(({ memory }) => !known.has(memory.id));
     return {
+      existing,
       updated,
       previousSnapshot,
       conflicts,

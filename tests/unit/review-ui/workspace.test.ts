@@ -747,6 +747,23 @@ describe("contradictions between proposals and saved memories", () => {
       .toEqual({ resolution: "merge", conflictToken: "token-1", content: "Use the shared guide." });
   });
 
+  it("keeps the merged text until the merge is saved", async () => {
+    const { context, api, queue } = await setupQueue();
+    runInContext("mergeDrafts.set('cand_new', 'Use the <shared> guide.')", context);
+    const respond = api.getMockImplementation()!;
+    api.mockImplementation(async (path: string) => {
+      if (path.endsWith("/resolve")) throw new Error("Refused");
+      return respond(path);
+    });
+    const merge = "resolveConflict({ id: 'cand_new', token: 'token-1' }, 'merge', 'Use the <shared> guide.')";
+    await runInContext(merge, context);
+    expect(queue.innerHTML).toContain("required>Use the &lt;shared&gt; guide.</textarea>");
+    expect(queue.innerHTML).toContain('class="candidate-edit" open>');
+    api.mockImplementation(async (path: string) => path.endsWith("/resolve") ? { resolution: "merge", memory: entry() } : respond(path));
+    await runInContext(merge, context);
+    expect(queue.innerHTML).not.toContain("&lt;shared&gt; guide.</textarea>");
+  });
+
   it.each([
     { title: "a refused edit", conflictResolution: undefined, error: { code: "MEMORY_CONFLICT" } },
     { title: "an outdated decision", conflictResolution: { resolution: "keep_both", conflictToken: "old" }, error: { code: "VALIDATION_ERROR" } },

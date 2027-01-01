@@ -130,7 +130,14 @@ const proposalConflictNotResolved: SyncProblem = {
   message: "An open pull request conflicts with the default branch and could not be updated. OpenMembrane tries again after a later retrieval.",
 };
 
-type ProposalRemovals = Required<Pick<CollaborationProposal, "removalMemoryIds">> & Pick<CollaborationProposal, "removalHashes">;
+/** What the user decided, bound to the versions that the decision was made for. */
+type ProposalDecision = Pick<CollaborationProposal, "removalMemoryIds" | "removalHashes" | "skippedRemovalIds" | "baseHashes">;
+
+const sharedVersionChanged: SyncProblem = {
+  code: "GITHUB_MEMORY_CHANGED",
+  message: "The shared version of the memory changed after you last saw it, so your change was not published. " +
+    "Review the current version after the next refresh and repeat the change.",
+};
 
 function removalsSkipped(memoryIds: readonly string[]): SyncProblem {
   return {
@@ -473,16 +480,25 @@ export class GitHubTeamService {
     removalMemoryIds: string[] = [],
     recorded = false,
   ): Promise<PublishAcceptedMemoryResult> {
+    const decision = await this.removalsOf(entry.projectId, removalMemoryIds);
     return this.runProjectOperation(entry.projectId, () =>
-      this.publishProjectMemory(entry.projectId, entry.id, entry, "upsert", removalMemoryIds, false, recorded));
+      this.publishProjectMemory(entry.projectId, entry.id, entry, "upsert", decision, false, recorded));
   }
 
-  /** Saves a proposal that a later retry publishes if the first attempt never finishes. Makes no GitHub request. */
+  /**
+   * Saves a proposal that a later retry publishes if the first attempt never finishes. Makes no GitHub request. Runs before
+   * the local copy is staged, which may be one in use that the accepted candidate repeats.
+   */
   async recordAcceptedMemory(entry: MemoryEntry, removalMemoryIds: string[] = []): Promise<boolean> {
-    return this.runProjectOperation(entry.projectId, () => this.recordNewProposal(entry, removalMemoryIds));
+    const current = await this.memoryStore.findById(entry.projectId, entry.id);
+    const decision: ProposalDecision = {
+      ...await this.removalsOf(entry.projectId, removalMemoryIds),
+      ...(current?.status === "active" ? basedOn(current) : {}),
+    };
+    return this.runProjectOperation(entry.projectId, () => this.recordNewProposal(entry, decision));
   }
 
-  private async recordNewProposal(entry: MemoryEntry, removalMemoryIds: string[]): Promise<boolean> {
+  private async recordNewProposal(entry: MemoryEntry, decision: ProposalDecision): Promise<boolean> {
     let memory: SharedMemoryEntry;
     try {
       memory = sharedMemory(entry);
@@ -496,7 +512,7 @@ export class GitHubTeamService {
     if (existing !== undefined && existing.state !== "rejected" && existing.state !== "active") return false;
     const timestamp = this.now();
     const proposal = acceptedAt(onBranch(
-      this.proposalForAttempt(undefined, memory, timestamp, false, "upsert", await this.removalsOf(entry.projectId, removalMemoryIds)),
+      this.proposalForAttempt(undefined, memory, timestamp, false, "upsert", decision),
       proposalBranch(entry.id, timestamp, existing !== undefined),
     ), timestamp);
     await this.collaborationStore.saveProposal(this.failedProposal(proposal, timestamp, publicationFailed.code));
@@ -525,15 +541,16 @@ export class GitHubTeamService {
     });
   }
 
-  async updateProposal(memoryId: string, entry: MemoryEntry, removalMemoryIds: string[] = []): Promise<PublishAcceptedMemoryResult> {
-    if (entry.id !== memoryId) {
+  /** `existing` is the version that the edit was made from. */
+  async updateProposal(existing: MemoryEntry, entry: MemoryEntry, removalMemoryIds: string[] = []): Promise<PublishAcceptedMemoryResult> {
+    if (entry.id !== existing.id) {
       return { kind: "rejected", code: "GITHUB_MEMORY_INVALID", message: "The memory ID does not match the update request." };
     }
-    return this.publish(entry.projectId, memoryId, entry, "upsert", removalMemoryIds);
+    return this.publish(existing, entry, "upsert", removalMemoryIds);
   }
 
   async supersedeMemory(entry: MemoryEntry): Promise<PublishAcceptedMemoryResult> {
-    return this.publish(entry.projectId, entry.id, entry, "remove");
+    return this.publish(entry, entry, "remove");
   }
 
   async refreshBeforeRetrieval(projectId: string): Promise<void> {
@@ -623,7 +640,7 @@ export class GitHubTeamService {
         proposal.memory.id,
         { ...proposal.memory, source: { kind: "manual" } },
         proposal.operation ?? "upsert",
-        proposal.removalMemoryIds ?? [],
+        proposal,
         true,
       );
     }
@@ -697,7 +714,9 @@ export class GitHubTeamService {
       const reviewedCommit = parseCommit(await this.github.headCommit(checkoutPath));
       if (reviewedCommit === undefined) throw new Error("The proposal branch has no readable commit.");
       await this.startMergeOfDefaultBranch(config);
-      await this.writeProposalFiles(config, proposed ?? proposal.memory, operation, proposal.removalMemoryIds ?? []);
+      // The relation already proves that the default branch has no other version of this memory.
+      const { baseHashes: _checked, ...content } = proposal;
+      await this.writeProposalFiles(config, { ...content, memory: proposed ?? proposal.memory });
       await this.runPublicationCommand(this.github.addOpenMembraneFiles(checkoutPath));
       await this.runPublicationCommand(this.github.commit(checkoutPath, `memory: resolve conflict of ${proposal.memory.id}`));
       await this.runPublicationCommand(this.github.pushBranchFrom(checkoutPath, review.branch, reviewedCommit));
@@ -998,21 +1017,22 @@ export class GitHubTeamService {
   }
 
   private async publish(
-    projectId: string,
-    memoryId: string,
+    existing: MemoryEntry,
     entry: MemoryEntry,
-    operation: "upsert" | "remove" = "upsert",
+    operation: "upsert" | "remove",
     removalMemoryIds: string[] = [],
   ): Promise<PublishAcceptedMemoryResult> {
-    return this.runProjectOperation(projectId, () => this.publishProjectMemory(projectId, memoryId, entry, operation, removalMemoryIds));
+    const { projectId, id } = existing;
+    const decision: ProposalDecision = { ...await this.removalsOf(projectId, removalMemoryIds), ...basedOn(existing) };
+    return this.runProjectOperation(projectId, () => this.publishProjectMemory(projectId, id, entry, operation, decision));
   }
 
   private async publishProjectMemory(
     projectId: string,
     memoryId: string,
     entry: MemoryEntry,
-    operation: "upsert" | "remove" = "upsert",
-    removalMemoryIds: string[] = [],
+    operation: "upsert" | "remove",
+    decided: ProposalDecision,
     automaticRetry = false,
     recorded = false,
   ): Promise<PublishAcceptedMemoryResult> {
@@ -1032,19 +1052,17 @@ export class GitHubTeamService {
     let existing = withoutForeignReview(await this.collaborationStore.getProposal(projectId, memoryId), config.repository);
     // A record that only announces this first attempt is not a failed one.
     let recordedBranch: string | undefined;
-    const decidedHashes = automaticRetry || recorded ? existing?.removalHashes : undefined;
+    const decision = recorded && existing !== undefined ? existing
+      : automaticRetry ? decided
+      : withKnownVersion(decided, existing);
     if (recorded && existing?.state === "sync_failed" && existing.review === undefined && existing.retry.attempts === 1) {
       recordedBranch = existing.retry.branch;
       existing = undefined;
     }
     const timestamp = this.now();
     const finished = existing?.state === "active" || existing?.state === "rejected";
-    // A retry removes only the versions that the user decided about.
-    const removals: ProposalRemovals = automaticRetry || decidedHashes !== undefined
-      ? { removalMemoryIds, ...(decidedHashes === undefined ? {} : { removalHashes: decidedHashes }) }
-      : await this.removalsOf(projectId, removalMemoryIds);
     const attemptOf = (freshAttempt: boolean): CollaborationProposal => {
-      const attempt = this.proposalForAttempt(existing, memory, timestamp, freshAttempt, operation, removals);
+      const attempt = this.proposalForAttempt(existing, memory, timestamp, freshAttempt, operation, decision);
       if (!automaticRetry) return acceptedAt(attempt, timestamp);
       const accepted = existing?.retry.acceptedAt;
       return accepted === undefined ? attempt : { ...attempt, retry: { ...attempt.retry, acceptedAt: accepted } };
@@ -1143,7 +1161,7 @@ export class GitHubTeamService {
         proposal = withoutRemovals(proposal, skippedRemovals);
         await this.recordSyncProblem(projectId, removalsSkipped(skippedRemovals), "publish_github_memory");
       }
-      await this.writeProposalFiles(config, memory, proposal.operation ?? "upsert", proposal.removalMemoryIds ?? []);
+      await this.writeProposalFiles(config, proposal);
       await this.runPublicationCommand(this.github.addOpenMembraneFiles(config.checkoutPath));
       // If only the answer to an earlier push was lost, the branch already has these files.
       await this.runPublicationCommand(this.github.commit(config.checkoutPath, `memory: ${action} ${memoryId}`, { allowEmpty: true }));
@@ -1160,7 +1178,7 @@ export class GitHubTeamService {
         base: config.repository.defaultBranch,
         head: branch,
         title: `memory: ${action} ${memoryId}`,
-        body: proposalDescription(memory, proposal.operation === "remove" ? "remove" : action === "propose" ? "create" : "update", skippedRemovals),
+        body: proposalDescription(memory, proposal.operation === "remove" ? "remove" : action === "propose" ? "create" : "update", proposal.skippedRemovalIds ?? []),
       };
       let review = existingReview;
       if (review === undefined) {
@@ -1278,13 +1296,15 @@ export class GitHubTeamService {
     timestamp: string,
     freshAttempt = false,
     operation: "upsert" | "remove" = "upsert",
-    { removalMemoryIds, removalHashes }: ProposalRemovals = { removalMemoryIds: [] },
+    { removalMemoryIds = [], removalHashes, skippedRemovalIds, baseHashes }: ProposalDecision = {},
   ): CollaborationProposal {
     return {
       projectId: memory.projectId,
       memory,
       operation,
       ...(removalMemoryIds.length === 0 ? {} : { removalMemoryIds, ...(removalHashes === undefined ? {} : { removalHashes }) }),
+      ...(skippedRemovalIds === undefined ? {} : { skippedRemovalIds }),
+      ...(baseHashes === undefined ? {} : { baseHashes }),
       state: existing?.state ?? "proposed",
       ...(freshAttempt || existing?.review === undefined ? {} : { review: existing.review }),
       retry: freshAttempt ? { status: "not_scheduled", attempts: 0 } : existing?.retry ?? { status: "not_scheduled", attempts: 0 },
@@ -1294,7 +1314,8 @@ export class GitHubTeamService {
   }
 
   /** The local copies are what the user saw when deciding that they are replaced. */
-  private async removalsOf(projectId: string, removalMemoryIds: string[]): Promise<ProposalRemovals> {
+  private async removalsOf(projectId: string, removalMemoryIds: string[]): Promise<ProposalDecision> {
+    if (removalMemoryIds.length === 0) return {};
     const removalHashes: Record<string, string> = {};
     for (const id of removalMemoryIds) {
       const memory = await this.memoryStore.findById(projectId, id);
@@ -1316,11 +1337,13 @@ export class GitHubTeamService {
 
   private async writeProposalFiles(
     config: CollaborationProjectConfig,
-    memory: SharedMemoryEntry,
-    operation: "upsert" | "remove",
-    removalMemoryIds: readonly string[],
+    { memory, operation = "upsert", removalMemoryIds = [], baseHashes }: CollaborationProposal,
   ): Promise<void> {
-    const { memories: defaultMemories, generatedAt } = await this.defaultBranchSnapshot(config, memory.id);
+    const { memories: defaultMemories, generatedAt, proposed } = await this.defaultBranchSnapshot(config, memory.id);
+    if (baseHashes !== undefined && proposed !== undefined &&
+      ![...baseHashes, sharedMemoryContentHash(memory)].includes(sharedMemoryContentHash(proposed))) {
+      throw new PublicationBlockedError(sharedVersionChanged);
+    }
     const removedIds = new Set(operation === "remove" ? [memory.id] : removalMemoryIds);
     if (![...removedIds].every(isSafeMemoryId)) throw new Error("A removed memory has an unsafe ID.");
     const memories = operation === "remove"
@@ -1393,10 +1416,14 @@ export class GitHubTeamService {
     await this.collaborationStore.saveProjectConfig({ ...config, repositoryInitialized: true, updatedAt: this.now() });
   }
 
+  /**
+   * The shared version of the proposed memory is returned on its own, and left out if it is invalid or does not match the
+   * manifest, because a proposal may repair it.
+   */
   private async defaultBranchSnapshot(
     config: CollaborationProjectConfig,
     proposedMemoryId?: string,
-  ): Promise<{ memories: SharedMemoryEntry[]; generatedAt?: string }> {
+  ): Promise<{ memories: SharedMemoryEntry[]; generatedAt?: string; proposed?: SharedMemoryEntry }> {
     const manifestResult = await this.github.showRemoteFile(config.checkoutPath, config.repository.defaultBranch, ".openmembrane/manifest.json");
     if (!succeeded(manifestResult)) {
       if (manifestResult.errorCode === outputTooLargeErrorCode) throw new PublicationBlockedError(memoryLimitExceeded);
@@ -1422,7 +1449,9 @@ export class GitHubTeamService {
     if (validation.valid.some((item) => hashes.get(item.id) !== sharedMemoryContentHash(item))) {
       throw new Error("Default branch memory snapshot hash mismatch.");
     }
-    return { memories: validation.valid, generatedAt: manifest.value.generatedAt };
+    const proposed = validateMemoryFiles(files.filter((file) => !snapshotFiles.includes(file)), config.projectId).valid
+      .find((item) => hashes.get(item.id) === sharedMemoryContentHash(item));
+    return { memories: validation.valid, generatedAt: manifest.value.generatedAt, ...(proposed === undefined ? {} : { proposed }) };
   }
 
   /** Returns undefined when a read times out or all reads together take too long, so a partial snapshot is never used. */
@@ -1817,10 +1846,29 @@ function withoutForeignReview(
 }
 
 function withoutRemovals(proposal: CollaborationProposal, memoryIds: readonly string[]): CollaborationProposal {
-  const { removalMemoryIds = [], removalHashes, ...rest } = proposal;
+  const { removalMemoryIds = [], removalHashes, skippedRemovalIds = [], ...rest } = proposal;
   const remaining = removalMemoryIds.filter((id) => !memoryIds.includes(id));
-  return remaining.length === 0 ? rest
-    : { ...rest, removalMemoryIds: remaining, ...(removalHashes === undefined ? {} : { removalHashes }) };
+  const kept = { ...rest, skippedRemovalIds: [...skippedRemovalIds, ...memoryIds] };
+  return remaining.length === 0 ? kept
+    : { ...kept, removalMemoryIds: remaining, ...(removalHashes === undefined ? {} : { removalHashes }) };
+}
+
+/** Nothing to compare if the local copy could never have been shared, for example because of its content. */
+function basedOn(memory: MemoryEntry): Pick<CollaborationProposal, "baseHashes"> {
+  try {
+    return { baseHashes: [sharedMemoryContentHash(sharedMemory(memory))] };
+  } catch {
+    return {};
+  }
+}
+
+/** The user also knows the version in their own earlier proposal, which may have been merged in the meantime. */
+function withKnownVersion(decision: ProposalDecision, existing: CollaborationProposal | undefined): ProposalDecision {
+  if (decision.baseHashes === undefined || (existing?.state !== "proposed" && existing?.state !== "sync_failed")) return decision;
+  return {
+    ...decision,
+    baseHashes: [...new Set([...decision.baseHashes, ...existing.baseHashes ?? [], sharedMemoryContentHash(existing.memory)])],
+  };
 }
 
 function onBranch(proposal: CollaborationProposal, branch: string): CollaborationProposal {

@@ -88,7 +88,9 @@ describe("MemoryConflictService", () => {
 
   it("does not write a secret in the reason to the audit log", async () => {
     const secret = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8";
-    for (const reason of [`Leaked ${secret} here`, `Leaked ${secret.toUpperCase()} here`]) {
+    for (const reason of [
+      `Leaked ${secret} here`, `Leaked ${secret.toUpperCase()} here`, `Leaked [REDACTED:${secret.toUpperCase()}] here`,
+    ]) {
       const { conflicts, token, auditLogStore } = await setUp();
       await conflicts.resolve("project-a", { candidateId: "cand_new", conflictToken: await token(), resolution: "keep_existing", reason });
       const log = JSON.stringify(await auditLogStore.list("project-a"));
@@ -114,6 +116,14 @@ describe("MemoryConflictService", () => {
     const { conflicts, token, status } = await setUp();
     await conflicts.resolve("project-a", { candidateId: "cand_new", conflictToken: await token(), resolution: "keep_both" });
     expect(await status()).toEqual({ [react]: "active", [angular]: "active" });
+  });
+
+  it("keeps a confidential proposal on its own although a less sensitive memory says the same", async () => {
+    const { conflicts, memoryStore, token } = await setUp({ sensitivity: "confidential" });
+    await memoryStore.save(entry({ id: "mem_internal", content: angular }));
+    const saved = await conflicts.resolve("project-a", { candidateId: "cand_new", conflictToken: await token(), resolution: "keep_both" });
+    expect(saved).toMatchObject({ content: angular, sensitivity: "confidential" });
+    expect(saved?.id).not.toBe("mem_internal");
   });
 
   it("saves the merged text in place of both sides with the strictest sensitivity", async () => {
@@ -221,6 +231,21 @@ describe("contradictions through an edit of a saved memory", () => {
     expect(await events()).toContain("conflict_resolved");
     // The accepted coexistence does not block unrelated edits.
     await expect(updates.update("project-a", "mem_edit", { tags: ["ui"] })).resolves.toMatchObject({ tags: ["ui"] });
+  });
+
+  it("can be repeated after the replaced memory could not be retired", async () => {
+    const { updates, memoryStore, status } = await setUpEdit();
+    const edit = { content: angular };
+    const decide = async () => {
+      const { conflictToken } = await updates.preview("project-a", "mem_edit", edit);
+      return updates.update("project-a", "mem_edit", edit, { resolution: "replace_existing", conflictToken: conflictToken! });
+    };
+    vi.spyOn(memoryStore, "supersede").mockRejectedValueOnce(new Error("Unavailable"));
+    await expect(decide()).rejects.toThrow("Unavailable");
+    expect(await status()).toEqual({ [react]: "active", [angular]: "active" });
+    await expect(updates.update("project-a", "mem_edit", edit)).rejects.toMatchObject({ code: "MEMORY_CONFLICT" });
+    await decide();
+    expect(await status()).toEqual({ [react]: "superseded", [angular]: "active" });
   });
 
   it("accepts a decision only for the edit that was previewed", async () => {

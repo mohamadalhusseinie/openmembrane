@@ -45,7 +45,7 @@ export function sessionCandidateFingerprint(candidate: MemoryCandidate): string 
 export function processedSessionFingerprint(event: AuditEvent): string | undefined {
   const fingerprint = event.details?.sessionFingerprint;
   if (typeof fingerprint !== "string" || !/^[a-f0-9]{64}$/.test(fingerprint)) return undefined;
-  const processed = event.type === "memory_saved" || (event.type === "candidate_rejected" &&
+  const processed = event.type === "memory_saved" || event.type === "conflict_resolved" || (event.type === "candidate_rejected" &&
     (event.details?.rejectedByUser === true || event.details?.processedSession === true));
   return processed ? fingerprint : undefined;
 }

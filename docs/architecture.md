@@ -463,20 +463,23 @@ pending and listed.
 - **Bulk approval skips contradictions** and reports them.
 - **Every decision is audited** as `conflict_resolved`, next to the usual
   `memory_saved`, `candidate_rejected`, and `memory_superseded` events. It is
-  recorded before any memory is superseded or the candidate is removed, so if
-  recording fails, the decision can be repeated.
+  recorded before anything is saved, superseded, proposed to a team, or removed,
+  so if recording fails, the decision can be repeated. The event also marks the
+  original proposal as handled: processing the same session again does not bring
+  it back after a merge.
 
 Editing a saved memory (`updateMemory`) runs the same check, but only for
-contradictions that the edit introduces. Such an edit is refused with
+contradictions that the edit introduces, or that an interrupted replacement left
+behind. Such an edit is refused with
 `MEMORY_CONFLICT` unless it carries `replace_existing` or `keep_both` with the
 token from `previewMemoryUpdate`. To keep the other memory, do not save the edit;
 to merge, save different content.
 
 In GitHub Team mode, accepted text becomes a pull request, and replaced memories
 are proposed for removal in the same pull request. They stay active until it is
-merged. A replaced memory that a teammate changed in the meantime is not removed;
-see [Proposals](github-team-reference.md#proposals). Listing contradictions reads local state only; teammates' changes are
-imported by normal retrieval.
+merged. Edits and removals apply only to the version you saw; see
+[Proposals](github-team-reference.md#proposals). Listing contradictions reads
+local state only; teammates' changes are imported by normal retrieval.
 
 ## Memory Policy
 

@@ -519,13 +519,12 @@ export function createProjectOperations(context: ProjectState) {
       const projectId = resolveProjectId(context, input.projectId);
       return withInferredRelationshipRefresh(context, projectId, async () => {
         if (await isGitHubTeamMode(context, projectId)) {
-          const { updated, conflicts } = await context.updateService.prepare(projectId, input.memoryId, updateFields(input), input.conflictResolution);
+          const { existing, updated, conflicts } = await context.updateService.prepare(projectId, input.memoryId, updateFields(input), input.conflictResolution);
           const removals = input.conflictResolution?.resolution === "replace_existing" ? conflicts.map(({ memory }) => memory.id) : [];
-          const result = await context.githubTeamService.updateProposal(input.memoryId, updated, removals);
-          if (input.conflictResolution !== undefined && result.kind !== "rejected") {
+          if (input.conflictResolution !== undefined) {
             await context.updateService.recordResolution(projectId, input.memoryId, input.conflictResolution, conflicts);
           }
-          return { ...updated, ...result };
+          return { ...updated, ...await context.githubTeamService.updateProposal(existing, updated, removals) };
         }
         return new EvidenceFreshnessChecker(context.projectRoot).annotate(await context.updateService.update(
           projectId, input.memoryId, updateFields(input), input.conflictResolution));

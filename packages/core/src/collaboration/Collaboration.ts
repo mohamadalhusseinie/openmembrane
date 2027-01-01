@@ -96,6 +96,10 @@ export interface CollaborationProposal {
   removalMemoryIds?: string[];
   /** Content hashes, by memory ID, of the versions whose removal was decided. Another shared version is not removed. */
   removalHashes?: Record<string, string>;
+  /** Memories that stay because their shared version was not the one whose removal was decided. */
+  skippedRemovalIds?: string[];
+  /** Content hashes of the versions that an edit was based on. Another shared version is not overwritten. */
+  baseHashes?: string[];
   state: ProposalState;
   review?: CollaborationReview;
   retry: ProposalRetryState;

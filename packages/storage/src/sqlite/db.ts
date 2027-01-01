@@ -124,7 +124,7 @@ function initSchema(db: Database.Database): void {
       SELECT projectId, json_extract(details, '$.sessionFingerprint') FROM audit_log
       WHERE length(json_extract(details, '$.sessionFingerprint')) = 64
         AND json_extract(details, '$.sessionFingerprint') NOT GLOB '*[^a-f0-9]*'
-        AND (type = 'memory_saved' OR (type = 'candidate_rejected'
+        AND (type IN ('memory_saved', 'conflict_resolved') OR (type = 'candidate_rejected'
           AND (json_extract(details, '$.rejectedByUser') = 1 OR json_extract(details, '$.processedSession') = 1)))
       `);
     }

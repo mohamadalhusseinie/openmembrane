@@ -80,10 +80,10 @@ export class MemoryApprovalService {
   }
 
   /** Active memories the candidate contradicts now, which can differ from those recorded when it was queued. */
-  async liveConflicts(candidate: MemoryCandidate): Promise<ConflictResult[]> {
+  async liveConflicts(candidate: MemoryCandidate, memories?: readonly MemoryEntry[]): Promise<ConflictResult[]> {
     // A merge that stopped halfway has already saved the candidate's own memory.
     const ownId = memoryIdForCandidate(candidate.id);
-    return new ConflictDetector().findConflicts(candidate, (await this.memoryStore.list(candidate.projectId))
+    return new ConflictDetector().findConflicts(candidate, (memories ?? await this.memoryStore.list(candidate.projectId))
       .filter((memory) => memory.status === "active" && memory.id !== ownId));
   }
 
@@ -103,8 +103,8 @@ export class MemoryApprovalService {
     candidate: MemoryCandidate,
     replaces: readonly string[],
     options: MemoryApprovalOptions & {
-      /** Runs once the memory is saved. If it fails, nothing is retired and the candidate stays pending. */
-      onSaved?: (memory: MemoryEntry) => Promise<void>;
+      /** Records the conflict decision. Runs after every check and before anything is saved or handed to a review. */
+      beforeSave?: (memoryId: string) => Promise<void>;
     } = {},
   ): Promise<MemoryEntry> {
     const { projectId, id: candidateId } = candidate;
@@ -118,16 +118,18 @@ export class MemoryApprovalService {
     }
 
     const detector = new ConflictDetector();
+    const decided = options.beforeSave !== undefined;
     // A duplicate is not staged, which would lose the replacements that the reviewer must see.
     const duplicate = options.stage !== undefined && replaces.length > 0 ? undefined : this.deduplicator.findDuplicate(candidate,
       (await this.memoryStore.list(projectId)).filter((memory) =>
-        !detector.contradicts(candidate, memory) && (replaces.length === 0 || (
-          // Only a memory in use that says exactly the same can take over from the ones being replaced.
+        !detector.contradicts(candidate, memory) && (!decided || (
+          // After a decision, only a memory in use that says exactly the same can take the place of the accepted text.
           memory.status === "active" && !replaces.includes(memory.id) && memory.scope === candidate.scope &&
           normalizeMemoryContent(memory.content) === normalizeMemoryContent(candidate.content) &&
           sensitivityRank(memory.sensitivity) >= sensitivityRank(candidate.sensitivity)))));
     const fingerprint = sessionCandidateFingerprint(candidate);
     const approvedAt = nowIso();
+    await options.beforeSave?.(duplicate?.id ?? memoryIdForCandidate(candidateId));
     const memory = duplicate ?? await saveAcceptedMemory(
       this.memoryStore,
       memoryEntryFromCandidate(candidate, approvedAt),
@@ -146,7 +148,6 @@ export class MemoryApprovalService {
         ...(fingerprint ? { sessionFingerprint: fingerprint } : {})
       }
     }, options.stage !== undefined);
-    await options.onSaved?.(memory);
     if (options.stage === undefined) {
       for (const conflictId of replaces) {
         const conflict = await this.memoryStore.findById(projectId, conflictId);

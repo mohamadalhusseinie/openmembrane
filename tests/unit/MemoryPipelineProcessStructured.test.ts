@@ -94,6 +94,26 @@ describe("MemoryPipeline.processStructured", () => {
       .toEqual(["Use Angular for the frontend UI framework."]);
   });
 
+  it("does not propose the original text again after it was merged with the existing memory", async () => {
+    const stores = await createPipeline();
+    await stores.pipeline.processStructured("project-a", [candidate({ content: "Use React for the frontend UI framework.", source: { kind: "manual" } })]);
+    const proposal = candidate({
+      id: "cand_session", content: "Use Angular for the frontend UI framework.",
+      source: { kind: "session", tool: "opencode", sessionId: "ses_merge" },
+    });
+    await stores.pipeline.processStructured("project-a", [proposal]);
+    const conflicts = new MemoryConflictService({ ...stores, approvalService: new MemoryApprovalService(stores) });
+    const [conflict] = await conflicts.list("project-a");
+    const content = "New frontend screens follow the shared component guide.";
+    await conflicts.resolve("project-a", {
+      candidateId: conflict!.candidate.id, conflictToken: conflict!.conflictToken, resolution: "merge", content,
+    });
+    const replay = await stores.pipeline.processStructured("project-a", [{ ...proposal, id: "cand_replay" }]);
+    expect(replay.saved).toEqual([]);
+    expect(replay.pending).toEqual([]);
+    expect((await stores.memoryStore.list("project-a")).map((memory) => memory.content)).toEqual([content]);
+  });
+
   it("allows a later retry after policy rejection rather than marking incomplete extraction handled", async () => {
     const { pipeline } = await createPipeline();
     const source = { kind: "session", tool: "opencode", sessionId: "ses_retry" } as const;

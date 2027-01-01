@@ -494,6 +494,7 @@ FORM: Familiar developer-tool conventions, explicitly selected by the user; no d
 <script>
 const tabsLoaded = { overview: false, memories: false, pending: false, audit: false, diagnostics: false, graph: false, stale: false, export: false, team: false };
 const memoryDrafts = new Map();
+const mergeDrafts = new Map();
 const pendingMemoryMutations = new Map();
 let currentTab = 'overview';
 let candidateMutationPending = false;
@@ -934,6 +935,7 @@ function candidateConflictHtml(item, isSecret) {
   const attributes = `data-id="${escapeHtml(candidate.id)}" data-token="${escapeHtml(conflictToken)}"`;
   const blocked = isSecret || candidateMutationPending ? 'disabled' : '';
   const saved = conflicts.length === 1 ? 'saved memory' : 'saved memories';
+  const draft = mergeDrafts.get(candidate.id);
   return `<section class="conflict" aria-label="Contradiction with saved knowledge">
     <strong>This contradicts your ${saved}</strong>
     <p class="hint">Nothing changes until you decide. To decide later, leave the proposal here.</p>
@@ -943,8 +945,8 @@ function candidateConflictHtml(item, isSecret) {
       <button class="btn" type="button" ${attributes} onclick="resolveConflict(this.dataset, 'replace_existing')" ${blocked}>Replace with proposal</button>
       <button class="btn" type="button" ${attributes} onclick="resolveConflict(this.dataset, 'keep_both')" ${blocked}>Keep both</button>
     </div>
-    ${isSecret ? '' : `<details class="candidate-edit"><summary>Write one merged memory</summary><form class="review-form" ${attributes} onsubmit="event.preventDefault(); resolveConflict(this.dataset, 'merge', new FormData(this).get('content'))">
-      <label>Merged text<textarea name="content" required>${escapeHtml(candidate.content)}</textarea></label>
+    ${isSecret ? '' : `<details class="candidate-edit" ${draft === undefined ? '' : 'open'}><summary>Write one merged memory</summary><form class="review-form" ${attributes} oninput="mergeDrafts.set(this.dataset.id, new FormData(this).get('content'))" onsubmit="event.preventDefault(); resolveConflict(this.dataset, 'merge', new FormData(this).get('content'))">
+      <label>Merged text<textarea name="content" required>${escapeHtml(draft ?? candidate.content)}</textarea></label>
       <p class="hint">The merged text is saved and replaces the ${saved} shown above.</p>
       <button class="btn" type="submit" ${blocked}>Save merged memory</button>
     </form></details>`}
@@ -1272,7 +1274,10 @@ async function resolveConflict({ id, token }, resolution, content) {
   };
   return mutateCandidates(`/api/candidates/${encodeURIComponent(id)}/resolve`, {
     resolution, conflictToken: token, ...(content === undefined ? {} : { content }),
-  }, saved[resolution]);
+  }, result => {
+    mergeDrafts.delete(id);
+    return saved[resolution](result);
+  });
 }
 
 async function approveAllCandidates() {

@@ -1,9 +1,10 @@
 import type { ConflictResult } from "../deduplication/ConflictDetector";
+import { sessionCandidateFingerprint } from "../deduplication/Deduplicator";
 import { assertConflictToken, conflictResolvedEvent, conflictToken, type ConflictResolution } from "../deduplication/conflictResolution";
 import { OpenMembraneError } from "../errors/OpenMembraneError";
 import { sensitivityRank, type MemoryCandidate } from "../types/MemoryCandidate";
 import type { MemoryEntry, StageMemory } from "../types/MemoryEntry";
-import type { AuditLogStore, PendingCandidateStore } from "../types/Storage";
+import type { AuditLogStore, MemoryStore, PendingCandidateStore } from "../types/Storage";
 import type { MemoryApprovalService } from "./MemoryApprovalService";
 
 export interface MemoryConflict {
@@ -31,14 +32,16 @@ export interface ResolveConflictOptions {
 export class MemoryConflictService {
   constructor(private readonly options: {
     approvalService: MemoryApprovalService;
+    memoryStore: MemoryStore;
     pendingCandidateStore: PendingCandidateStore;
     auditLogStore: AuditLogStore;
   }) {}
 
   async list(projectId: string): Promise<MemoryConflict[]> {
     const items: MemoryConflict[] = [];
+    const memories = await this.options.memoryStore.list(projectId);
     for (const candidate of await this.options.pendingCandidateStore.list(projectId)) {
-      const item = await this.describe(candidate);
+      const item = await this.describe(candidate, memories);
       if (item.conflicts.length > 0) items.push(item);
     }
     return items.sort((left, right) => right.candidate.updatedAt.localeCompare(left.candidate.updatedAt));
@@ -63,9 +66,12 @@ export class MemoryConflictService {
     }
     assertConflictToken(input.conflictToken, current);
 
-    // Recorded before anything is retired or the candidate is removed, so that a failure leaves the decision to be repeated.
-    const record = (memory?: MemoryEntry): Promise<void> => auditLogStore.append(conflictResolvedEvent(projectId, input.resolution, conflicts, {
-      ...(memory === undefined ? {} : { memoryId: memory.id }), candidateId: candidate.id,
+    // Recorded before anything else is stored, so that no decision takes effect unrecorded and a failure leaves it to be repeated.
+    // The fingerprint is that of the original proposal: a merge saves another text, and the same session may be processed again.
+    const sessionFingerprint = sessionCandidateFingerprint(candidate);
+    const record = (memoryId?: string): Promise<void> => auditLogStore.append(conflictResolvedEvent(projectId, input.resolution, conflicts, {
+      ...(memoryId === undefined ? {} : { memoryId }), candidateId: candidate.id,
+      ...(sessionFingerprint === undefined ? {} : { sessionFingerprint }),
     }));
     if (input.resolution === "keep_existing") {
       await options.beforeChange?.();
@@ -79,11 +85,11 @@ export class MemoryConflictService {
       await options.beforeChange?.();
     }
     const replaces = input.resolution === "keep_both" ? [] : conflicts.map((conflict) => conflict.memory.id);
-    return approvalService.accept(accepted, replaces, { onSaved: record, ...(options.stage === undefined ? {} : { stage: options.stage }) });
+    return approvalService.accept(accepted, replaces, { beforeSave: record, ...(options.stage === undefined ? {} : { stage: options.stage }) });
   }
 
-  private async describe(candidate: MemoryCandidate): Promise<MemoryConflict> {
-    const conflicts = await this.options.approvalService.liveConflicts(candidate);
+  private async describe(candidate: MemoryCandidate, memories?: readonly MemoryEntry[]): Promise<MemoryConflict> {
+    const conflicts = await this.options.approvalService.liveConflicts(candidate, memories);
     return { candidate, conflicts, conflictToken: conflictToken([candidate.id, candidate.updatedAt, candidate.content], conflicts) };
   }
 
