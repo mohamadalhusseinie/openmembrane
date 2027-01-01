@@ -301,7 +301,9 @@ approved rule text.
 loaded baseline. It is provider-neutral (no GitHub types or API calls),
 read-only (it never touches the memory store, the snapshot file, or approved
 memory, and never treats the change as new knowledge), and works without an
-external model. [`check-pr`](#checking-a-pull-request) runs it locally; the
+external model unless the caller opts in to
+[advisory model review](#advisory-model-review).
+[`check-pr`](#checking-a-pull-request) runs it locally, without that opt-in; the
 GitHub check is a later story of the PR knowledge gate epic.
 
 ### Input
@@ -435,6 +437,107 @@ snake_case codes; anything else is reported as `unspecified`. `severity` is `err
 deterministic evaluator and `warning` otherwise; mapping
 `enforcement` to a check conclusion, and formatting findings for people, is
 left to callers.
+
+### Advisory Model Review
+
+Business rules that no typed assertion can express can optionally be reviewed
+by a model. This is currently an internal API of this repository's unpublished
+packages: **no CLI command, daemon endpoint, environment variable, or GitHub
+check enables it, so users of a release cannot turn it on yet.**
+[`check-pr`](#checking-a-pull-request) runs only the default evaluators, which
+never include advisory review, so it needs no model configuration or network
+access. An opt-in for `check-pr` is still outstanding under
+[#131](https://github.com/mohamadalhusseinie/openmembrane/issues/131).
+
+```ts
+const review = createAdvisoryReviewEvaluator({
+  sendRulesAndDiffsToReviewer: true, // explicit consent; anything else disables it
+  reviewer: new LlmInvariantReviewer({ apiKey, model }),
+  onReview: (record) => { /* structured suggestions for one rule */ }
+});
+await evaluateKnowledgeGate({
+  baseline, baselineRevision, changeSet,
+  evaluators: [...defaultKnowledgeGateEvaluators, review]
+});
+```
+
+`InvariantReviewer` is the provider-neutral boundary. `LlmInvariantReviewer`
+(`@openmembrane/extractor-llm`, OpenAI or a compatible `baseUrl`) and
+`AnthropicInvariantReviewer` (`@openmembrane/extractor-anthropic`) implement it;
+`MockInvariantReviewer` works offline for tests. Reviewers take their own API
+key and model: extraction configuration never enables or configures review.
+
+**Scope.** Only applicable `advisory` rules without an assertion are reviewed,
+with one request per rule. Enforceable rules and typed assertions are never sent
+or judged by the model. To make a rule fail a required check, approve it as
+`enforceable` with a typed assertion.
+
+**Data sent.** Each request contains only fixed instructions, the model name,
+and:
+
+- the rule's ID, revision, and text;
+- for each readable, non-generated file the rule applies to: its path, status,
+  and the diff's added, removed, and context lines with line numbers.
+
+Before sending, credentials the secret detector recognizes are replaced with
+`[REDACTED:...]`, including private keys that span lines or are cut off by the
+hunk, and long encoded lines. Detection is pattern-based, so an unrecognized
+secret in the diff can still be sent. Not sent: files whose
+current or previous path has a sensitive part (such as `.env*`, `*.pem`,
+`.yarnrc.yml`, `.docker/`, `.aws/`, `*.tfvars`, or a file or folder name
+containing `secret` or `credential`), other files and rules, source memory IDs,
+path patterns, approval history, and commit revisions. Rules that contain a credential are never sent. Rules the
+memory classifier considers confidential (for example security rules, or text
+mentioning customers or tokens) are withheld unless `includeConfidentialRules`
+is `true`. The snapshot does not record later sensitivity changes of the source
+memory; revoke the rule if it must no longer be shared.
+
+**Result.** The model must return JSON that names the rule ID and revision and,
+for each suggestion, a path, side, line, rationale, and `low`, `medium`, or
+`high` confidence. A response that deviates from the schema is rejected as a
+whole. A suggestion is accepted only if it cites an added or removed line that
+was sent without any redaction and its confidence is at least `medium`. A line
+with even a partial redaction cannot be cited. Accepted
+suggestions become `warning` findings from the `advisory_model_review`
+evaluator; a removed-line citation is attached to the file, because findings
+address only added lines. `onReview` receives the exact citation, confidence,
+rule revision, and counts of discarded suggestions. A rationale that repeats
+a line, a longer fragment, or at least eight characters of code such as
+`input.amount` or `total ?? 0` from the diff,
+resembles a credential, or contains a link or hidden characters is replaced.
+This errs on the side of withholding, so prose that matches a code comment can
+also be replaced; the citation always stays. Single identifiers, text that reads
+like plain words such as `await refund` or `total-discount`, and shorter
+expressions can remain. Treat remaining rationale text as untrusted and escape it when
+rendering.
+
+Diff text can try to manipulate the model. It is passed as JSON data separate
+from the instructions, but the main safeguard is that model output is never
+trusted: it cannot affect `enforcement`, and a review without accepted
+suggestions is `unable_to_evaluate`, never `compliant`:
+
+| `reason` | Meaning |
+| --- | --- |
+| `review_no_suggestions` | The model reported no concern. This is not verification. |
+| `review_low_confidence`, `review_invalid_citation` | Every suggestion was discarded. |
+| `review_invalid_output` | The response did not match the schema. |
+| `review_not_enabled` | The evaluator was called without consent, or for an enforceable rule or typed assertion. |
+| `review_provider_unavailable` | Review is enabled without a reviewer. |
+| `review_timeout`, `review_rate_limited`, `review_unsupported_capability`, `review_provider_error` | The request failed. |
+| `review_rule_withheld`, `review_files_withheld` | Privacy rules prevented the request. |
+| `review_input_too_large` | No file fits the size limit. |
+| `review_budget_exhausted` | The request limit was reached. |
+
+Defaults are a 30-second timeout, 60,000 serialized diff characters per
+request, and 20 requests per evaluator instance; create one instance per
+evaluation. Files that do not fit are omitted whole and, like withheld files,
+listed in `unevaluatedPaths`. OpenMembrane does not store or log prompts, raw
+responses, or provider error text, and the reviewers keep the provider SDKs from
+logging them: OpenAI SDK logging is turned off, and the Anthropic reviewer
+refuses to send anything while `DEBUG=true` is set, which reports
+`review_provider_error`. Both reviewers also refuse redirects, so data only
+reaches the configured endpoint. The provider's own retention policy applies
+to what it receives.
 
 ## Migration
 

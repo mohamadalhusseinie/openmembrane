@@ -174,6 +174,11 @@ The extractor is used by CLI/daemon transcript ingestion and consented
 repository bootstrapping. The primary `remember` tool bypasses extraction
 entirely — the AI tool provides structured content directly.
 
+Knowledge gate model review uses a separate boundary, `InvariantReviewer`, with
+OpenAI-compatible and Anthropic implementations in the same provider packages.
+It is opt-in, advisory, and not exposed to users yet; see
+[Knowledge Gate](knowledge-gate.md#advisory-model-review).
+
 ### Repository bootstrap
 
 The daemon-owned `RepositoryBootstrapService` previews a bounded set of eligible
