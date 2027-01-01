@@ -1163,7 +1163,7 @@ export class GitHubTeamService {
       : undefined;
     const existingReview = prior?.review ?? discovered;
     // A teammate who edits the same memory can have opened this pull request, so its commits are not taken for our own.
-    if (discovered !== undefined) proposal = { ...proposal, branchCommits: proposal.branchCommits ?? [] };
+    if (discovered !== undefined) proposal = { ...proposal, branchCommits: proposal.branchCommits ?? proposal.retry.commits ?? [] };
     const isUpdate = existingReview !== undefined;
     let pushed = false;
     try {
@@ -1191,7 +1191,9 @@ export class GitHubTeamService {
         proposal = withoutRemovals(proposal, skippedRemovals);
         await this.recordSyncProblem(projectId, removalsSkipped(skippedRemovals), "publish_github_memory");
       }
-      await this.writeProposalFiles(config, proposal, existingReview);
+      const published = await this.writeProposalFiles(config, proposal, existingReview);
+      // Kept beside the next commit, because the push of that one can fail.
+      if (published !== undefined) proposal = { ...proposal, branchCommits: proposal.branchCommits ?? [published] };
       await this.runPublicationCommand(this.github.addOpenMembraneFiles(config.checkoutPath));
       // If only the answer to an earlier push was lost, the branch already has these files.
       await this.runPublicationCommand(this.github.commit(config.checkoutPath, proposalCommitSubject(action, memoryId), { allowEmpty: true }));
@@ -1223,17 +1225,17 @@ export class GitHubTeamService {
         await this.runPublicationCommand(this.updatePullRequest(memoryId, { ...pullRequest, number: review.id }));
       }
 
-      const published: CollaborationProposal = {
+      const updated: CollaborationProposal = {
         ...proposal,
         state: "proposed",
         review,
         retry: { status: "not_scheduled", attempts: 0 },
         updatedAt: timestamp,
       };
-      await this.collaborationStore.saveProposal(published);
+      await this.collaborationStore.saveProposal(updated);
       await this.appendEvent(projectId, memoryId, prior === undefined ? "proposal_created" : "review_updated", { reviewUrl: review.url });
       if (existingReview === undefined) await this.appendEvent(projectId, memoryId, "review_created", { reviewUrl: review.url });
-      return { kind: "published", proposal: published };
+      return { kind: "published", proposal: updated };
     } catch (error) {
       if (error instanceof PublicationBlockedError) {
         if (error.problem !== sharedVersionRemoved || existingReview !== undefined) {
@@ -1425,7 +1427,7 @@ export class GitHubTeamService {
     config: CollaborationProjectConfig,
     proposal: CollaborationProposal,
     openReview?: CollaborationReview,
-  ): Promise<void> {
+  ): Promise<string | undefined> {
     const { memory, operation = "upsert", removalMemoryIds = [], baseHashes, baseShared } = proposal;
     const { memories: defaultMemories, generatedAt, proposed, removedProposed } = await this.defaultBranchSnapshot(config, memory.id);
     if (baseShared && operation !== "remove" && removedProposed) throw new PublicationBlockedError(sharedVersionRemoved);
@@ -1456,7 +1458,8 @@ export class GitHubTeamService {
     await ensureRealDirectory(config.checkoutPath);
     await ensureRealDirectory(join(config.checkoutPath, ".openmembrane"));
     await ensureRealDirectory(join(config.checkoutPath, ".openmembrane", "memories"));
-    if (openReview !== undefined) await this.assertKeepsReviewerChanges(config, proposal, openReview, memories, removedIds);
+    const published = openReview === undefined ? undefined
+      : await this.assertKeepsReviewerChanges(config, proposal, openReview, memories, removedIds);
     const outdated = await this.outdatedFiles(config, memories.filter((entry) => entry.id !== memory.id));
     if (operation !== "remove") {
       const memoryFile = createMemoryFile(memory);
@@ -1470,6 +1473,7 @@ export class GitHubTeamService {
       await rm(join(config.checkoutPath, ".openmembrane", "memories", `${id}.json`), { force: true });
     }
     await replaceFile(join(config.checkoutPath, manifestFile.path), manifestFile.content);
+    return published;
   }
 
   /** Shared memories whose checked-out file is missing or differs, for example because an earlier version of this proposal removed them. */
@@ -1486,7 +1490,7 @@ export class GitHubTeamService {
 
   /**
    * Blocks if publishing these memories would undo what someone else decided on the branch of an open pull request. HEAD is
-   * still the tip of that branch here, even if a merge of the default branch has been started.
+   * still the tip of that branch here, even if a merge of the default branch has been started. Returns our own last commit.
    */
   private async assertKeepsReviewerChanges(
     config: CollaborationProjectConfig,
@@ -1494,19 +1498,19 @@ export class GitHubTeamService {
     review: CollaborationReview,
     memories: readonly SharedMemoryEntry[],
     removedIds: ReadonlySet<string>,
-  ): Promise<void> {
+  ): Promise<string | undefined> {
     const result = await this.github.commitsSince(config.checkoutPath, config.repository.defaultBranch);
     if (!succeeded(result)) throw new Error("The history of the proposal branch could not be read.");
     // The default branch already has everything that is on the branch.
-    if (result.stdout.trim() === "") return;
+    if (result.stdout.trim() === "") return undefined;
     const commits = result.stdout.trim().split("\n").map((line) => ({ hash: line.slice(0, line.indexOf(" ")), subject: line.slice(line.indexOf(" ") + 1).trim() }));
     // Proposals of earlier versions did not record their commits, so only the subject tells them apart.
     const latest = commits.find(({ hash, subject }) => branchCommits?.includes(hash) ?? proposalCommitSubjects(memory.id).includes(subject));
-    if (latest !== undefined && latest === commits[0]) return;
+    if (latest !== undefined && latest === commits[0]) return latest.hash;
     // A rebase or an amended commit removes ours from the branch, but its content still tells what changed since.
     const candidates = latest === undefined ? [...branchCommits ?? []].reverse() : [latest.hash];
     for (const own of candidates) {
-      if (await this.onlyOwnChangesSince(config, own, memories, removedIds)) return;
+      if (await this.onlyOwnChangesSince(config, own, memories, removedIds)) return own;
     }
     throw new PublicationBlockedError(reviewerChanges(review));
   }
@@ -1858,6 +1862,11 @@ function sharedMemory(entry: MemoryEntry): SharedMemoryEntry {
 const descriptionStart = (memoryId: string): string => `<!-- openmembrane:memory=${memoryId} -->`;
 const descriptionEnd = "<!-- /openmembrane:memory -->";
 
+/** Each field once and in order, so that similar lines of reviewers after them are kept. */
+const earlierDescription = new RegExp(`^\\n*(?:OpenMembrane memory proposal\\.\\n*)?${[
+  "Memory ID", "Type", "Scope", "Sensitivity", "Change", "Not removed, because[^:\\n]*",
+].map((field) => `(?:- ${field}: \`[^\`\\n]*\`(?:, \`[^\`\\n]*\`)*(?:\\n|$))?`).join("")}`);
+
 /** Puts the new section of OpenMembrane in place of the previous one. Descriptions of earlier versions have no end marker. */
 function updatedDescription(memoryId: string, current: string, section: string): string {
   const text = current.replace(/\r\n/g, "\n");
@@ -1866,8 +1875,7 @@ function updatedDescription(memoryId: string, current: string, section: string):
   if (start === -1) return text.trim() === "" ? section : `${section}\n${text}`;
   const end = text.indexOf(descriptionEnd, start);
   const length = end === -1
-    ? /^\n*(?:OpenMembrane memory proposal\.\n*)?(?:- (?:Memory ID|Type|Scope|Sensitivity|Change|Not removed, because[^:\n]*): `[^`\n]*`(?:, `[^`\n]*`)*(?:\n|$))*/
-      .exec(text.slice(start + marker.length))![0].length + marker.length
+    ? earlierDescription.exec(text.slice(start + marker.length))![0].length + marker.length
     : end + descriptionEnd.length - start;
   const rest = text.slice(start + length);
   return text.slice(0, start) + section + (end === -1 ? rest : rest.replace(/^\n/, ""));
@@ -2153,7 +2161,9 @@ function onBranch(proposal: CollaborationProposal, branch: string): Collaboratio
 
 function acceptedAt(proposal: CollaborationProposal, timestamp: string): CollaborationProposal {
   const { commits: _previousContent, descriptionPending: _previousDescription, ...retry } = proposal.retry;
-  return { ...proposal, retry: { ...retry, acceptedAt: timestamp } };
+  // A pull request whose creation was not confirmed can still have the previous content.
+  const branchCommits = proposal.branchCommits ?? (proposal.review === undefined ? proposal.retry.commits : undefined);
+  return { ...proposal, ...(branchCommits === undefined ? {} : { branchCommits }), retry: { ...retry, acceptedAt: timestamp } };
 }
 
 const clockToleranceMs = 5 * 60_000;
