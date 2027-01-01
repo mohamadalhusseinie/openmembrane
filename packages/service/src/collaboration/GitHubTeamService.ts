@@ -463,9 +463,10 @@ export class GitHubTeamService {
       this.github.fetchDefaultBranch(config.checkoutPath, config.repository.defaultBranch),
     ]);
     // Without an answer from GitHub, refresh continues with the recorded branch so that an outage does not block it.
-    const branchProblem = view === undefined ? undefined : defaultBranchProblem(view, config.repository);
-    if (branchProblem !== undefined) {
-      await this.recordRefreshProblem(projectId, branchProblem);
+    const viewProblem = view === undefined ? undefined
+      : view.isPrivate ? defaultBranchProblem(view, config.repository) : repositoryNotPrivate;
+    if (viewProblem !== undefined) {
+      await this.recordRefreshProblem(projectId, viewProblem);
       return;
     }
     if (!succeeded(fetched)) {
@@ -661,7 +662,8 @@ export class GitHubTeamService {
     }
 
     const complete = duplicateIds.size === 0 && validation.quarantined.length === 0 && valid.length === remoteFiles.length;
-    if (complete && changedFiles === undefined) {
+    // The manifest alone decides removals, so one unreadable record does not keep removed memories in use.
+    if (changedFiles === undefined) {
       const current = await this.memoryStore.list(config.projectId);
       for (const memory of current) {
         if (memory.source.kind === "import" && memory.source.tool === "github" && !authoritativeIds.has(memory.id)) {
@@ -757,9 +759,10 @@ export class GitHubTeamService {
       return { kind: "retry_deferred", nextAttemptAt: existing.retry.nextAttemptAt };
     }
 
+    const finished = existing?.state === "active" || existing?.state === "rejected";
     const repositoryProblem = await this.repositoryProblem(config.repository);
     if (repositoryProblem !== undefined) {
-      const attempt = this.proposalForAttempt(existing, memory, timestamp, existing?.state === "active", operation, removalMemoryIds);
+      const attempt = this.proposalForAttempt(existing, memory, timestamp, finished, operation, removalMemoryIds);
       return this.schedulePublicationRetry(attempt, timestamp, repositoryProblem);
     }
 
@@ -769,7 +772,7 @@ export class GitHubTeamService {
       : undefined;
     const prior = reviewView?.state === "OPEN" ? existing : undefined;
     const staleReview = reviewView !== undefined && reviewView.state !== "OPEN";
-    const freshLifecycle = staleReview || existing?.state === "active";
+    const freshLifecycle = staleReview || finished;
     const branch = prior?.review?.branch ?? proposalBranch(memoryId, timestamp, freshLifecycle);
     const discovered = prior?.review === undefined
       ? await this.findExistingPullRequest(config, branch, memoryId)
@@ -1186,6 +1189,7 @@ function proposalDescription(memory: SharedMemoryEntry, change: "create" | "upda
     `- Memory ID: \`${memory.id}\``,
     `- Type: \`${memory.type}\``,
     `- Scope: \`${memory.scope}\``,
+    `- Sensitivity: \`${memory.sensitivity}\``,
     `- Change: \`${change}\``,
     "",
   ].join("\n");
@@ -1378,6 +1382,12 @@ async function pathExists(path: string): Promise<boolean> {
 function succeeded(result: CommandResult): boolean {
   return result.exitCode === 0;
 }
+
+const repositoryNotPrivate: SyncProblem = {
+  code: "GITHUB_REPOSITORY_NOT_PRIVATE",
+  message: "The shared repository is no longer private, so synchronization stopped and existing memories stay in use. " +
+    "Make the repository private again and review its memories before you rely on them.",
+};
 
 /** An empty repository has no default branch yet, which is not a change. */
 function defaultBranchProblem(view: GitHubRepositoryView, repository: CollaborationProjectConfig["repository"]): SyncProblem | undefined {

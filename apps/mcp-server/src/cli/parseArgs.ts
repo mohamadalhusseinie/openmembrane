@@ -41,7 +41,7 @@ export interface HelpCommand {
 export type ManagementOperation = "listMemoryCandidates" | "approveMemoryCandidate" | "rejectMemoryCandidate"
   | "approveAllCandidates" | "rejectAllCandidates" | "updateMemory" | "supersedeMemory"
   | "reviewStaleMemories" | "exportStaticMemoryFiles" | "getDiagnostics" | "listAuditLog"
-  | "configureGitHubTeamMode" | "getCollaborationStatus"
+  | "configureGitHubTeamMode" | "getCollaborationStatus" | "listCollaborationProposals"
   | "getRepositoryBootstrapStatus" | "planRepositoryBootstrap" | "cancelRepositoryBootstrap" | "decideRepositoryBootstrap"
   | "listRepositoryBootstrapRuns"
   | "updateMemoryCandidate"
@@ -331,6 +331,7 @@ function parseManagement(args: readonly string[]): ParseResult {
     audit: { name: "listAuditLog", flags: ["limit"] },
     "team configure": { name: "configureGitHubTeamMode", flags: ["host", "owner", "repo"] },
     "team status": { name: "getCollaborationStatus" },
+    "team proposals": { name: "listCollaborationProposals", flags: ["limit"] },
     "bootstrap status": { name: "getRepositoryBootstrapStatus", flags: ["source"] },
     "bootstrap plan": { name: "planRepositoryBootstrap", flags: ["files", "budget", "source", "confirm-expanded-budget"] },
     "bootstrap runs": { name: "listRepositoryBootstrapRuns", flags: ["limit", "run-id"] },
@@ -446,7 +447,8 @@ Commands:
   diagnostics               List local diagnostic events
   audit                     List recent audit events
   team connect              Guided GitHub.com Team connection (interactive)
-  team configure | status   Configure or inspect GitHub Team mode
+  team configure | status | proposals
+                            Configure or inspect GitHub Team mode and its proposal history
   bootstrap status | plan | accept | decline | retry | cancel | runs
                             Inspect, plan selected files and consent to a repository scan
                             plan requires --files (comma-separated project-relative paths)

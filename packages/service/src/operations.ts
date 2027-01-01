@@ -63,6 +63,10 @@ export interface ConfigureGitHubTeamModeInput extends ProjectScopedInput {
 
 export type GetCollaborationStatusInput = ProjectScopedInput;
 
+export interface ListCollaborationProposalsInput extends ProjectScopedInput {
+  limit?: number | undefined;
+}
+
 export type GetGitHubTeamOnboardingInput = ProjectScopedInput;
 
 export interface ListGitHubRepositoriesInput extends ProjectScopedInput {
@@ -308,6 +312,27 @@ export function createProjectOperations(context: ProjectState) {
         };
     },
 
+    listCollaborationProposals: async (input: ListCollaborationProposalsInput) => {
+      const projectId = resolveProjectId(context, input.projectId);
+      const [proposals, events] = await Promise.all([
+        context.collaborationStore.listProposals(projectId),
+        context.collaborationStore.listEvents(projectId),
+      ]);
+      return {
+        proposals: proposals
+          .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
+          .slice(0, input.limit ?? 50)
+          .map(({ memory, operation, state, review, retry, createdAt, updatedAt }) => ({
+            memoryId: memory.id, content: memory.content, operation: operation ?? "upsert" as const, state,
+            ...(review === undefined ? {} : { review }),
+            retry, createdAt, updatedAt,
+            history: events
+              .filter((event) => event.memoryId === memory.id)
+              .map((event) => ({ type: event.type, createdAt: event.createdAt })),
+          })),
+      };
+    },
+
     getGitHubTeamOnboarding: async (input: GetGitHubTeamOnboardingInput) =>
       context.githubTeamService.inspectOnboarding(resolveProjectId(context, input.projectId)),
 
@@ -489,6 +514,14 @@ export function createProjectOperations(context: ProjectState) {
         const approved: unknown[] = [];
         const skipped: Array<{ candidateId: string; reason: string }> = [];
         for (const candidate of candidates) {
+          // Publishing sends the memory to GitHub, so a confidential one needs its own decision.
+          if (candidate.sensitivity === "confidential") {
+            skipped.push({
+              candidateId: candidate.id,
+              reason: "This candidate is confidential. Approve it individually to share it with the team repository.",
+            });
+            continue;
+          }
           try {
             approved.push(await approveCandidateInGitHubMode(context, projectId, candidate.id));
           } catch (error) {

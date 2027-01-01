@@ -1,0 +1,175 @@
+# GitHub Team Reference
+
+This document defines the shared repository format, the setup checks, and the
+`gh` and `git` operations of GitHub Team mode. See
+[Deployment Modes](deployment-modes.md#github-team) for the user guide and the
+[GitHub Team Threat Model](github-team-threat-model.md) for risks and controls.
+
+## Repository Format
+
+One private repository holds the accepted memory of one OpenMembrane project.
+Static exports are not part of this format.
+
+```text
+.openmembrane/project.json         Identifies the project
+.openmembrane/manifest.json        Lists every accepted memory and its hash
+.openmembrane/memories/<id>.json   One file per accepted memory
+```
+
+All files are UTF-8 JSON, indented by two spaces, with a final newline.
+OpenMembrane does not read other files.
+
+### `project.json`
+
+| Key | Value |
+|---|---|
+| `schemaVersion` | `1` |
+| `projectId` | OpenMembrane project ID |
+| `defaultBranch` | Name of the authoritative branch |
+
+### `manifest.json`
+
+It has the same three keys, and:
+
+| Key | Value |
+|---|---|
+| `generatedAt` | Time the file was written. Not used for decisions |
+| `memories` | `{ "id", "contentHash" }` for each accepted memory, sorted by ID |
+
+`contentHash` is the SHA-256 of the memory file as OpenMembrane writes it, in
+lowercase hexadecimal.
+
+### `memories/<id>.json`
+
+| Key | Value |
+|---|---|
+| `id` | Stable identity of the memory. It never changes when the memory is edited |
+| `projectId` | Must match `project.json` |
+| `type`, `scope`, `confidence`, `sensitivity`, `status` | One of the values defined by OpenMembrane. `secret` sensitivity is not allowed |
+| `content`, `reason`, `tags` | The memory itself |
+| `createdAt`, `updatedAt` | ISO 8601 times |
+| `approvedAt`, `supersededBy`, `supersededAt` | Optional |
+
+An ID has 1 to 128 letters, digits, dots, underscores, or hyphens, starts with a
+letter or digit, and is not a reserved Windows device name. Local source and
+evidence data is never written.
+
+### What counts as accepted
+
+- Only the default branch is authoritative. A memory is shared when the manifest
+  on that branch lists it and its file is valid.
+- A memory that the manifest no longer lists is removed from every client at its
+  next refresh.
+- Pending, proposed, and rejected memories never appear on the default branch, so
+  the format has no field for them.
+
+### Compatibility
+
+- Readers accept exactly the keys above. Unknown keys and other schema versions
+  are invalid.
+- An invalid `project.json` or `manifest.json` stops synchronization. An invalid
+  memory file is skipped and quarantined. In both cases, existing local memories
+  stay in use. See [Validation and Safe Failure](github-team-threat-model.md#validation-and-safe-failure).
+- Changing the format requires a new schema version. Older clients then stop
+  synchronizing instead of misreading the data.
+
+## Proposals
+
+Each accepted memory, edit, or removal is proposed in its own pull request.
+**Pull requests are the shared history**, including rejections. The repository
+files contain no proposal data.
+
+- New memory: branch `openmembrane/memory/<id>`.
+- Later change: branch `openmembrane/memory-update/<id>/<timestamp>`.
+- The description starts with `<!-- openmembrane:memory=<id> -->`, which is how a
+  client finds its open pull request again. Keep this line.
+
+Each client also records the proposals it created, in its local store:
+
+| State | Meaning | Next step |
+|---|---|---|
+| `proposed` | The pull request is open | Merge or close it |
+| `sync_failed` | Publishing failed. Reviewers may not have the latest version | Retried automatically with increasing delay |
+| `active` | The pull request was merged and the default branch was imported | None |
+| `rejected` | The pull request was closed without merging | Never proposed again automatically. Repeat the edit, or save a new memory again, to open a new pull request |
+| `conflict` | The default branch has other content than an existing local memory | Compare both, then edit the memory |
+
+Only default-branch content is active for the team. Proposals are never
+retrieved.
+
+`openmembrane team proposals` lists each proposal with its content, state, pull
+request, merge or closing time, who closed it, retry status, and events. The
+closing person is known only if GitHub reports it. OpenMembrane does not read
+pull request comments, so the reason for a rejection is found in the pull
+request. States are updated when memories are retrieved.
+
+Event types: `proposal_created`, `review_created`, `review_updated`,
+`review_changes_requested`, `review_merged`, `review_closed`, `retry_scheduled`,
+`memory_imported`, `memory_removed`, `memory_quarantined`, and
+`memory_conflicted`. Publishing errors are also listed by
+`openmembrane diagnostics`.
+
+## Setup
+
+Local Private stays the default until a user connects a repository. A project
+has one repository, which the user selects explicitly. OpenMembrane never
+creates or chooses one.
+
+| Check | Guided `team connect` | `team configure` |
+|---|---|---|
+| `gh` is installed and signed in to the host | Yes | Yes |
+| The repository is reachable and private | Yes | Yes |
+| It is empty or initialized for the same project ID | Yes | Yes |
+| It is not archived and the account can write to it | Yes | No |
+| The host is GitHub.com | Yes | No |
+| Replacing another repository needs confirmation and no open proposals | Yes | No |
+
+A failed check returns a stable code and a safe message, changes nothing, and
+never includes command output.
+
+After setup, OpenMembrane stores only the project ID, mode, repository host,
+owner, name and default branch, checkout path, initialization state, and
+timestamps. It stores no credential.
+
+## `gh` and `git` Operations
+
+Commands run without a shell, with separate arguments. OpenMembrane never asks
+for, reads, or passes a GitHub token. `gh` must support the options listed here;
+no minimum version is enforced.
+
+| Purpose | Command | Used result |
+|---|---|---|
+| Availability | `gh --version`, `git --version` | Exit code, version text |
+| Sign-in check | `gh auth status --hostname <host>` | Exit code |
+| Repository check | `gh repo view <repository> --json …` | Name, visibility, default branch. Guided setup also reads archived, empty, and permission |
+| Repository list (guided) | `gh api user/repos` | Private repositories, one page at a time |
+| Account name (guided) | `gh api user --jq .login` | Login |
+| Metadata before cloning (guided) | `gh api repos/<repository>/contents/<path>` | File content |
+| Find an open proposal | `gh pr list --head <branch> --state open --json number,url,body` | Matching pull request |
+| Create or update a proposal | `gh pr create`, `gh pr edit` | Pull request URL, exit code |
+| Proposal state | `gh pr view <number> --json …` | State, merge commit, times, review decision |
+| Who closed it | `gh api repos/<repository>/issues/<number> --jq .closed_by.login` | Login, optional |
+| Checkout | `git clone`, `git remote get-url`, `git ls-remote` | Exit code, branches |
+| Read the default branch | `git fetch`, `rev-parse`, `show`, `diff --name-status`, `merge-base --is-ancestor` | Commit, files, changes |
+| Publish | `git checkout`, `add -- .openmembrane`, `commit`, `push` | Exit code |
+
+Connecting and retrieving use only reading operations on GitHub. Only publishing
+an accepted memory pushes branches or changes pull requests. The first
+publication to an empty repository also pushes the initial metadata to its
+default branch. OpenMembrane never merges, closes, or force-pushes.
+
+Each command has a time limit; see
+[Synchronization limits](github-team-threat-model.md#synchronization-limits). A
+command that fails, times out, or returns unexpected output counts as failed:
+setup reports an error, retrieval continues with existing memories, and
+publishing is retried later.
+
+### Tested environments
+
+The supported host is GitHub.com. Automated tests replace `gh` with fixed
+responses and use real local Git repositories, on Windows, macOS, and Linux.
+They do not contact GitHub. Before a release, run a manual test with a
+disposable private repository: connect, propose, merge, retrieve, and close one
+proposal without merging.
+
+The commands accept another host, but GitHub Enterprise Server is not supported.

@@ -1215,7 +1215,7 @@ async function rejectCandidate(id) {
 }
 
 async function approveAllCandidates() {
-  const prompt = candidateRunId ? 'Approve every eligible proposal from this repository scan? Secret and conflicting proposals will be skipped.' : 'Approve every eligible proposal in the entire queue? Only continue if you have reviewed them all. Secret proposals will be skipped.';
+  const prompt = candidateRunId ? 'Approve every eligible proposal from this repository scan? Secret and conflicting proposals will be skipped.' : 'Approve every eligible proposal in the entire queue? Only continue if you have reviewed them all. Secret proposals are skipped, and GitHub Team projects also skip confidential ones.';
   if (candidateMutationPending || !window.confirm(prompt)) return;
   return mutateCandidates('/api/candidates/approve-all', candidateRunId ? { runId: candidateRunId } : {}, bulkApprovalNotification);
 }

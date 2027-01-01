@@ -425,6 +425,7 @@ function proposalBody(change: "create" | "update"): string {
     "- Memory ID: `mem_1`",
     "- Type: `coding_rule`",
     "- Scope: `frontend`",
+    "- Sensitivity: `internal`",
     `- Change: \`${change}\``,
     "",
   ].join("\n");
@@ -2023,6 +2024,41 @@ describe("GitHubTeamService refreshBeforeRetrieval", () => {
     ]));
   });
 
+  it("stops importing once the shared repository is no longer private", async () => {
+    const storageDir = await createStorageDir();
+    const runner = new ExpectedCommandRunner();
+    const { service, collaborationStore, memoryStore, diagnostics } = createService(storageDir, withResponses(runner, (command) => {
+      if (isRepositoryView(command)) return repositoryView({ isPrivate: false, defaultBranch: "main" });
+      return command.args[2] === "fetch" ? success() : undefined;
+    }));
+    await collaborationStore.saveProjectConfig(githubProjectConfig(storageDir));
+    await memoryStore.save({ ...acceptedMemory(), source: { kind: "import", tool: "github" } });
+
+    await service.refreshBeforeRetrieval("project-a");
+
+    await expect(memoryStore.findById("project-a", "mem_1")).resolves.toMatchObject({ status: "active" });
+    await expect(collaborationStore.getCheckpoint("project-a")).resolves.toBeUndefined();
+    await expect(diagnostics.list("project-a")).resolves.toEqual([
+      expect.objectContaining({ code: "GITHUB_REPOSITORY_NOT_PRIVATE" }),
+    ]);
+  });
+
+  it("applies removals even when another shared record is quarantined", async () => {
+    const storageDir = await createStorageDir();
+    const runner = new ExpectedCommandRunner();
+    addFullRefreshCommands(runner, storageDir, [sharedMemory({ id: "mem_2", content: "token=super-secret" })]);
+    const { service, collaborationStore, memoryStore } = createService(storageDir, runner);
+    await collaborationStore.saveProjectConfig(githubProjectConfig(storageDir));
+    await memoryStore.save({ ...acceptedMemory(), source: { kind: "import", tool: "github" } });
+    await memoryStore.save({ ...acceptedMemory({ id: "mem_2" }), source: { kind: "import", tool: "github" } });
+
+    await service.refreshBeforeRetrieval("project-a");
+
+    await expect(memoryStore.findById("project-a", "mem_1")).resolves.toMatchObject({ status: "superseded" });
+    await expect(memoryStore.findById("project-a", "mem_2")).resolves.toMatchObject({ status: "active" });
+    await expect(collaborationStore.getCheckpoint("project-a")).resolves.toBeUndefined();
+  });
+
   it("quarantines an invalid remote entry while importing valid peers", async () => {
     const storageDir = await createStorageDir();
     const runner = new ExpectedCommandRunner();
@@ -2180,7 +2216,9 @@ describe("GitHubTeamService refreshBeforeRetrieval", () => {
     git("clone", "--quiet", "--branch", "main", remote, checkoutPath);
 
     let mergedAs: string | undefined;
+    let closed = false;
     let pullRequests = 0;
+    let minute = 0;
     const runner: CommandRunner = {
       run: async ({ executable, args }) => {
         if (executable === "git") {
@@ -2196,16 +2234,20 @@ describe("GitHubTeamService refreshBeforeRetrieval", () => {
           pullRequests += 1;
           return { exitCode: 0, stdout: `https://github.example.test/team/project-memory/pull/${pullRequests}`, stderr: "" };
         }
+        if (args[0] === "api") return { exitCode: 0, stdout: "octocat\n", stderr: "" };
+        if (closed) return closedPullRequest();
         return pullRequestView(mergedAs === undefined ? { state: "OPEN" } : { state: "MERGED", mergeCommit: mergedAs });
       },
     };
-    const { service, collaborationStore, memoryStore } = createService(storageDir, runner);
+    const { service, collaborationStore, memoryStore } = createService(storageDir, runner, undefined, () =>
+      new Date(Date.parse(configuredAt) + (minute += 1) * 60_000).toISOString());
     await collaborationStore.saveProjectConfig(githubProjectConfig(storageDir));
     const branchTip = async (): Promise<string> =>
       git("-C", remote, "rev-parse", (await collaborationStore.getProposal("project-a", "mem_1"))!.review!.branch).trim();
 
     await expect(service.publishAcceptedMemory(acceptedMemory())).resolves.toMatchObject({ kind: "published" });
-    mergedAs = await branchTip();
+    // A squash merge leaves the proposal branch outside the history of the default branch.
+    mergedAs = git("-C", remote, "commit-tree", `${await branchTip()}^{tree}`, "-p", "main", "-m", "squashed").trim();
     git("-C", remote, "update-ref", "refs/heads/main", mergedAs);
     await service.refreshBeforeRetrieval("project-a");
     await expect(collaborationStore.getProposal("project-a", "mem_1")).resolves.toMatchObject({ state: "active" });
@@ -2222,6 +2264,21 @@ describe("GitHubTeamService refreshBeforeRetrieval", () => {
     await service.refreshBeforeRetrieval("project-a");
     await expect(collaborationStore.getProposal("project-a", "mem_1")).resolves.toMatchObject({ state: "active" });
     await expect(memoryStore.findById("project-a", "mem_1")).resolves.toMatchObject({ content: "Use signals." });
+
+    mergedAs = undefined;
+    await expect(service.updateProposal("mem_1", acceptedMemory({ content: "Use stores." }))).resolves.toMatchObject({ kind: "published" });
+    closed = true;
+    await service.refreshBeforeRetrieval("project-a");
+    const rejected = await collaborationStore.getProposal("project-a", "mem_1");
+    expect(rejected).toMatchObject({ state: "rejected", review: { id: "3", closedBy: "octocat" } });
+    await service.refreshBeforeRetrieval("project-a");
+    expect(pullRequests).toBe(3);
+
+    const proposedAgain = await service.updateProposal("mem_1", acceptedMemory({ content: "Use stores." }));
+    expect(proposedAgain).toMatchObject({ kind: "published", proposal: { state: "proposed", review: { id: "4" } } });
+    if (proposedAgain.kind !== "published") return;
+    expect(proposedAgain.proposal.review).not.toHaveProperty("closedAt");
+    expect(proposedAgain.proposal.review?.branch).not.toBe(rejected?.review?.branch);
   }, 60_000);
 
   it("records a conflict without overwriting a locally active last-known-good entry", async () => {

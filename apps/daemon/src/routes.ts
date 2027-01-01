@@ -113,6 +113,7 @@ const handlers: Handlers = {
   }),
   configureGitHubTeamMode: (project, input) => project.configureGitHubTeamMode(input),
   getCollaborationStatus: (project, input) => project.getCollaborationStatus(input),
+  listCollaborationProposals: (project, input) => project.listCollaborationProposals(input),
   getGitHubTeamOnboarding: (project, input) => project.getGitHubTeamOnboarding(input),
   listGitHubRepositories: (project, input) => project.listGitHubRepositories(input),
   validateGitHubRepository: (project, input) => project.validateGitHubRepository(input),
@@ -128,7 +129,7 @@ function isRejected(value: unknown): value is { kind: "rejected"; code: string; 
 const collaborationOperations = new Set<ProjectEndpoint>([
   "remember", "ingest", "getProjectRules", "getRelevantContext", "searchMemory", "listMemories", "getMemory", "getCliContext",
   "approveMemoryCandidate", "approveAllCandidates", "updateMemory", "supersedeMemory",
-  "reviewStaleMemories", "exportStaticMemoryFiles", "approveKnowledgeGateRule", "getCollaborationStatus", "getKnowledgeGraph", "getKnowledgeGraphEntity",
+  "reviewStaleMemories", "exportStaticMemoryFiles", "approveKnowledgeGateRule", "getCollaborationStatus", "listCollaborationProposals", "getKnowledgeGraph", "getKnowledgeGraphEntity",
 ]);
 
 const retrievalOperations = new Set<ProjectEndpoint>([

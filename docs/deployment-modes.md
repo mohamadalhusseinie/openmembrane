@@ -37,11 +37,17 @@ initialized by OpenMembrane.
 OpenMembrane imports any valid memory on the default branch, so protect that
 branch and review memory pull requests. See the
 [GitHub Team Threat Model](github-team-threat-model.md) for trust assumptions,
-controls, known gaps, and deployment guidance.
+controls, known gaps, and deployment guidance, and the
+[GitHub Team Reference](github-team-reference.md) for the repository format,
+proposal states, and `gh` operations.
+
+Bulk approval skips `confidential` candidates in GitHub Team projects. Approve
+each one individually to share it. `openmembrane team proposals` shows the state
+and history of your proposals.
 
 Before publishing, OpenMembrane confirms that the repository is still accessible
-and private. If its default branch changes, synchronization stops until you
-reconnect. A repository can hold up to 1,000 memories. When synchronization
+and private. Importing also stops when the repository is no longer private. If
+its default branch changes, synchronization stops until you reconnect. A repository can hold up to 1,000 memories. When synchronization
 stops for one of these reasons, existing local memories stay available and a
 diagnostic explains what to do. See
 [Synchronization limits](github-team-threat-model.md#synchronization-limits).

@@ -224,6 +224,7 @@ describe("daemon HTTP protocol", { timeout: process.platform === "win32" ? 15_00
     expect(relationship.origin).toBe("manual");
     expect((await call("removeRelationship", { relationshipId: relationship.id, rationale: "No longer related." })).status).toBe("removed");
     expect(await call("getCollaborationStatus", {})).toMatchObject({ mode: "local_private" });
+    expect(await call("listCollaborationProposals", { limit: 5 })).toEqual({ proposals: [] });
     expect(await call("listRepositoryBootstrapRuns", { limit: 5 })).toEqual({ runs: [] });
     const gateMemory = await call("remember", {
       content: "Run the daemon contract tests before every release.", type: "testing_rule", confidence: "high",

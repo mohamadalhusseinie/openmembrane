@@ -608,6 +608,29 @@ describe("Project service operations", () => {
     await expect(handlers.searchMemory({ query: "runtime config staging" })).resolves.toEqual([]);
   });
 
+  it("shares a confidential candidate with the team only when it is approved individually", async () => {
+    const { context, handlers } = await createHandlers({ githubRunner: new GitHubModeRunner() });
+    await configureGitHubMode(handlers);
+    const projectId = "project-a";
+    await context.pendingCandidateStore.save(candidate({ id: "cand_plain", projectId, content: "Runtime config is preferred over compile-time." }));
+    await context.pendingCandidateStore.save(candidate({ id: "cand_conf", projectId, content: "Customer exports run only in the audited job.", sensitivity: "confidential" }));
+
+    const bulk = await handlers.approveAllCandidates({});
+
+    expect(bulk.approved).toHaveLength(1);
+    expect(bulk.skipped).toEqual([{ candidateId: "cand_conf", reason: expect.stringContaining("individually") }]);
+    await expect(handlers.listMemoryCandidates({})).resolves.toEqual([expect.objectContaining({ id: "cand_conf" })]);
+    await expect(handlers.approveMemoryCandidate({ candidateId: "cand_conf" })).resolves.toMatchObject({ kind: "published" });
+
+    const { proposals } = await handlers.listCollaborationProposals({});
+    expect(proposals).toHaveLength(2);
+    expect(proposals.find((proposal) => proposal.content.startsWith("Customer"))).toMatchObject({
+      operation: "upsert", state: "proposed", review: { url: expect.stringContaining("/pull/") },
+      history: expect.arrayContaining([expect.objectContaining({ type: "review_created" })]),
+    });
+    expect((await handlers.listCollaborationProposals({ limit: 1 })).proposals).toHaveLength(1);
+  });
+
   it("returns credential-free collaboration status without subprocess output", async () => {
     const { handlers } = await createHandlers({ githubRunner: new GitHubModeRunner() });
     await handlers.configureGitHubTeamMode({

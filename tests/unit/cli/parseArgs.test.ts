@@ -237,6 +237,7 @@ describe("parseArgs", () => {
         [["audit"], "listAuditLog"],
         [["team", "configure", "--owner", "team", "--repo", "memory"], "configureGitHubTeamMode"],
         [["team", "status"], "getCollaborationStatus"],
+        [["team", "proposals", "--limit", "5"], "listCollaborationProposals"],
       ])("maps %j to %s", (args, operation) => {
         const parsed = parseArgs(argv(...args));
         expect(parsed).toMatchObject({ ok: true, value: { command: "manage", operation, output: "text" } });
