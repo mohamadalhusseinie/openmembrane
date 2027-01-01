@@ -453,8 +453,8 @@ There is no operation for deferring: a candidate without a decision stays
 pending and listed.
 
 - **Decisions apply to what was shown.** Each listed contradiction carries a
-  `conflictToken` over the candidate and the contradicted memories. If either
-  changed in the meantime, the decision is refused and has to be made again.
+  `conflictToken` over the candidate and the contradicted memories, including
+  their type, scope, and sensitivity. If either changed in the meantime, the decision is refused and has to be made again.
 - **Safety checks still apply.** Candidates classified as secret can only be
   rejected. Merged text passes the same secret, policy, and duplicate checks as
   an edited proposal, keeps the highest sensitivity of all sides, and is refused

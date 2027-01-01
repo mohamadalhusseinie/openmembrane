@@ -201,6 +201,50 @@ describe("MemoryConflictService", () => {
     expect(await status()).toEqual({ [react]: "superseded", [angular]: "active" });
     expect(await pendingCandidateStore.list("project-a")).toEqual([]);
   });
+
+  it("writes the retirement to the history even if only the event fails", async () => {
+    const { conflicts, auditLogStore, token, status } = await setUp();
+    const append = auditLogStore.append.bind(auditLogStore);
+    let fail = true;
+    vi.spyOn(auditLogStore, "append").mockImplementation(async (event) => {
+      if (event.type === "memory_superseded" && fail) throw new Error("Unavailable");
+      await append(event);
+    });
+    const decide = async () => conflicts.resolve("project-a", { candidateId: "cand_new", conflictToken: await token(), resolution: "replace_existing" });
+    await expect(decide()).rejects.toThrow("Unavailable");
+    fail = false;
+    await decide();
+    expect(await status()).toEqual({ [react]: "superseded", [angular]: "active" });
+    expect((await auditLogStore.list("project-a")).filter(({ type, entityId }) => type === "memory_superseded" && entityId === "mem_old"))
+      .toHaveLength(1);
+  });
+
+  it("keeps the strictest sensitivity when an interrupted merge is repeated", async () => {
+    const { conflicts, memoryStore, token } = await setUp();
+    await memoryStore.save(entry({ id: "mem_old", content: react, sensitivity: "confidential" }));
+    await memoryStore.save(entry({ id: "mem_vue", content: "Use Vue for the frontend UI framework.", sensitivity: "internal" }));
+    const supersede = memoryStore.supersede.bind(memoryStore);
+    vi.spyOn(memoryStore, "supersede").mockImplementation(async (projectId, id, by) => {
+      if (id === "mem_vue") throw new Error("Unavailable");
+      return supersede(projectId, id, by);
+    });
+    const decide = async () => conflicts.resolve("project-a", {
+      candidateId: "cand_new", conflictToken: await token(), resolution: "merge", content: merged,
+    });
+    await expect(decide()).rejects.toThrow("Unavailable");
+    expect(await memoryStore.findById("project-a", "mem_old")).toMatchObject({ status: "superseded" });
+    vi.mocked(memoryStore.supersede).mockRestore();
+    expect(await decide()).toMatchObject({ content: merged, sensitivity: "confidential" });
+  });
+
+  it("refuses a decision after only the classification of a side changed", async () => {
+    const { conflicts, memoryStore, token } = await setUp();
+    const conflictToken = await token();
+    const shown = (await memoryStore.findById("project-a", "mem_old"))!;
+    await memoryStore.save({ ...shown, sensitivity: "confidential" });
+    await expect(conflicts.resolve("project-a", { candidateId: "cand_new", conflictToken, resolution: "replace_existing" }))
+      .rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+  });
 });
 
 describe("contradictions through an edit of a saved memory", () => {
@@ -231,6 +275,14 @@ describe("contradictions through an edit of a saved memory", () => {
     expect(await events()).toContain("conflict_resolved");
     // The accepted coexistence does not block unrelated edits.
     await expect(updates.update("project-a", "mem_edit", { tags: ["ui"] })).resolves.toMatchObject({ tags: ["ui"] });
+  });
+
+  it("asks again when the edit contradicts the same memory in another way", async () => {
+    const { updates, memoryStore } = await setUp();
+    await memoryStore.save(entry({ id: "mem_old", content: angular }));
+    await memoryStore.save(entry({ id: "mem_edit", content: react }));
+    await expect(updates.update("project-a", "mem_edit", { content: "Do not use Angular for the frontend UI framework." }))
+      .rejects.toMatchObject({ code: "MEMORY_CONFLICT" });
   });
 
   it("can be repeated after the replaced memory could not be retired", async () => {

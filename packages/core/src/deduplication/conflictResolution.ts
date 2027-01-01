@@ -1,16 +1,18 @@
 import { createHash } from "node:crypto";
 import { createId, nowIso } from "@openmembrane/shared";
 import { OpenMembraneError } from "../errors/OpenMembraneError";
-import type { AuditEvent } from "../types/Storage";
+import type { AuditEvent, AuditLogStore, MemoryStore } from "../types/Storage";
 import type { ConflictResult } from "./ConflictDetector";
 
 /** Deferring is no resolution: an undecided candidate stays pending and the saved memory stays in use. */
 export const conflictResolutions = ["keep_existing", "replace_existing", "merge", "keep_both"] as const;
 export type ConflictResolution = (typeof conflictResolutions)[number];
 
-/** Binds a decision to the exact texts it was made for. */
+/** Binds a decision to exactly what was shown. A shared memory can change without a new `updatedAt`. */
 export function conflictToken(subject: readonly unknown[], conflicts: readonly ConflictResult[]): string {
-  const memories = conflicts.map(({ memory, kind }) => [memory.id, memory.updatedAt, kind, memory.content])
+  const memories = conflicts.map(({ memory, kind }) => [
+    memory.id, memory.updatedAt, kind, memory.content, memory.type, memory.scope, memory.sensitivity,
+  ])
     .sort((left, right) => left[0]! < right[0]! ? -1 : 1);
   return createHash("sha256").update(JSON.stringify([subject, memories])).digest("hex");
 }
@@ -21,6 +23,17 @@ export function assertConflictToken(provided: string, current: string | undefine
     code: "VALIDATION_ERROR",
     message: "The conflict changed since it was loaded, so nothing was changed. Load it again before deciding.",
   });
+}
+
+/** The event comes first, because a retry skips a memory that is no longer active and would never add a missing one. */
+export async function supersedeReplaced(
+  memoryStore: MemoryStore, auditLogStore: AuditLogStore, projectId: string, memoryId: string, supersededBy: string,
+): Promise<void> {
+  await auditLogStore.append({
+    id: createId("audit"), projectId, type: "memory_superseded", entityId: memoryId, createdAt: nowIso(),
+    details: { supersededBy, reason: "Replaced when a conflict was resolved." },
+  });
+  await memoryStore.supersede(projectId, memoryId, supersededBy);
 }
 
 export function conflictResolvedEvent(

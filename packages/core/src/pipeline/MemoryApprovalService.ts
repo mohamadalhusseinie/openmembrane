@@ -2,6 +2,7 @@ import { createId, nowIso } from "@openmembrane/shared";
 import { MemoryClassifier } from "../classification/MemoryClassifier";
 import { Deduplicator, normalizeMemoryContent, sessionCandidateFingerprint } from "../deduplication/Deduplicator";
 import { ConflictDetector, type ConflictResult } from "../deduplication/ConflictDetector";
+import { supersedeReplaced } from "../deduplication/conflictResolution";
 import { OpenMembraneError } from "../errors/OpenMembraneError";
 import { SecretDetector } from "../filtering/SecretDetector";
 import { PolicyEngine } from "../policy/PolicyEngine";
@@ -105,6 +106,8 @@ export class MemoryApprovalService {
     options: MemoryApprovalOptions & {
       /** Records the conflict decision. Runs after every check and before anything is saved or handed to a review. */
       beforeSave?: (memoryId: string) => Promise<void>;
+      /** Runs after `beforeSave` if another memory takes the candidate's place, so that nothing queued earlier is published. */
+      beforeReuse?: () => Promise<void>;
     } = {},
   ): Promise<MemoryEntry> {
     const { projectId, id: candidateId } = candidate;
@@ -129,7 +132,9 @@ export class MemoryApprovalService {
           sensitivityRank(memory.sensitivity) >= sensitivityRank(candidate.sensitivity)))));
     const fingerprint = sessionCandidateFingerprint(candidate);
     const approvedAt = nowIso();
-    await options.beforeSave?.(duplicate?.id ?? memoryIdForCandidate(candidateId));
+    const ownId = memoryIdForCandidate(candidateId);
+    await options.beforeSave?.(duplicate?.id ?? ownId);
+    if (duplicate !== undefined && duplicate.id !== ownId) await options.beforeReuse?.();
     const memory = duplicate ?? await saveAcceptedMemory(
       this.memoryStore,
       memoryEntryFromCandidate(candidate, approvedAt),
@@ -152,15 +157,7 @@ export class MemoryApprovalService {
       for (const conflictId of replaces) {
         const conflict = await this.memoryStore.findById(projectId, conflictId);
         if (!conflict || conflict.status !== "active") continue;
-        await this.memoryStore.supersede(projectId, conflictId, memory.id);
-        await this.auditLogStore.append({
-          id: createId("audit"),
-          projectId,
-          type: "memory_superseded",
-          entityId: conflictId,
-          createdAt: nowIso(),
-          details: { supersededBy: memory.id, reason: "Replaced when a conflict was resolved." }
-        });
+        await supersedeReplaced(this.memoryStore, this.auditLogStore, projectId, conflictId, memory.id);
       }
     }
 

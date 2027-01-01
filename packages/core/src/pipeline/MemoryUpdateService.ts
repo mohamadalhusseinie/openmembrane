@@ -1,6 +1,6 @@
 import { createId, nowIso } from "@openmembrane/shared";
 import { ConflictDetector, type ConflictResult } from "../deduplication/ConflictDetector";
-import { assertConflictToken, conflictResolvedEvent, conflictToken } from "../deduplication/conflictResolution";
+import { assertConflictToken, conflictResolvedEvent, conflictToken, supersedeReplaced } from "../deduplication/conflictResolution";
 import { OpenMembraneError } from "../errors/OpenMembraneError";
 import { SecretDetector } from "../filtering/SecretDetector";
 import { PolicyEngine } from "../policy/PolicyEngine";
@@ -69,11 +69,7 @@ export class MemoryUpdateService {
     });
     if (resolution?.resolution === "replace_existing") {
       for (const { memory } of conflicts) {
-        await this.memoryStore.supersede(projectId, memory.id, memoryId);
-        await this.auditLogStore.append({
-          id: createId("audit"), projectId, type: "memory_superseded", entityId: memory.id, createdAt: nowIso(),
-          details: { supersededBy: memoryId, reason: "Replaced when a conflict was resolved." },
-        });
+        await supersedeReplaced(this.memoryStore, this.auditLogStore, projectId, memory.id, memoryId);
       }
     }
 
@@ -223,18 +219,18 @@ export class MemoryUpdateService {
     // Only what this edit introduces needs a decision; a conflict that was there before would block every edit.
     const others = (await this.memoryStore.list(projectId)).filter((memory) => memory.status === "active" && memory.id !== memoryId);
     const detector = new ConflictDetector();
-    const known = new Set(detector.findConflicts(existing, others).map(({ memory }) => memory.id));
-    if (known.size > 0) {
-      for (const id of await this.unfinishedReplacements(projectId, memoryId)) known.delete(id);
-    }
-    const conflicts = detector.findConflicts(updated, others).filter(({ memory }) => !known.has(memory.id));
+    const key = ({ memory, kind }: ConflictResult): string => `${memory.id}:${kind}`;
+    const known = new Set(detector.findConflicts(existing, others).map(key));
+    const unfinished = new Set(known.size === 0 ? [] : await this.unfinishedReplacements(projectId, memoryId));
+    const conflicts = detector.findConflicts(updated, others)
+      .filter((conflict) => unfinished.has(conflict.memory.id) || !known.has(key(conflict)));
     return {
       existing,
       updated,
       previousSnapshot,
       conflicts,
       ...(conflicts.length === 0 ? {} : {
-        conflictToken: conflictToken([memoryId, existing.updatedAt, updated.content, updated.type, updated.scope, updated.tags], conflicts),
+        conflictToken: conflictToken([memoryId, existing.updatedAt, updated.content, updated.type, updated.scope, updated.tags, updated.sensitivity], conflicts),
       }),
     };
   }

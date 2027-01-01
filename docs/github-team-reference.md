@@ -80,6 +80,9 @@ that is still open for the same memory, or opens a new one. Approving a memory
 that replaces others also removes those in the same pull request, but only in the
 version you decided about. If the default branch has a newer version by then, that
 memory stays, the description says so, and `GITHUB_REMOVAL_SKIPPED` is recorded.
+If only that description cannot be saved, a later retry adds it without touching
+the branch. An edit that would overwrite a reviewer's change to another memory in
+the same pull request is not pushed and records `GITHUB_PROPOSAL_CONFLICT`.
 Editing or superseding a shared memory works the same way: if the default branch
 has a newer version than the local copy you changed, nothing is published and
 `GITHUB_MEMORY_CHANGED` is recorded. Retrieval imports the newer version; review

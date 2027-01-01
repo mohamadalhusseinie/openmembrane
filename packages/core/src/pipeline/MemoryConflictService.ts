@@ -3,7 +3,7 @@ import { sessionCandidateFingerprint } from "../deduplication/Deduplicator";
 import { assertConflictToken, conflictResolvedEvent, conflictToken, type ConflictResolution } from "../deduplication/conflictResolution";
 import { OpenMembraneError } from "../errors/OpenMembraneError";
 import { sensitivityRank, type MemoryCandidate } from "../types/MemoryCandidate";
-import type { MemoryEntry, StageMemory } from "../types/MemoryEntry";
+import { memoryIdForCandidate, type MemoryEntry, type StageMemory } from "../types/MemoryEntry";
 import type { AuditLogStore, MemoryStore, PendingCandidateStore } from "../types/Storage";
 import type { MemoryApprovalService } from "./MemoryApprovalService";
 
@@ -24,7 +24,7 @@ export interface ResolveConflictInput {
 
 export interface ResolveConflictOptions {
   stage?: StageMemory;
-  /** Runs after every check and before a candidate is rejected or its text changes. */
+  /** Runs once the decision is recorded and before the candidate is rejected, its text changes or another memory replaces it. */
   beforeChange?: () => Promise<void>;
 }
 
@@ -74,23 +74,28 @@ export class MemoryConflictService {
       ...(sessionFingerprint === undefined ? {} : { sessionFingerprint }),
     }));
     if (input.resolution === "keep_existing") {
-      await options.beforeChange?.();
       await record();
+      await options.beforeChange?.();
       await approvalService.reject(projectId, candidate.id, input.reason ?? "The existing memory was kept.");
       return undefined;
     }
-    let accepted = candidate;
-    if (input.content !== undefined) {
-      accepted = await this.merge(candidate, conflicts, input.content);
-      await options.beforeChange?.();
-    }
+    const accepted = input.content === undefined ? candidate : await this.merge(candidate, conflicts, input.content);
     const replaces = input.resolution === "keep_both" ? [] : conflicts.map((conflict) => conflict.memory.id);
-    return approvalService.accept(accepted, replaces, { beforeSave: record, ...(options.stage === undefined ? {} : { stage: options.stage }) });
+    return approvalService.accept(accepted, replaces, {
+      beforeSave: async (memoryId) => {
+        await record(memoryId);
+        if (input.resolution === "merge") await options.beforeChange?.();
+      },
+      ...(options.beforeChange === undefined || input.resolution === "merge" ? {} : { beforeReuse: options.beforeChange }),
+      ...(options.stage === undefined ? {} : { stage: options.stage }),
+    });
   }
 
   private async describe(candidate: MemoryCandidate, memories?: readonly MemoryEntry[]): Promise<MemoryConflict> {
     const conflicts = await this.options.approvalService.liveConflicts(candidate, memories);
-    return { candidate, conflicts, conflictToken: conflictToken([candidate.id, candidate.updatedAt, candidate.content], conflicts) };
+    return { candidate, conflicts, conflictToken: conflictToken([
+      candidate.id, candidate.updatedAt, candidate.content, candidate.type, candidate.scope, candidate.sensitivity,
+    ], conflicts) };
   }
 
   private async merge(candidate: MemoryCandidate, conflicts: readonly ConflictResult[], content: string): Promise<MemoryCandidate> {
@@ -103,8 +108,9 @@ export class MemoryConflictService {
         details: { candidateId: candidate.id },
       });
     }
-    // The merged text can repeat what a confidential memory says.
-    const sensitivity = conflicts.map(({ memory }) => memory.sensitivity)
+    // The merged text can repeat what a confidential memory says, also one that an interrupted merge has already retired.
+    const saved = await this.options.memoryStore.findById(candidate.projectId, memoryIdForCandidate(candidate.id));
+    const sensitivity = [...conflicts.map(({ memory }) => memory.sensitivity), ...(saved === undefined ? [] : [saved.sensitivity])]
       .reduce<MemoryCandidate["sensitivity"]>((highest, value) => sensitivityRank(value) > sensitivityRank(highest) ? value : highest, merged.sensitivity);
     return { ...merged, sensitivity };
   }

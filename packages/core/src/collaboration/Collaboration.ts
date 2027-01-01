@@ -87,6 +87,8 @@ export interface ProposalRetryState {
   acceptedAt?: string;
   /** Commits with the accepted content, one per attempt, saved before each push. A merged pull request that lists one contained it. */
   commits?: string[];
+  /** The content was pushed and only the description of the pull request is missing, so a retry leaves the branch alone. */
+  descriptionPending?: boolean;
 }
 
 export interface CollaborationProposal {
