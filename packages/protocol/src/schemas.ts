@@ -164,7 +164,7 @@ export const collaborationProposalSchema = z.object({
   }).optional(),
   retry: z.object({
     status: z.enum(retryStatuses), attempts: count, lastAttemptAt: text.optional(),
-    nextAttemptAt: text.optional(), failureCode: text.optional(), branch: text.optional(),
+    nextAttemptAt: text.optional(), failureCode: text.optional(), branch: text.optional(), acceptedAt: text.optional(),
   }),
   createdAt: text, updatedAt: text,
 });

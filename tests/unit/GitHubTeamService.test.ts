@@ -1050,6 +1050,36 @@ describe("GitHubTeamService proposal publication", () => {
     ]));
   });
 
+  it.each([
+    ["proposes", "before", "2026-09-12T12:10:00.000Z", { state: "proposed", review: { id: "1" } }, 1],
+    ["rejects", "after", "2026-09-12T12:01:00.000Z", { state: "rejected", review: { id: "42" } }, 0],
+  ])("%s a postponed edit whose pull request was closed %s the edit was accepted", async (_outcome, _order, accepted, expected, creations) => {
+    const storageDir = await createStorageDir();
+    const publication = new PublicationRunner(githubProjectConfig(storageDir).checkoutPath);
+    let now = accepted;
+    let readable = false;
+    const { service, collaborationStore } = createService(storageDir, withResponses(publication, (command) => {
+      if (command.args[0] === "api") return { exitCode: 0, stdout: "octocat\n", stderr: "" };
+      if (command.args[0] !== "pr" || command.args[1] !== "view") return undefined;
+      return readable ? closedPullRequest() : { exitCode: 1, stdout: "", stderr: "" };
+    }), undefined, () => now);
+    await collaborationStore.saveProjectConfig(githubProjectConfig(storageDir));
+    await collaborationStore.saveProposal(existingOpenProposal());
+    await expect(service.updateProposal("mem_1", acceptedMemory({ content: "Use signals." }))).resolves.toMatchObject({ kind: "retry_scheduled" });
+    now = "2026-09-12T13:00:00.000Z";
+    await service.retryEligiblePublications("project-a");
+
+    readable = true;
+    now = "2027-01-01T00:00:00.000Z";
+    await service.refreshBeforeRetrieval("project-a");
+    await service.retryEligiblePublications("project-a");
+
+    await expect(collaborationStore.getProposal("project-a", "mem_1")).resolves.toMatchObject({ ...expected, memory: { content: "Use signals." } });
+    expect(publication.commands.filter((command) => command.args[1] === "create")).toHaveLength(creations);
+    const events = await collaborationStore.listEvents("project-a");
+    expect(events.filter((event) => event.type === "review_closed")).toHaveLength(1);
+  });
+
   it("serializes concurrent publications for the same checkout", async () => {
     const storageDir = await createStorageDir();
     const runner = new QueuedPublicationRunner(githubProjectConfig(storageDir).checkoutPath);
@@ -1913,6 +1943,31 @@ describe("GitHubTeamService refreshBeforeRetrieval", () => {
 
     await expect(memoryStore.findById("project-a", "mem_old")).resolves.toMatchObject({ status: "superseded" });
     await expect(memoryStore.findById("project-a", "mem_new")).resolves.toMatchObject({ status: "active", source: { kind: "import", tool: "github" } });
+  });
+
+  it("imports a first proposal that was merged before its creation was confirmed", async () => {
+    const storageDir = await createStorageDir();
+    const runner = new ExpectedCommandRunner();
+    addFullRefreshCommands(runner, storageDir, [sharedMemory()]);
+    const { service, collaborationStore, memoryStore } = createService(storageDir, withResponses(runner, (command) => {
+      if (command.args[0] !== "pr") return undefined;
+      return command.args[1] === "view" ? mergedPullRequest() : openPullRequest();
+    }));
+    await collaborationStore.saveProjectConfig(githubProjectConfig(storageDir));
+    await memoryStore.save(acceptedMemory());
+    await memoryStore.supersede("project-a", "mem_1");
+    const { review: _review, ...proposal } = existingOpenProposal();
+    await collaborationStore.saveProposal({
+      ...proposal,
+      memory: sharedMemory(),
+      state: "sync_failed",
+      retry: { status: "scheduled", attempts: 1, nextAttemptAt: "2027-01-01T00:00:00.000Z", branch: "openmembrane/memory/mem_1" },
+    });
+
+    await service.refreshBeforeRetrieval("project-a");
+
+    await expect(memoryStore.list("project-a")).resolves.toEqual([expect.objectContaining({ id: "mem_1", status: "active" })]);
+    await expect(collaborationStore.getProposal("project-a", "mem_1")).resolves.toMatchObject({ state: "sync_failed" });
   });
 
   it("imports a merged replacement over its superseded local proposal staging record", async () => {

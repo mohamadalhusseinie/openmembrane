@@ -279,6 +279,35 @@ describe("Project service operations", () => {
     });
   });
 
+  it("takes every accepted memory out of use before the first GitHub request of its publication", async () => {
+    const runner = new GitHubModeRunner();
+    const observed: Array<{ active: number; recorded: string[] }> = [];
+    const { context, handlers } = await createHandlers({ githubRunner: {
+      run: async (command) => {
+        if (publishing) {
+          observed.push({
+            active: (await context.memoryStore.list("project-a")).length,
+            recorded: (await context.collaborationStore.listProposals("project-a")).map((proposal) => proposal.state),
+          });
+        }
+        return runner.run(command);
+      },
+    } });
+    let publishing = false;
+    await configureGitHubMode(handlers);
+    publishing = true;
+
+    const result = await handlers.proposeMemoryFromSession({
+      transcript: "rule: This project uses Angular standalone components. Do not introduce NgModules.\n" +
+        "rule: Use PostgreSQL migrations for schema changes. Do not edit tables manually.",
+    });
+
+    expect(result.proposalCount).toBe(2);
+    expect(observed[0]).toEqual({ active: 0, recorded: ["sync_failed", "sync_failed"] });
+    expect(observed.every((state) => state.active === 0)).toBe(true);
+    await expect(handlers.getCollaborationStatus({})).resolves.toMatchObject({ proposals: { proposed: 2, syncFailed: 0 } });
+  });
+
   it("publishes an automatically accepted GitHub proposal when its memory_saved audit write fails", async () => {
     const { context, handlers } = await createHandlers({ githubRunner: new GitHubModeRunner() });
     await configureGitHubMode(handlers);

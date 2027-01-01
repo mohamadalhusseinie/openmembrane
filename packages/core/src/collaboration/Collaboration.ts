@@ -83,6 +83,8 @@ export interface ProposalRetryState {
   failureCode?: string;
   /** Branch of the failed attempt, so that a retry continues there instead of opening a second pull request. */
   branch?: string;
+  /** When the user last accepted the content. A pull request closed before that did not reject it. */
+  acceptedAt?: string;
 }
 
 export interface CollaborationProposal {

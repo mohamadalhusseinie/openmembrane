@@ -239,7 +239,8 @@ missing replacement confirmation) return HTTP 422 with a safe code and
 diagnostic ID. `getCollaborationStatus` also reports `repositoryInitialized`.
 `GET /v1/collaboration/proposals` returns the locally recorded proposals, most
 recently updated first (`limit` up to 500, default 50), with their memory ID,
-content, operation, state, pull request, retry status, and event `history` (each event
+content, operation, state, pull request, retry status (with `acceptedAt`, the
+time the content was last accepted), and event `history` (each event
 may carry `reviewUrl` and `closedBy`). It reads local records only and works
 without `gh`. In GitHub Team projects, `approveAllCandidates` returns
 `confidential` candidates in `skipped`; they stay pending until they are approved

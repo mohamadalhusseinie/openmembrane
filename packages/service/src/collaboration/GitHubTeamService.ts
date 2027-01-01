@@ -434,8 +434,37 @@ export class GitHubTeamService {
     return succeeded(remoteUrl) && remoteUrl.stdout.trim() === repositoryUrl;
   }
 
-  async publishAcceptedMemory(entry: MemoryEntry, removalMemoryIds: string[] = []): Promise<PublishAcceptedMemoryResult> {
-    return this.publish(entry.projectId, entry.id, entry, "upsert", removalMemoryIds);
+  async publishAcceptedMemory(
+    entry: MemoryEntry,
+    removalMemoryIds: string[] = [],
+    recorded = false,
+  ): Promise<PublishAcceptedMemoryResult> {
+    return this.runProjectOperation(entry.projectId, () =>
+      this.publishProjectMemory(entry.projectId, entry.id, entry, "upsert", removalMemoryIds, false, recorded));
+  }
+
+  /** Saves a proposal that a later retry publishes if the first attempt never finishes. Makes no GitHub request. */
+  async recordAcceptedMemory(entry: MemoryEntry, removalMemoryIds: string[] = []): Promise<boolean> {
+    return this.runProjectOperation(entry.projectId, () => this.recordNewProposal(entry, removalMemoryIds));
+  }
+
+  private async recordNewProposal(entry: MemoryEntry, removalMemoryIds: string[]): Promise<boolean> {
+    let memory: SharedMemoryEntry;
+    try {
+      memory = sharedMemory(entry);
+      createMemoryFile(memory);
+    } catch {
+      return false;
+    }
+    if (await this.connectedProjectConfig(entry.projectId) === undefined ||
+      await this.collaborationStore.getProposal(entry.projectId, entry.id) !== undefined) return false;
+    const timestamp = this.now();
+    const proposal = acceptedAt(onBranch(
+      this.proposalForAttempt(undefined, memory, timestamp, false, "upsert", removalMemoryIds),
+      proposalBranch(entry.id, timestamp, false),
+    ), timestamp);
+    await this.collaborationStore.saveProposal(this.failedProposal(proposal, timestamp, publicationFailed.code));
+    return true;
   }
 
   async updateProposal(memoryId: string, entry: MemoryEntry): Promise<PublishAcceptedMemoryResult> {
@@ -571,6 +600,8 @@ export class GitHubTeamService {
       } else if (view.state === "CLOSED") {
         const current = await this.collaborationStore.getProposal(config.projectId, proposal.memory.id);
         if (current === undefined || (current.state !== "proposed" && current.state !== "sync_failed") || current.review === undefined) continue;
+        // The next publication retry records the rejection and proposes the content that was accepted afterwards.
+        if (current.state === "sync_failed" && acceptedAfter(current, view.closedAt)) continue;
         if (await this.rejectProposal(config, current, current.review, view.closedAt) === "timed_out") timedOut = true;
       } else if (view.reviewDecision === "CHANGES_REQUESTED") {
         await this.appendEvent(config.projectId, proposal.memory.id, "review_changes_requested", { reviewUrl: proposal.review.url });
@@ -750,6 +781,7 @@ export class GitHubTeamService {
     operation: "upsert" | "remove" = "upsert",
     removalMemoryIds: string[] = [],
     automaticRetry = false,
+    recorded = false,
   ): Promise<PublishAcceptedMemoryResult> {
     let memory: SharedMemoryEntry;
     try {
@@ -765,15 +797,22 @@ export class GitHubTeamService {
     }
 
     let existing = withoutForeignReview(await this.collaborationStore.getProposal(projectId, memoryId), config.repository);
+    // A record that only announces this first attempt is not a failed one.
+    if (recorded && existing?.state === "sync_failed" && existing.review === undefined && existing.retry.attempts === 1) existing = undefined;
     const timestamp = this.now();
     if (existing?.state === "sync_failed" && existing.retry.nextAttemptAt !== undefined && timestamp < existing.retry.nextAttemptAt) {
       return { kind: "retry_deferred", nextAttemptAt: existing.retry.nextAttemptAt };
     }
 
     const finished = existing?.state === "active" || existing?.state === "rejected";
+    const attemptOf = (freshAttempt: boolean): CollaborationProposal => {
+      const attempt = this.proposalForAttempt(existing, memory, timestamp, freshAttempt, operation, removalMemoryIds);
+      const accepted = automaticRetry ? existing?.retry.acceptedAt : timestamp;
+      return accepted === undefined ? attempt : acceptedAt(attempt, accepted);
+    };
     const repositoryProblem = await this.repositoryProblem(config.repository);
     if (repositoryProblem !== undefined) {
-      const attempt = this.proposalForAttempt(existing, memory, timestamp, finished, operation, removalMemoryIds);
+      const attempt = attemptOf(finished);
       return this.schedulePublicationRetry(
         finished ? onBranch(attempt, proposalBranch(memoryId, timestamp, true)) : attempt,
         timestamp,
@@ -784,10 +823,7 @@ export class GitHubTeamService {
     if (existing?.state === "sync_failed" && existing.review === undefined && existing.retry.branch !== undefined) {
       // GitHub may have created the pull request of the failed attempt although its answer never arrived.
       const review = await this.pullRequestOnBranch(config, existing.retry.branch, memoryId, "all");
-      if (review === "unavailable") {
-        return this.schedulePublicationRetry(
-          this.proposalForAttempt(existing, memory, timestamp, false, operation, removalMemoryIds), timestamp, publicationFailed);
-      }
+      if (review === "unavailable") return this.schedulePublicationRetry(attemptOf(false), timestamp, publicationFailed);
       if (review !== undefined) {
         existing = { ...existing, review };
         await this.appendEvent(projectId, memoryId, "proposal_created", { reviewUrl: review.url });
@@ -801,10 +837,7 @@ export class GitHubTeamService {
       : undefined;
     const prior = reviewView?.state === "OPEN" ? existing : undefined;
     // Without knowing whether the pull request is still open, another one could repeat a rejected or merged proposal.
-    if (reusable && reviewView === undefined) {
-      return this.schedulePublicationRetry(
-        this.proposalForAttempt(existing, memory, timestamp, false, operation, removalMemoryIds), timestamp, publicationFailed);
-    }
+    if (reusable && reviewView === undefined) return this.schedulePublicationRetry(attemptOf(false), timestamp, publicationFailed);
     if (reviewView?.state === "MERGED") {
       const review = mergedReview(existing!.review!, reviewView);
       if (automaticRetry) {
@@ -822,7 +855,7 @@ export class GitHubTeamService {
       await this.appendEvent(projectId, memoryId, "review_merged", { reviewUrl: review.url });
     }
     if (reviewView?.state === "CLOSED") await this.rejectProposal(config, existing!, existing!.review!, reviewView.closedAt);
-    if (automaticRetry && reviewView?.state === "CLOSED") {
+    if (automaticRetry && reviewView?.state === "CLOSED" && !acceptedAfter(existing!, reviewView.closedAt)) {
       return { kind: "rejected", code: "GITHUB_PROPOSAL_REJECTED", message: "The pull request was closed without merging, so the memory was not proposed again." };
     }
     const staleReview = reviewView !== undefined && reviewView.state !== "OPEN";
@@ -834,7 +867,11 @@ export class GitHubTeamService {
       : undefined;
     const existingReview = prior?.review ?? discovered;
     const isUpdate = existingReview !== undefined;
-    const proposal = onBranch(this.proposalForAttempt(existing, memory, timestamp, freshLifecycle, operation, removalMemoryIds), branch);
+    const proposal = onBranch(attemptOf(freshLifecycle), branch);
+    if (reviewView?.state === "CLOSED") {
+      // The saved rejection must not outlive an interrupted attempt to propose the newer content.
+      await this.collaborationStore.saveProposal(this.failedProposal(proposal, timestamp, publicationFailed.code));
+    }
     let pushed = false;
     try {
       const action = isUpdate ? "update" : "propose";
@@ -1179,6 +1216,7 @@ export class GitHubTeamService {
         lastAttemptAt: timestamp,
         nextAttemptAt: new Date(Date.parse(timestamp) + retryDelayMs(attempts)).toISOString(),
         ...(proposal.retry.branch === undefined ? {} : { branch: proposal.retry.branch }),
+        ...(proposal.retry.acceptedAt === undefined ? {} : { acceptedAt: proposal.retry.acceptedAt }),
         failureCode,
       },
       updatedAt: timestamp,
@@ -1414,7 +1452,7 @@ function isSupersededProposalStaging(
   remote: SharedMemoryEntry,
 ): boolean {
   return current.status === "superseded" &&
-    proposal?.state === "proposed" &&
+    (proposal?.state === "proposed" || proposal?.state === "sync_failed") &&
     proposal.operation !== "remove" &&
     JSON.stringify(proposal.memory) === JSON.stringify(remote);
 }
@@ -1448,6 +1486,14 @@ function withoutForeignReview(
 
 function onBranch(proposal: CollaborationProposal, branch: string): CollaborationProposal {
   return { ...proposal, retry: { ...proposal.retry, branch } };
+}
+
+function acceptedAt(proposal: CollaborationProposal, timestamp: string): CollaborationProposal {
+  return { ...proposal, retry: { ...proposal.retry, acceptedAt: timestamp } };
+}
+
+function acceptedAfter(proposal: CollaborationProposal, closedAt: string | undefined): boolean {
+  return closedAt !== undefined && proposal.retry.acceptedAt !== undefined && Date.parse(proposal.retry.acceptedAt) > Date.parse(closedAt);
 }
 
 function proposalBranch(memoryId: string, timestamp: string, replacement: boolean): string {

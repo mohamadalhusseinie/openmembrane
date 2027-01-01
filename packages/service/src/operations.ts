@@ -630,14 +630,14 @@ async function publishAcceptedInGitHubMode(
 ): Promise<GitHubModeIngestionResult> {
   if (!await isGitHubTeamMode(context, projectId) || result.saved.length === 0) return result;
 
-  const proposals: Array<{ memoryId: string; state: string; nextAttemptAt?: string }> = [];
+  const accepted: StagedMemory[] = [];
   for (const saved of result.saved) {
     const memory = await context.memoryStore.findById(projectId, saved.id);
-    if (memory === undefined) continue;
-    const publication = await context.githubTeamService.publishAcceptedMemory(memory, saved.replaces ?? []);
-    await context.memoryStore.supersede(projectId, memory.id);
-    await recordGitHubProposalStaging(context, projectId, memory.id);
-    proposals.push(publicationSummary(memory.id, publication));
+    if (memory !== undefined) accepted.push(await stageForGitHub(context, projectId, memory, saved.replaces ?? []));
+  }
+  const proposals: Array<{ memoryId: string; state: string; nextAttemptAt?: string }> = [];
+  for (const { memory, removals, recorded } of accepted) {
+    proposals.push(publicationSummary(memory.id, await context.githubTeamService.publishAcceptedMemory(memory, removals, recorded)));
   }
   return { ...result, savedCount: 0, saved: [], proposalCount: proposals.length, proposals };
 }
@@ -655,10 +655,30 @@ async function approveCandidateInGitHubMode(
   });
   if (!await isGitHubTeamMode(context, projectId)) return memory;
   if (candidate === undefined || memory.id !== candidate.id.replace(/^cand_/, "mem_")) return memory;
-  const publication = await context.githubTeamService.publishAcceptedMemory(memory, removals);
+  const { recorded } = await stageForGitHub(context, projectId, memory, removals);
+  return { ...memory, ...await context.githubTeamService.publishAcceptedMemory(memory, removals, recorded) };
+}
+
+interface StagedMemory {
+  memory: MemoryEntry;
+  removals: string[];
+  recorded: boolean;
+}
+
+/**
+ * Takes an accepted memory out of use before any GitHub request, so that a daemon stopped during publication
+ * neither keeps it in use without a review nor forgets to propose it.
+ */
+async function stageForGitHub(
+  context: OpenMembraneMcpContext,
+  projectId: string,
+  memory: MemoryEntry,
+  removals: string[],
+): Promise<StagedMemory> {
+  const recorded = await context.githubTeamService.recordAcceptedMemory(memory, removals);
   await context.memoryStore.supersede(projectId, memory.id);
   await recordGitHubProposalStaging(context, projectId, memory.id);
-  return { ...memory, ...publication };
+  return { memory, removals, recorded };
 }
 
 async function recordGitHubProposalStaging(
