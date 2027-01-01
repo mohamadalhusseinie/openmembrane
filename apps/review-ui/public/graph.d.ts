@@ -71,6 +71,7 @@ export function renderRelationshipEditor(
   edge: (GraphEdgePresentation & { id: string }) | undefined,
   remove: boolean,
   onSubmit: (input: unknown, remove: boolean) => Promise<void>,
+  opener?: { focus(): void },
 ): void;
 export function buildGraphQuery(search: string, kinds: string[], relationshipTypes: string[]): string;
 export function graphFilterSummary(filters: { search: string; kinds: string[]; relationshipTypes: string[] }): string;

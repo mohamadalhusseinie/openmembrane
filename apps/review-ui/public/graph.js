@@ -166,6 +166,7 @@ const state = {
   selected: undefined,
   entityDetails: undefined,
   focused: false,
+  pendingNeighborhood: false,
   zoom: 1,
   panX: 0,
   panY: 0,
@@ -340,7 +341,8 @@ function setExploration(scope, memoryType) {
 
 function updateSelectionControls() {
   const hasSelection = Boolean(state.selected);
-  getElement("graph-center-selection").disabled = !hasSelection;
+  const isDrawn = hasSelection && visibleGraph().nodes.some(node => graphRefKey(node) === graphRefKey(state.selected));
+  getElement("graph-center-selection").disabled = !isDrawn;
   getElement("graph-details-toggle").disabled = !hasSelection;
   getElement("graph-focus").disabled = !state.entityDetails;
   const showInspector = hasSelection && state.inspectorOpen;
@@ -498,7 +500,8 @@ function setupGraphWorkspace() {
     updateSelectionControls();
     if (state.inspectorOpen) getElement("graph-inspector").focus();
   });
-  getElement("graph-workspace").addEventListener("keydown", event => {
+  // The expanded workspace is modal, so keys must work even when a re-render has dropped focus to the page body.
+  document.addEventListener("keydown", event => {
     if (!state.expanded || event.defaultPrevented) return;
     if (event.key === "Escape") {
       event.preventDefault();
@@ -647,7 +650,7 @@ export function graphCorrectionRequiresRationale(type) {
   return type === "conflicts_with" || type === "supersedes";
 }
 
-export function renderRelationshipEditor(container, node, nodes, edge, remove, onSubmit) {
+export function renderRelationshipEditor(container, node, nodes, edge, remove, onSubmit, opener) {
   container.replaceChildren();
   const form = document.createElement("form");
   form.className = "graph-edit-form";
@@ -721,6 +724,7 @@ export function renderRelationshipEditor(container, node, nodes, edge, remove, o
   fields.append(notice);
   const status = document.createElement("p");
   status.className = "graph-edit-status";
+  status.tabIndex = -1;
   status.setAttribute("role", "status");
   const actions = document.createElement("div");
   actions.className = "card-actions";
@@ -728,7 +732,10 @@ export function renderRelationshipEditor(container, node, nodes, edge, remove, o
   submit.type = "submit";
   submit.className = remove ? "btn btn-danger" : "btn btn-primary";
   submit.textContent = remove ? "Remove link" : "Save manual link";
-  const cancel = reviewButton("Cancel", () => container.replaceChildren());
+  const cancel = reviewButton("Cancel", () => {
+    container.replaceChildren();
+    opener?.focus();
+  });
   cancel.className = "btn";
   actions.append(submit, cancel);
   fields.append(actions);
@@ -750,17 +757,45 @@ export function renderRelationshipEditor(container, node, nodes, edge, remove, o
           type: edge?.type ?? typeSelect.value,
           rationale: rationale.value.trim(),
         };
-    fields.disabled = true;
     status.textContent = "Saving relationship…";
+    // Disabling the fields would drop focus from the submit button to the page.
+    status.focus();
+    fields.disabled = true;
     try {
       await onSubmit(input, remove);
       status.textContent = "Relationship saved. Apply filters to reload if the graph did not refresh.";
     } catch (error) {
       status.textContent = `Relationship edit failed: ${errorText(error)} Inspect the graph and audit before retrying if the request timed out.`;
       fields.disabled = false;
+      if (document.activeElement === status) submit.focus();
     }
   });
   container.append(form);
+}
+
+function keepFocus(update) {
+  const inspector = getElement("graph-inspector");
+  const active = document.activeElement;
+  const wasInInspector = inspector.contains(active);
+  const node = active?.dataset?.id ? { kind: active.dataset.kind, id: active.dataset.id } : undefined;
+  const view = node && ["graph", "list"].find(name => nodeControl(node, name) === active);
+  update();
+  if (wasInInspector) {
+    if (inspector.hidden) getElement("graph-workspace-title").focus();
+    else if (!inspector.contains(document.activeElement)) inspector.focus();
+  } else if (view) {
+    (nodeControl(node, view) ?? getElement("graph-workspace-title")).focus();
+  }
+}
+
+function showEntityDetails(detail) {
+  const opensNeighborhood = state.pendingNeighborhood;
+  state.pendingNeighborhood = false;
+  state.entityDetails = detail;
+  if (opensNeighborhood) state.focused = true;
+  getElement("graph-focus").textContent = state.focused ? "Show category graph" : "Focus neighborhood";
+  renderInspector(detail.entity, detail.edges);
+  return opensNeighborhood;
 }
 
 async function mutateRelationship(input, remove) {
@@ -793,12 +828,15 @@ async function mutateRelationship(input, remove) {
     state.nodes = graph.nodes;
     state.edges = graph.edges;
     state.graphTruncated = graph.truncated;
-    if (detailRequestId === state.detailRequestId && selected && state.selected && graphRefKey(selected) === graphRefKey(state.selected)) {
-      state.entityDetails = detail;
-      renderInspector(detail.entity, detail.edges);
-    }
-    renderGraph();
-    renderList();
+    let openedNeighborhood = false;
+    keepFocus(() => {
+      if (detailRequestId === state.detailRequestId && selected && state.selected && graphRefKey(selected) === graphRefKey(state.selected)) {
+        openedNeighborhood = showEntityDetails(detail);
+      }
+      renderGraph();
+      renderList();
+    });
+    if (openedNeighborhood) frameGraph();
     setStatus(savedMessage, "success");
   } catch (error) {
     if (requestId !== state.requestId) return;
@@ -891,12 +929,12 @@ function renderInspector(node, edges = []) {
   editingSummary.textContent = "Relationship editing";
   editing.append(editingSummary);
   const editor = document.createElement("div");
-  const openEditor = (edge, remove = false) => {
+  const openEditor = (opener, edge, remove = false) => {
     editing.open = true;
-    renderRelationshipEditor(editor, node, [...state.nodes, ...(state.entityDetails?.neighbors ?? [])], edge, remove, mutateRelationship);
+    renderRelationshipEditor(editor, node, [...state.nodes, ...(state.entityDetails?.neighbors ?? [])], edge, remove, mutateRelationship, opener);
     editor.querySelector("select, textarea")?.focus();
   };
-  const add = reviewButton("Add relationship", () => openEditor());
+  const add = reviewButton("Add relationship", () => openEditor(add));
   add.disabled = state.mutating;
   add.setAttribute("data-graph-edit-control", "");
   editing.append(add, editor);
@@ -936,8 +974,8 @@ function renderInspector(node, edges = []) {
     }
     const actions = document.createElement("div");
     actions.className = "card-actions";
-    const override = reviewButton(edge.origin === "manual" ? "Edit manual link" : "Override link", () => openEditor(edge));
-    const remove = reviewButton("Remove link", () => openEditor(edge, true));
+    const override = reviewButton(edge.origin === "manual" ? "Edit manual link" : "Override link", () => openEditor(override, edge));
+    const remove = reviewButton("Remove link", () => openEditor(remove, edge, true));
     override.className = "btn";
     remove.className = "btn btn-danger";
     override.disabled = remove.disabled = state.mutating;
@@ -1073,6 +1111,7 @@ async function selectNode(node, view, control) {
   const shouldRestoreFocus = control && document.activeElement === control;
   state.selected = node;
   state.entityDetails = undefined;
+  state.pendingNeighborhood = view === "overview" || view === "inspector";
   state.inspectorOpen = true;
   updateSelectionControls();
   updateGraphListSelection(
@@ -1092,11 +1131,7 @@ async function selectNode(node, view, control) {
     const detail = await apiRequest(`/api/graph/entities/${encodeURIComponent(node.kind)}/${encodeURIComponent(node.id)}`);
     if (detailRequestId !== state.detailRequestId || !state.selected || graphRefKey(state.selected) !== graphRefKey(node)) return;
     const shouldKeepFocus = shouldRestoreFocus && document.activeElement === focusedControl;
-    state.entityDetails = detail;
-    if (view === "overview" || view === "inspector") state.focused = true;
-    getElement("graph-focus").disabled = false;
-    getElement("graph-focus").textContent = state.focused ? "Show category graph" : "Focus neighborhood";
-    renderInspector(detail.entity, detail.edges);
+    showEntityDetails(detail);
     if (state.focused) {
       renderGraph();
       renderList();
@@ -1132,9 +1167,11 @@ export async function loadGraph(filters = state.filters) {
   getElement("graph-focus").textContent = "Focus neighborhood";
   getElement("graph-focus").disabled = true;
   setStatus("Loading graph…", "loading");
-  resetInspector();
-  renderGraph();
-  renderList();
+  keepFocus(() => {
+    resetInspector();
+    renderGraph();
+    renderList();
+  });
   try {
     state.filters = filters;
     updateFilterFeedback();

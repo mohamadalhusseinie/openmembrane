@@ -200,14 +200,19 @@ items are named by an excerpt of their content or summary (falling back to
 their label or reference), so same-type neighbors stay distinguishable, and
 can be selected directly; keyboard focus moves to the inspector while the item
 loads and stays there if loading fails. Toggling the inspector's neighborhood
-control keeps keyboard focus and any open relationship form.
+control keeps keyboard focus and any open relationship form. Cancelling a
+relationship form returns focus to the control that opened it, and a refresh
+that replaces the focused control moves focus to the inspector, the redrawn
+item, or the workspace heading. Following a connection while a relationship
+save is pending still opens that item's neighborhood.
 
 **Fit graph** recovers the currently visible drawing. Resizing or expanding
 the workspace keeps the current 3D camera position and direction; the camera
 refits only when the displayed graph changes or on request. **Navigate** contains
 zoom, **Center selection**, and **Focus neighborhood** controls. Focusing a
 neighborhood fits its bounds; **Show category graph** restores the selected
-category. Two-dimensional zoom is centered on the current viewport; wheel zoom
+category. **Center selection** is unavailable while the selected item is not
+in the drawing. Two-dimensional zoom is centered on the current viewport; wheel zoom
 applies each increment immediately, while button zoom is animated. 3D
 fitting accounts for aspect ratio and graph bounds. Foreground 3D geometry is
 capped at 22 CSS pixels in diameter (32 for highlighted nodes), so zooming

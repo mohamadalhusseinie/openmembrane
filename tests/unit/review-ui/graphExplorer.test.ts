@@ -122,14 +122,19 @@ describe("knowledge graph explorer helpers", () => {
     workspace.parentElement = body;
     body.children = [workspace, background, alreadyInert];
     const priorFocus = { focus: vi.fn() };
-    context.document = { getElementById: element, body, activeElement: priorFocus, addEventListener: vi.fn() };
+    const documentListeners = new Map<string, (event: { key: string; defaultPrevented: boolean; preventDefault(): void }) => void>();
+    context.document = {
+      getElementById: element, body, activeElement: priorFocus,
+      addEventListener: (name: string, handler: (event: { key: string; defaultPrevented: boolean; preventDefault(): void }) => void) => documentListeners.set(name, handler),
+    };
     context.window = { matchMedia: () => ({ matches: true }) };
     runInContext("setupGraphWorkspace(); setWorkspaceExpanded(true)", context);
     expect(workspace.attributes.get("role")).toBe("dialog");
     expect(workspace.attributes.get("aria-modal")).toBe("true");
     expect(element("graph-expand").focus).toHaveBeenCalledOnce();
     expect(background.inert).toBe(true);
-    workspace.listeners.get("keydown")!({ key: "Escape", defaultPrevented: false, preventDefault: vi.fn() });
+    // Dispatched on the document: focus may have fallen back to the body after a re-render.
+    documentListeners.get("keydown")!({ key: "Escape", defaultPrevented: false, preventDefault: vi.fn() });
     expect(workspace.attributes.has("aria-modal")).toBe(false);
     expect(element("graph-expand").attributes.get("aria-pressed")).toBe("false");
     expect(background.inert).toBe(false);
@@ -253,6 +258,7 @@ describe("knowledge graph explorer helpers", () => {
     runInContext(source.replace(/^import .*;\r?\n/gm, "").replace(/^export /gm, ""), context);
     context.document = { getElementById: () => ({}), querySelectorAll: () => [] };
     const setStatus = vi.fn();
+    context.keepFocus = (update: () => void) => update();
     for (const name of ["renderGraph", "renderList", "resetInspector", "frameGraph", "updateGraphStatus", "updateFilterFeedback"]) context[name] = vi.fn();
     context.setStatus = setStatus;
     const graph = (id: string) => ({ nodes: [{ kind: "memory", id }], edges: [], truncated: false });
@@ -275,6 +281,104 @@ describe("knowledge graph explorer helpers", () => {
     expect(runInContext("state.loadStatus", context)).toBe(outcome === "fails" ? "error" : "ready");
     expect(runInContext("state.nodes.map(node => node.id).join()", context)).toBe(outcome === "fails" ? "" : "after-edit");
     expect(setStatus).toHaveBeenLastCalledWith(expect.stringContaining(outcome === "fails" ? "Graph unavailable: offline" : "Manual relationship saved"), outcome === "fails" ? "error" : "success");
+  });
+
+  it("opens a followed neighbor's neighborhood when a relationship save refreshes its pending details", async () => {
+    const source = await readFile(new URL("../../../apps/review-ui/public/graph.js", import.meta.url), "utf8");
+    const context = createContext({ URLSearchParams, createGraphTransition, graph2DFrame });
+    runInContext(source.replace(/^import .*;\r?\n/gm, "").replace(/^export /gm, ""), context);
+    context.document = { getElementById: () => ({ focus: vi.fn(), querySelectorAll: () => [] }), querySelectorAll: () => [] };
+    context.keepFocus = (update: () => void) => update();
+    for (const name of ["renderGraph", "renderList", "frameGraph", "updateGraphStatus", "updateSelectionControls", "updateGraphListSelection", "renderInspector", "setStatus"]) context[name] = vi.fn();
+    const requests: { path: string; resolve: (value: unknown) => void }[] = [];
+    context.apiRequest = (path: string) => new Promise(resolve => requests.push({ path, resolve }));
+    runInContext("state.loadStatus = 'ready'; state.exploration = 'memory'", context);
+    const tag = { kind: "tag", id: "t1" };
+    const detail = { entity: tag, neighbors: [], edges: [] };
+    const edit = runInContext("mutateRelationship({}, false)", context);
+    const selection = runInContext("selectNode({ kind: 'tag', id: 't1' }, 'inspector')", context);
+    requests[0]!.resolve({});
+    await vi.waitFor(() => expect(requests).toHaveLength(4));
+    requests[1]!.resolve(detail);
+    await selection;
+    requests[2]!.resolve({ nodes: [tag], edges: [], truncated: false });
+    requests[3]!.resolve(detail);
+    await edit;
+    expect(runInContext("state.focused", context)).toBe(true);
+    expect(runInContext("visibleGraph().nodes.map(node => node.id).join()", context)).toBe("t1");
+    expect(context.frameGraph).toHaveBeenCalledOnce();
+  });
+
+  it("disables centering while the selected item is outside the drawn category", async () => {
+    const source = await readFile(new URL("../../../apps/review-ui/public/graph.js", import.meta.url), "utf8");
+    const context = createContext({ URLSearchParams, createGraphTransition, graph2DFrame });
+    runInContext(source.replace(/^import .*;\r?\n/gm, "").replace(/^export /gm, ""), context);
+    const elements = new Map<string, { disabled: boolean; hidden: boolean; classList: object; setAttribute: () => void }>();
+    context.document = {
+      getElementById: (id: string) => {
+        if (!elements.has(id)) elements.set(id, { disabled: false, hidden: false, classList: { toggle: vi.fn() }, setAttribute: vi.fn() });
+        return elements.get(id);
+      },
+    };
+    runInContext(`state.exploration = "memory"; state.selected = { kind: "tag", id: "t1" };
+      state.nodes = [{ kind: "memory", id: "m1" }, state.selected];
+      state.entityDetails = { entity: state.selected, neighbors: [], edges: [] };
+      state.focused = true; updateSelectionControls()`, context);
+    expect(elements.get("graph-center-selection")!.disabled).toBe(false);
+    runInContext("state.focused = false; updateSelectionControls()", context);
+    expect(elements.get("graph-center-selection")!.disabled).toBe(true);
+    expect(elements.get("graph-details-toggle")!.disabled).toBe(false);
+  });
+
+  it.each([
+    { from: "inspector control", hidden: false, lands: "inspector" },
+    { from: "inspector control", hidden: true, lands: "title" },
+    { from: "redrawn node", hidden: false, lands: "replacement" },
+    { from: "removed node", hidden: false, lands: "title" },
+    { from: "elsewhere", hidden: false, lands: "elsewhere" },
+  ])("keeps focus in the workspace when a re-render replaces $from (inspector hidden: $hidden)", async ({ from, hidden, lands }) => {
+    const source = await readFile(new URL("../../../apps/review-ui/public/graph.js", import.meta.url), "utf8");
+    const context = createContext({ URLSearchParams, createGraphTransition, graph2DFrame });
+    runInContext(source.replace(/^import .*;\r?\n/gm, "").replace(/^export /gm, ""), context);
+    const body = { name: "body" };
+    const focusable = (name: string, dataset = {}) => {
+      const element = { name, dataset, focus: () => { document.activeElement = element; } };
+      return element;
+    };
+    const node = { kind: "memory", id: "m1" };
+    const control = focusable("inspector control");
+    const drawn = focusable("drawn", node);
+    const title = focusable("title");
+    let inspectorChildren: unknown[] = [control];
+    let drawnNodes = [drawn];
+    const inspector = Object.assign(focusable("inspector"), {
+      hidden: false,
+      contains: (element: unknown) => element === inspector || inspectorChildren.includes(element),
+    });
+    const document: { activeElement: { name: string }; getElementById: (id: string) => unknown; querySelectorAll: (selector: string) => unknown[] } = {
+      activeElement: from === "inspector control" ? control : from === "elsewhere" ? focusable("elsewhere") : drawn,
+      getElementById: id => (id === "graph-inspector" ? inspector : title),
+      querySelectorAll: selector => (selector.startsWith("#graph-canvas") ? drawnNodes : []),
+    };
+    context.document = document;
+    context.keepFocus(() => {
+      if (from !== "elsewhere") document.activeElement = body;
+      inspectorChildren = [];
+      inspector.hidden = hidden;
+      drawnNodes = from === "removed node" ? [] : [focusable("replacement", node)];
+    });
+    expect(document.activeElement.name).toBe(lands);
+  });
+
+  it("returns focus to the opener when a relationship form is cancelled", () => {
+    vi.stubGlobal("document", { createElement: (tag: string) => new EditorElement(tag) });
+    const container = new EditorElement("div");
+    const opener = new EditorElement("button");
+    const node = { kind: "memory", id: "m1" };
+    renderRelationshipEditor(container as Parameters<typeof renderRelationshipEditor>[0], node, [], undefined, false, vi.fn(), opener);
+    void container.descendants("button").find(button => button.textContent === "Cancel")!.fire("click");
+    expect(container.children).toHaveLength(0);
+    expect(opener.focus).toHaveBeenCalledOnce();
   });
 
   it("keeps checkbox drafts separate, applies repeated filters, and clears both drafts and submitted filters", async () => {
@@ -311,6 +415,7 @@ describe("knowledge graph explorer helpers", () => {
     context.document = { getElementById: element, querySelectorAll: () => [] };
     const request = vi.fn(async (_path: string, _options?: unknown) => ({ nodes: [], edges: [], truncated: false }));
     context.apiRequest = request;
+    context.keepFocus = (update: () => void) => update();
     for (const name of ["renderGraph", "renderList", "resetInspector"]) context[name] = vi.fn();
     runInContext("setupGraphFilters()", context);
     const fire = (id: string, name: string, key?: string) =>
