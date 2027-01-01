@@ -58,8 +58,8 @@ async function setUp(options: { empty?: boolean } = {}) {
       return false;
     }
   };
-  const state = { failPushes: 0, losePushAnswers: 0, now: Date.parse(startedAt), beforePush: undefined as (() => void) | undefined };
-  const pullRequests: { branch: string; mergeCommit?: string }[] = [];
+  const state = { failPushes: 0, failViews: 0, losePushAnswers: 0, now: Date.parse(startedAt), beforePush: undefined as (() => void) | undefined };
+  const pullRequests: { branch: string; mergeCommit?: string; closed?: true }[] = [];
   const mergeable = (branch: string): boolean => succeeds("merge-tree", "--write-tree", "main", branch);
   const github = new GitHubCli({
     run: async ({ executable, args }) => {
@@ -93,14 +93,18 @@ async function setUp(options: { empty?: boolean } = {}) {
       const number = Number(args[2]);
       const pullRequest = pullRequests[number - 1];
       if (args[1] !== "view" || pullRequest === undefined) return failed;
-      const { branch, mergeCommit } = pullRequest;
+      if (state.failViews > 0) {
+        state.failViews -= 1;
+        return failed;
+      }
+      const { branch, mergeCommit, closed } = pullRequest;
       return ok(JSON.stringify({
         number,
         url: `${url}/pull/${number}`,
-        state: mergeCommit === undefined ? "OPEN" : "MERGED",
+        state: closed ? "CLOSED" : mergeCommit === undefined ? "OPEN" : "MERGED",
         mergedAt: mergeCommit === undefined ? null : startedAt,
         mergeCommit: mergeCommit === undefined ? null : { oid: mergeCommit },
-        closedAt: null,
+        closedAt: closed ? startedAt : null,
         reviewDecision: null,
         mergeable: mergeCommit !== undefined ? "UNKNOWN" : mergeable(branch) ? "MERGEABLE" : "CONFLICTING",
       }));
@@ -221,6 +225,24 @@ describe("conflicts between open memory pull requests", () => {
     expect(team.mergeable(secondBranch)).toBe(true);
   }, 120_000);
 
+  it("does not update a pull request that was closed while GitHub could not be asked", async () => {
+    const team = await setUp();
+    await team.service.publishAcceptedMemory(memory("mem_1", "Use signals."));
+    await team.service.publishAcceptedMemory(memory("mem_2", "Use stores."));
+    team.squashMerge(1);
+    team.state.failPushes = 1;
+    await team.retrieve();
+    const proposed = team.onRemote("rev-parse", secondBranch);
+    team.pullRequests[1]!.closed = true;
+    team.state.failViews = 1;
+    team.state.now += 24 * 60 * 60_000;
+
+    await team.retrieve();
+
+    expect(team.state.failViews).toBe(0);
+    expect(team.onRemote("rev-parse", secondBranch)).toBe(proposed);
+  }, 120_000);
+
   it("does not restore a memory that the team removed only from the manifest", async () => {
     const team = await setUp();
     await team.service.publishAcceptedMemory(memory("mem_1", "Use signals."));
@@ -251,6 +273,43 @@ describe("conflicts between open memory pull requests", () => {
       [manifest]: JSON.stringify({
         ...proposedManifest, memories: [...team.read("main", manifest).memories, ...proposedManifest.memories],
       }, null, 2) + "\n",
+    });
+    team.squashMerge(3);
+    expect(team.mergeable(secondBranch)).toBe(false);
+
+    await team.retrieve();
+
+    expect(team.onRemote("rev-parse", secondBranch)).toBe(reviewCommit);
+  }, 120_000);
+
+  it("keeps the edited file of a memory that the proposal removed", async () => {
+    const team = await setUp();
+    await team.service.publishAcceptedMemory(memory("mem_1", "Use signals."));
+    team.squashMerge(1);
+    await team.retrieve();
+    await team.service.publishAcceptedMemory(memory("mem_2", "Use stores."), ["mem_1"]);
+    await team.service.publishAcceptedMemory(memory("mem_3", "Use effects."));
+    const reviewCommit = await team.commitAsReviewer(secondBranch, { ".openmembrane/memories/mem_1.json": "{}" });
+    team.squashMerge(3);
+
+    await team.retrieve();
+
+    expect(team.onRemote("rev-parse", secondBranch)).toBe(reviewCommit);
+  }, 120_000);
+
+  it("keeps another memory that a reviewer added only to the manifest", async () => {
+    const team = await setUp();
+    await team.service.publishAcceptedMemory(memory("mem_1", "Use signals."));
+    team.squashMerge(1);
+    await team.retrieve();
+    const listed = team.read("main", manifest);
+    await team.commitAsReviewer("main", { [manifest]: JSON.stringify({ ...listed, memories: [] }, null, 2) + "\n" });
+    await team.retrieve();
+    await team.service.publishAcceptedMemory(memory("mem_2", "Use stores."));
+    await team.service.publishAcceptedMemory(memory("mem_3", "Use effects."));
+    const proposed = team.read(secondBranch, manifest);
+    const reviewCommit = await team.commitAsReviewer(secondBranch, {
+      [manifest]: JSON.stringify({ ...proposed, memories: [...listed.memories, ...proposed.memories] }, null, 2) + "\n",
     });
     team.squashMerge(3);
     expect(team.mergeable(secondBranch)).toBe(false);

@@ -654,6 +654,10 @@ export class GitHubTeamService {
     try {
       const repositoryProblem = await this.repositoryProblem(config.repository);
       if (repositoryProblem !== undefined) return repositoryProblem;
+      // The last refresh may have failed, and a finished pull request must not receive another commit.
+      const view = parsePullRequestView(await this.github.inspectPullRequest(repositoryAddress(config.repository), review.id));
+      if (view === undefined) return proposalConflictNotResolved;
+      if (view.state !== "OPEN") return undefined;
       const { checkoutPath, repository: { defaultBranch } } = config;
       await this.runPublicationCommand(this.github.fetchDefaultBranch(checkoutPath, defaultBranch));
       await this.runPublicationCommand(this.github.fetchBranch(checkoutPath, review.branch));
@@ -709,13 +713,13 @@ export class GitHubTeamService {
     if (proposed!.some((path) => path !== manifestFilePath && !ownPaths.has(path)) || shared!.some((path) => ownPaths.has(path))) return "blocked";
     // The manifest decides which memories are active, so either side can also add or remove one there without touching its file.
     const [before, after, current] = await Promise.all([mergeBase, head, base].map((revision) => this.manifestHashes(config, revision)));
-    const removedOther = [...before!.keys()].some((id) => !after!.has(id) && !ownIds.has(id));
+    const changedOther = [...before!.keys(), ...after!.keys()].some((id) => !ownIds.has(id) && before!.has(id) !== after!.has(id));
     const changedOnDefaultBranch = [...ownIds].some((id) => before!.get(id) !== current!.get(id));
-    const reviewerDecidedOtherwise = [...ownIds].some((id) => {
-      const removes = id !== proposal.memory.id || proposal.operation === "remove";
-      return after!.has(id) === removes || (removes && before!.has(id) && !proposed!.includes(memoryFilePath(id)));
-    });
-    return removedOther || changedOnDefaultBranch || reviewerDecidedOtherwise ? "blocked" : "behind";
+    const removedIds = [...ownIds].filter((id) => id !== proposal.memory.id || proposal.operation === "remove");
+    const files = await Promise.all(removedIds.map((id) => this.github.showFile(checkoutPath, head, memoryFilePath(id))));
+    if (files.some((file) => file.errorCode !== undefined)) throw new Error("The proposal branch could not be read.");
+    const reviewerDecidedOtherwise = [...ownIds].some((id) => after!.has(id) === removedIds.includes(id)) || files.some(succeeded);
+    return changedOther || changedOnDefaultBranch || reviewerDecidedOtherwise ? "blocked" : "behind";
   }
 
   private async changedPaths(config: CollaborationProjectConfig, from: string, to: string): Promise<string[]> {
