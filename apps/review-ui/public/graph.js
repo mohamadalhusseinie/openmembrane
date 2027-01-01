@@ -774,6 +774,12 @@ async function mutateRelationship(input, remove) {
     state.mutating = false;
     document.querySelectorAll("[data-graph-edit-control]").forEach(control => { control.disabled = false; });
   }
+  const savedMessage = remove ? "Relationship removed. Evidence preserved; memory lifecycle unchanged." : "Manual relationship saved. Memory lifecycle unchanged.";
+  if (state.loadStatus !== "ready") {
+    // A pending or failed load owns the workspace state, so restart it to include this edit.
+    if (await loadGraph()) setStatus(savedMessage, "success");
+    return;
+  }
   const selected = state.selected;
   const requestId = ++state.requestId;
   const detailRequestId = ++state.detailRequestId;
@@ -793,10 +799,18 @@ async function mutateRelationship(input, remove) {
     }
     renderGraph();
     renderList();
-    setStatus(remove ? "Relationship removed. Evidence preserved; memory lifecycle unchanged." : "Manual relationship saved. Memory lifecycle unchanged.", "success");
+    setStatus(savedMessage, "success");
   } catch (error) {
+    if (requestId !== state.requestId) return;
+    if (selected && !state.entityDetails && detailRequestId === state.detailRequestId) {
+      getElement("graph-inspector").textContent = `Could not load node details: ${errorText(error)}`;
+    }
     setStatus(`Relationship saved, but the graph could not refresh: ${errorText(error)} Apply filters to reload before making another correction.`, "error");
   }
+}
+
+function neighborhoodLabel() {
+  return state.focused ? "Show category graph" : "Explore this neighborhood";
 }
 
 function renderInspector(node, edges = []) {
@@ -868,7 +882,7 @@ function renderInspector(node, edges = []) {
   technical.append(technicalSummary, properties);
   const relationshipsHeading = document.createElement("h3");
   relationshipsHeading.textContent = `Connections (${edges.length})`;
-  const neighborhood = reviewButton(state.focused ? "Show category graph" : "Explore this neighborhood", toggleFocus);
+  const neighborhood = reviewButton(neighborhoodLabel(), toggleFocus);
   neighborhood.className = "btn";
   neighborhood.setAttribute("data-graph-neighborhood", "");
   inspector.append(relationshipsHeading, neighborhood);
@@ -1071,6 +1085,8 @@ async function selectNode(node, view, control) {
   let focusedControl = shouldRestoreFocus ? nodeControl(node, view) : undefined;
   focusedControl?.focus();
   const inspector = getElement("graph-inspector");
+  // Replacing the content removes the activated control, so move focus first instead of dropping it to the page.
+  if (view === "overview" || view === "inspector") inspector.focus();
   inspector.textContent = "Loading node details…";
   try {
     const detail = await apiRequest(`/api/graph/entities/${encodeURIComponent(node.kind)}/${encodeURIComponent(node.id)}`);
@@ -1091,7 +1107,6 @@ async function selectNode(node, view, control) {
       focusedControl = nodeControl(node, view);
       focusedControl?.focus();
     }
-    if (view === "overview" || view === "inspector") inspector.focus();
   } catch (error) {
     if (detailRequestId !== state.detailRequestId || !state.selected || graphRefKey(state.selected) !== graphRefKey(node)) return;
     inspector.textContent = `Could not load node details: ${errorText(error)}`;
@@ -1125,7 +1140,7 @@ export async function loadGraph(filters = state.filters) {
     updateFilterFeedback();
     const query = graphQuery(state.filters);
     const graph = await apiRequest(`/api/graph?${query}`);
-    if (requestId !== state.requestId) return;
+    if (requestId !== state.requestId) return false;
     state.nodes = graph.nodes;
     state.edges = graph.edges;
     state.graphTruncated = graph.truncated;
@@ -1135,8 +1150,9 @@ export async function loadGraph(filters = state.filters) {
     frameGraph(false, false);
     updateGraphStatus();
     if (state.selected) renderInspector(state.selected, []);
+    return true;
   } catch (error) {
-    if (requestId !== state.requestId) return;
+    if (requestId !== state.requestId) return false;
     state.nodes = [];
     state.edges = [];
     state.graphTruncated = false;
@@ -1146,6 +1162,7 @@ export async function loadGraph(filters = state.filters) {
     setStatus(error.code === "VALIDATION_ERROR"
       ? `Validation error: ${errorText(error)}`
       : `Graph unavailable: ${errorText(error)}`, "error");
+    return false;
   }
 }
 
@@ -1202,16 +1219,15 @@ function renderList() {
 
 function toggleFocus() {
   if (!state.selected || !state.entityDetails) return;
-  const inspector = getElement("graph-inspector");
-  const restoreInspectorFocus = Boolean(document.activeElement && inspector.contains(document.activeElement));
   state.focused = !state.focused;
   getElement("graph-focus").textContent = state.focused ? "Show category graph" : "Focus neighborhood";
   renderGraph();
   renderList();
-  renderInspector(state.entityDetails.entity, state.entityDetails.edges);
+  // Update only the label: re-rendering the inspector would discard an open relationship form.
+  const neighborhood = getElement("graph-inspector").querySelector("[data-graph-neighborhood]");
+  if (neighborhood) neighborhood.textContent = neighborhoodLabel();
   frameGraph();
   updateGraphStatus();
-  if (restoreInspectorFocus) (inspector.querySelector("[data-graph-neighborhood]") ?? inspector).focus();
 }
 
 function setupPanAndZoom() {

@@ -181,7 +181,7 @@ describe("knowledge graph explorer helpers", () => {
     expect(graphZoomTarget({ zoom: 0.6, panX: 0, panY: 0 }, 0.5).zoom).toBe(0.5);
   });
 
-  it("applies wheel zoom immediately and keeps focus on the inspector neighborhood control after redraw", async () => {
+  it("applies wheel zoom immediately and toggles the neighborhood without re-rendering the inspector", async () => {
     const source = await readFile(new URL("../../../apps/review-ui/public/graph.js", import.meta.url), "utf8");
     const transition = { start: vi.fn(), cancel: vi.fn() };
     const context = createContext({ URLSearchParams, createGraphTransition: () => transition, graph2DFrame });
@@ -197,25 +197,84 @@ describe("knowledge graph explorer helpers", () => {
     runInContext("zoom2D(1.2)", context);
     expect(transition.start).toHaveBeenCalledOnce();
 
-    const oldButton = { focus: vi.fn() };
-    const newButton = { focus: vi.fn() };
-    let current = oldButton;
+    const neighborhood = { textContent: "Explore this neighborhood" };
     const inspector = {
-      focus: vi.fn(),
-      contains: (candidate: unknown) => candidate === current,
-      querySelector: (selector: string) => (selector === "[data-graph-neighborhood]" ? current : null),
+      querySelector: (selector: string) => (selector === "[data-graph-neighborhood]" ? neighborhood : null),
     };
     const focusControl = { textContent: "" };
-    context.document = { activeElement: oldButton, getElementById: (id: string) => (id === "graph-inspector" ? inspector : focusControl) };
+    context.document = { getElementById: (id: string) => (id === "graph-inspector" ? inspector : focusControl) };
     for (const name of ["renderGraph", "renderList", "frameGraph", "updateGraphStatus"]) context[name] = vi.fn();
-    context.renderInspector = vi.fn(() => {
-      current = newButton;
-      context.document.activeElement = undefined;
-    });
+    context.renderInspector = vi.fn();
     runInContext("state.selected = { kind: 'memory', id: 'm1' }; state.entityDetails = { entity: state.selected, edges: [] }; toggleFocus()", context);
-    expect(newButton.focus).toHaveBeenCalledOnce();
-    expect(inspector.focus).not.toHaveBeenCalled();
+    expect(context.renderInspector).not.toHaveBeenCalled();
+    expect(neighborhood.textContent).toBe("Show category graph");
     expect(runInContext("state.focused", context)).toBe(true);
+    runInContext("toggleFocus()", context);
+    expect(neighborhood.textContent).toBe("Explore this neighborhood");
+  });
+
+  it.each(["succeeds", "fails"])("moves focus to the inspector before replacing a neighbor control when loading %s", async outcome => {
+    const source = await readFile(new URL("../../../apps/review-ui/public/graph.js", import.meta.url), "utf8");
+    const context = createContext({ URLSearchParams, createGraphTransition, graph2DFrame });
+    runInContext(source.replace(/^import .*;\r?\n/gm, "").replace(/^export /gm, ""), context);
+    const neighborButton = {};
+    let text = "";
+    const document: { activeElement: unknown; getElementById: (id: string) => unknown } = {
+      activeElement: neighborButton,
+      getElementById: id => (id === "graph-inspector" ? inspector : { querySelectorAll: () => [] }),
+    };
+    const inspector = {
+      focus: vi.fn(() => { document.activeElement = inspector; }),
+      get textContent() { return text; },
+      set textContent(value: string) {
+        if (document.activeElement === neighborButton) document.activeElement = undefined;
+        text = value;
+      },
+    };
+    context.document = document;
+    let settle!: () => void;
+    context.apiRequest = () => new Promise((resolve, reject) => {
+      settle = () => outcome === "fails" ? reject(new Error("offline")) : resolve({ entity: {}, neighbors: [], edges: [] });
+    });
+    for (const name of ["renderGraph", "renderList", "frameGraph", "updateGraphStatus", "updateSelectionControls", "updateGraphListSelection", "renderInspector"]) context[name] = vi.fn();
+    const pending = runInContext("selectNode({ kind: 'memory', id: 'm1' }, 'inspector')", context);
+    expect(document.activeElement).toBe(inspector);
+    const elsewhere = {};
+    if (outcome === "succeeds") document.activeElement = elsewhere;
+    settle();
+    await pending;
+    expect(document.activeElement).toBe(outcome === "succeeds" ? elsewhere : inspector);
+    expect(inspector.focus).toHaveBeenCalledOnce();
+  });
+
+  it.each(["succeeds", "fails"])("settles a load superseded by a relationship edit when the refresh %s", async outcome => {
+    const source = await readFile(new URL("../../../apps/review-ui/public/graph.js", import.meta.url), "utf8");
+    const context = createContext({ URLSearchParams, createGraphTransition, graph2DFrame });
+    runInContext(source.replace(/^import .*;\r?\n/gm, "").replace(/^export /gm, ""), context);
+    context.document = { getElementById: () => ({}), querySelectorAll: () => [] };
+    const setStatus = vi.fn();
+    for (const name of ["renderGraph", "renderList", "resetInspector", "frameGraph", "updateGraphStatus", "updateFilterFeedback"]) context[name] = vi.fn();
+    context.setStatus = setStatus;
+    const graph = (id: string) => ({ nodes: [{ kind: "memory", id }], edges: [], truncated: false });
+    const loads: { resolve: (value: unknown) => void; reject: (error: Error) => void }[] = [];
+    let save!: (value: unknown) => void;
+    context.apiRequest = (path: string) => new Promise((resolve, reject) => {
+      if (path.startsWith("/api/graph?")) loads.push({ resolve, reject });
+      else save = resolve;
+    });
+    const edit = runInContext("mutateRelationship({}, false)", context);
+    const cleared = runInContext("loadGraph()", context);
+    save({});
+    await vi.waitFor(() => expect(loads).toHaveLength(2));
+    loads[0]!.resolve(graph("before-edit"));
+    await cleared;
+    expect(runInContext("state.loadStatus", context)).toBe("loading");
+    if (outcome === "fails") loads[1]!.reject(new Error("offline"));
+    else loads[1]!.resolve(graph("after-edit"));
+    await edit;
+    expect(runInContext("state.loadStatus", context)).toBe(outcome === "fails" ? "error" : "ready");
+    expect(runInContext("state.nodes.map(node => node.id).join()", context)).toBe(outcome === "fails" ? "" : "after-edit");
+    expect(setStatus).toHaveBeenLastCalledWith(expect.stringContaining(outcome === "fails" ? "Graph unavailable: offline" : "Manual relationship saved"), outcome === "fails" ? "error" : "success");
   });
 
   it("keeps checkbox drafts separate, applies repeated filters, and clears both drafts and submitted filters", async () => {

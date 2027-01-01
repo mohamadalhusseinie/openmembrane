@@ -161,7 +161,8 @@ the search field. The applied summary and filter count describe the last
 submitted filters; a separate message marks unapplied changes. **Clear filters**
 clears both search and type selections and immediately reloads the unfiltered
 graph. Relationship edits refresh using the applied filters, not an unapplied
-draft. Switching between 2D, 3D, and the list does not apply or discard drafts.
+draft. An edit saved while the graph is still loading restarts that load, so
+the result includes the edit. Switching between 2D, 3D, and the list does not apply or discard drafts.
 The filter panel supports normal Tab navigation, Space to toggle checkboxes,
 and Escape to close it and return focus to **Filters**.
 
@@ -197,10 +198,13 @@ region. Full item content and review actions come first; technical metadata
 and relationship-editing tools remain available through disclosures. Connected
 items are named by an excerpt of their content or summary (falling back to
 their label or reference), so same-type neighbors stay distinguishable, and
-can be selected directly. Toggling the inspector's neighborhood control keeps
-keyboard focus on its replacement.
+can be selected directly; keyboard focus moves to the inspector while the item
+loads and stays there if loading fails. Toggling the inspector's neighborhood
+control keeps keyboard focus and any open relationship form.
 
-**Fit graph** recovers the currently visible drawing. **Navigate** contains
+**Fit graph** recovers the currently visible drawing. Resizing or expanding
+the workspace keeps the current 3D camera position and direction; the camera
+refits only when the displayed graph changes or on request. **Navigate** contains
 zoom, **Center selection**, and **Focus neighborhood** controls. Focusing a
 neighborhood fits its bounds; **Show category graph** restores the selected
 category. Two-dimensional zoom is centered on the current viewport; wheel zoom

@@ -78,6 +78,7 @@ export function createGraph3DRenderer(container, { onSelect, onError }) {
   let hoveredKey;
   let destroyed = false;
   let intersecting = true;
+  let pendingFit;
   const pointerSelectionGuard = createGraphPointerSelectionGuard();
 
   function isVisible() {
@@ -233,7 +234,18 @@ export function createGraph3DRenderer(container, { onSelect, onError }) {
     transitionCamera(controls.target.clone(), controls.target.clone().add(offset));
   }
 
+  function syncSize() {
+    // Layout size, not the bounding rectangle, which the workspace expansion animation scales.
+    const { clientWidth: width, clientHeight: height } = container;
+    if (!width || !height) return false;
+    camera.aspect = width / height;
+    camera.updateProjectionMatrix();
+    renderer.setSize(width, height, false);
+    return true;
+  }
+
   function fitPoints(points, animate) {
+    pendingFit = syncSize() ? undefined : points;
     const frame = graph3DCameraFrame(points, camera.aspect, camera.fov);
     const target = new THREE.Vector3(frame.center.x, frame.center.y, frame.center.z);
     controls.minDistance = frame.minDistance;
@@ -319,12 +331,13 @@ export function createGraph3DRenderer(container, { onSelect, onError }) {
   }
 
   const resizeObserver = new ResizeObserver(() => {
-    const { width, height } = container.getBoundingClientRect();
-    if (!width || !height || destroyed) return;
-    camera.aspect = width / height;
-    camera.updateProjectionMatrix();
-    renderer.setSize(width, height, false);
-    resetView(false);
+    if (destroyed || !syncSize()) return;
+    if (pendingFit) {
+      fitPoints(pendingFit, false);
+      return;
+    }
+    updateNodeMatrices();
+    render();
   });
   resizeObserver.observe(container);
 
@@ -345,12 +358,7 @@ export function createGraph3DRenderer(container, { onSelect, onError }) {
   renderer.domElement.addEventListener("pointerleave", handlePointerLeave);
   renderer.domElement.addEventListener("keydown", handleKeyDown);
   renderer.domElement.addEventListener("webglcontextlost", handleContextLost);
-  const bounds = container.getBoundingClientRect();
-  if (bounds.width && bounds.height) {
-    camera.aspect = bounds.width / bounds.height;
-    camera.updateProjectionMatrix();
-    renderer.setSize(bounds.width, bounds.height, false);
-  }
+  syncSize();
   render();
 
   return {
