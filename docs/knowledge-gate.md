@@ -539,7 +539,8 @@ suggestions become `warning` findings from the `advisory_model_review`
 evaluator; a removed-line citation is attached to the file, because findings
 address only added lines. `onReview` receives the exact citation, confidence,
 rule revision, and counts of discarded suggestions. A rationale that repeats
-a line of code (from three characters), a longer fragment, or at least eight characters of code such as
+a changed line (from three characters, unless it is a single word), a longer
+fragment, or at least eight characters of code such as
 `input.amount` or `total ?? 0` from the diff,
 resembles a credential, or contains a link or hidden characters is replaced.
 This errs on the side of withholding, so prose that matches a code comment can
@@ -572,7 +573,8 @@ listed in `unevaluatedPaths`. OpenMembrane does not store or log prompts, raw
 responses, or provider error text. The reviewers call the endpoint directly
 instead of through the provider SDKs, so no SDK environment variable can add
 headers, credentials, logging, or tracing. They refuse redirects, so data only
-reaches the configured endpoint. A failed request is not retried, and a response
+reaches the configured endpoint, and connect to a local `http` model without any
+proxy configured for Node. A failed request is not retried, and a response
 above 1 MB counts as a failure. The provider's own retention policy
 applies to what it receives.
 

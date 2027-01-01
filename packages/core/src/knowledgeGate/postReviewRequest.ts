@@ -1,3 +1,6 @@
+import { Agent, request as httpRequest } from "node:http";
+import { Readable } from "node:stream";
+
 const maxResponseBytes = 1_000_000;
 const maxErrorMessageLength = 2_000;
 
@@ -9,7 +12,9 @@ const maxErrorMessageLength = 2_000;
 export async function postReviewRequest(
   request: { baseUrl: string; path: string; headers: Record<string, string>; body: unknown; signal: AbortSignal }
 ): Promise<unknown> {
-  const response = await fetch(request.baseUrl.replace(/\/+$/, "") + request.path, {
+  const url = request.baseUrl.replace(/\/+$/, "") + request.path;
+  const send = url.toLowerCase().startsWith("http:") ? fetchDirectly : fetch;
+  const response = await send(url, {
     method: "POST",
     headers: { "content-type": "application/json", accept: "application/json", ...request.headers },
     body: JSON.stringify(request.body),
@@ -22,6 +27,26 @@ export async function postReviewRequest(
     throw Object.assign(new Error(text.slice(0, maxErrorMessageLength)), { status: response.status });
   }
   return JSON.parse(text) as unknown;
+}
+
+/**
+ * Plain HTTP is only used for a model on this machine. Node can be configured to send `fetch` requests,
+ * even those, through a proxy; an agent of its own connects directly.
+ */
+function fetchDirectly(
+  url: string, init: { method: string; headers: Record<string, string>; body: string; signal: AbortSignal }
+): Promise<Response> {
+  return new Promise((resolve, reject) => {
+    const { method, headers, body, signal } = init;
+    httpRequest(url, { method, headers, signal, agent: new Agent() }, (message) => {
+      try {
+        resolve(new Response(Readable.toWeb(message) as ReadableStream<Uint8Array>, { status: message.statusCode ?? 500 }));
+      } catch (error) {
+        message.destroy();
+        reject(error);
+      }
+    }).on("error", reject).end(body);
+  });
 }
 
 async function readLimited(response: Response): Promise<string> {

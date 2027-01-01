@@ -313,6 +313,7 @@ describe("advisory review data boundaries", () => {
     ["authorize(order['amount'] ?? 0);", "Passes order['amount'] without a check."],
     ["authorize(\u0437\u0430\u043a\u0430\u0437.\u0441\u0443\u043c\u043c\u0430);", "Passes \u0437\u0430\u043a\u0430\u0437.\u0441\u0443\u043c\u043c\u0430 without a check."],
     ["authorize(total - discount);", "Uses total - discount without a check."],
+    ["  break;", "The statement break; skips the cap."],
     ["  x = 1;", "The assignment x = 1; ignores the cap."],
     ["authorize(amount ?? 0);", "Passes amount  ?? 0 without a check."]
   ])("withholds a rationale that quotes a short expression from %s", async (line, rationale) => {
@@ -435,6 +436,18 @@ describe("invariant reviewer adapters", () => {
     expect(await create().review(request, { signal })).toBe("");
     expect(mock.mock.calls[0]?.[1]?.headers).toEqual({ "content-type": "application/json", accept: "application/json", ...headers });
     expect(String(mock.mock.calls[0]?.[0])).toMatch(/^https:\/\/example\.com\/(?!\/)/);
+  });
+
+  it("connects directly to a local model, whatever `fetch` is configured to do", async () => {
+    vi.stubGlobal("fetch", () => { throw new Error("went through fetch"); });
+    const server = createServer((_request, reply) => { reply.end(JSON.stringify(openAiAnswer)); });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
+      expect(await new LlmInvariantReviewer({ ...config, baseUrl }).review(request, { signal })).toBe("answer");
+    } finally {
+      server.close();
+    }
   });
 
   it("stops reading an oversized response and reports failures by status", async () => {

@@ -60,7 +60,7 @@ export const defaultAdvisoryReviewLimits = { timeoutMs: 30_000, maxDiffCharacter
 const withheldRationale = "The reviewer flagged this line; its explanation was withheld because it could expose source or unsafe text.";
 const maxQuotedCharacters = 24;
 const minCodeCharacters = 8;
-/** Whole lines of code are withheld from this length on; shorter ones are brackets. */
+/** Whole lines of more than one word are withheld from this length on; shorter ones are brackets. */
 const minShortLineCharacters = 3;
 /** Symbols prose does not use, calls, spaced or doubled minus signs, or sentence punctuation directly followed by text as in `input.amount`. */
 const codePunctuation = /[^\p{L}\p{N}\p{M}\s_(),.;:!?'"`\u2018\u2019\u201c\u201d\u2013\u2014-]|[\p{L}\p{N}\p{M}_)\]]\(| - |--|[.:?!][^\s.'"`\u2019\u201d]/u;
@@ -175,7 +175,7 @@ async function reviewWithTimeout(reviewer: InvariantReviewer, request: Invariant
 function rationaleFilter(sentLines: readonly string[]): (rationale: string) => string {
   const quotesLine = lineQuoteDetector(sentLines);
   const shortCodeLines = sentLines.map((line) => line.replace(/\s+/g, " ").trim())
-    .filter((line) => line.length >= minShortLineCharacters && line.length < minCodeCharacters && codePunctuation.test(line));
+    .filter((line) => line.length >= minShortLineCharacters && line.length < minCodeCharacters && /[^\p{L}\p{N}_]/u.test(line));
   const source = sentLines.map((line) => line.replace(/\s+/g, " ")).join("\n");
   const quotesFragment = (text: string, length: number, applies: (fragment: string) => boolean = () => true): boolean => {
     for (let start = 0; start + length <= text.length; start += 1) {
