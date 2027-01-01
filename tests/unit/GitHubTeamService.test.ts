@@ -1090,6 +1090,37 @@ describe("GitHubTeamService proposal publication", () => {
     expect(lookedUpIn).not.toContain("rejected");
   });
 
+  it("keeps a newer accepted edit queued when the history of the closed pull request cannot be written", async () => {
+    const storageDir = await createStorageDir();
+    const publication = new PublicationRunner(githubProjectConfig(storageDir).checkoutPath);
+    let now = "2026-09-12T12:10:00.000Z";
+    let readable = false;
+    const { service, collaborationStore } = createService(storageDir, withResponses(publication, (command) => {
+      if (command.args[0] !== "pr" || command.args[1] !== "view") return undefined;
+      return readable ? closedPullRequest() : { exitCode: 1, stdout: "", stderr: "" };
+    }), undefined, () => now);
+    await collaborationStore.saveProjectConfig(githubProjectConfig(storageDir));
+    await collaborationStore.saveProposal(existingOpenProposal());
+    await service.updateProposal("mem_1", acceptedMemory({ content: "Use signals." }));
+    readable = true;
+    const appendEvent = collaborationStore.appendEvent.bind(collaborationStore);
+    const failing = vi.spyOn(collaborationStore, "appendEvent").mockImplementation(async (event) => {
+      if (event.type === "review_closed") throw new Error("locked");
+      await appendEvent(event);
+    });
+    now = "2026-09-12T13:00:00.000Z";
+    await service.retryEligiblePublications("project-a").catch(() => undefined);
+    expect(failing).toHaveBeenCalledWith(expect.objectContaining({ type: "review_closed" }));
+    failing.mockRestore();
+
+    now = "2027-01-01T00:00:00.000Z";
+    await service.retryEligiblePublications("project-a");
+
+    await expect(collaborationStore.getProposal("project-a", "mem_1")).resolves.toMatchObject({
+      state: "proposed", review: { id: "1" }, memory: { content: "Use signals." },
+    });
+  });
+
   it("serializes concurrent publications for the same checkout", async () => {
     const storageDir = await createStorageDir();
     const runner = new QueuedPublicationRunner(githubProjectConfig(storageDir).checkoutPath);

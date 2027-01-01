@@ -615,9 +615,7 @@ export class GitHubTeamService {
     review: NonNullable<CollaborationProposal["review"]>,
     closedAt: string | undefined,
   ): Promise<"rejected" | "timed_out"> {
-    // Optional detail: a failed lookup must not keep a closed proposal from being rejected.
-    const closer = await this.github.pullRequestCloser(config.repository.host, `${config.repository.owner}/${config.repository.name}`, review.id);
-    const closedBy = parseLogin(closer);
+    const { closedBy, timedOut } = await this.pullRequestClosedBy(config, review);
     await this.collaborationStore.saveProposal({
       ...proposal,
       state: "rejected",
@@ -629,8 +627,26 @@ export class GitHubTeamService {
       retry: { status: "not_scheduled", attempts: 0 },
       updatedAt: this.now(),
     });
-    await this.appendEvent(config.projectId, proposal.memory.id, "review_closed", { reviewUrl: review.url, ...(closedBy === undefined ? {} : { closedBy }) });
-    return closer.errorCode === commandTimedOutErrorCode ? "timed_out" : "rejected";
+    await this.appendReviewClosed(config.projectId, proposal.memory.id, review, closedBy);
+    return timedOut ? "timed_out" : "rejected";
+  }
+
+  /** Optional detail: a failed lookup must not keep a closed proposal from being rejected. */
+  private async pullRequestClosedBy(
+    config: CollaborationProjectConfig,
+    review: NonNullable<CollaborationProposal["review"]>,
+  ): Promise<{ closedBy: string | undefined; timedOut: boolean }> {
+    const closer = await this.github.pullRequestCloser(config.repository.host, `${config.repository.owner}/${config.repository.name}`, review.id);
+    return { closedBy: parseLogin(closer), timedOut: closer.errorCode === commandTimedOutErrorCode };
+  }
+
+  private async appendReviewClosed(
+    projectId: string,
+    memoryId: string,
+    review: NonNullable<CollaborationProposal["review"]>,
+    closedBy: string | undefined,
+  ): Promise<void> {
+    await this.appendEvent(projectId, memoryId, "review_closed", { reviewUrl: review.url, ...(closedBy === undefined ? {} : { closedBy }) });
   }
 
   /** A pull request can merge after the default branch was fetched, so local memories must already reflect the merge. */
@@ -854,8 +870,8 @@ export class GitHubTeamService {
       }
       await this.appendEvent(projectId, memoryId, "review_merged", { reviewUrl: review.url });
     }
-    if (reviewView?.state === "CLOSED") await this.rejectProposal(config, existing!, existing!.review!, reviewView.closedAt);
     if (automaticRetry && reviewView?.state === "CLOSED" && !acceptedAfter(existing!, reviewView.closedAt)) {
+      await this.rejectProposal(config, existing!, existing!.review!, reviewView.closedAt);
       return { kind: "rejected", code: "GITHUB_PROPOSAL_REJECTED", message: "The pull request was closed without merging, so the memory was not proposed again." };
     }
     const staleReview = reviewView !== undefined && reviewView.state !== "OPEN";
@@ -864,7 +880,10 @@ export class GitHubTeamService {
     const branch = prior?.review?.branch ?? failedBranch ?? proposalBranch(memoryId, timestamp, freshLifecycle);
     const proposal = onBranch(attemptOf(freshLifecycle), branch);
     if (reviewView?.state === "CLOSED") {
-      // Saved before the next GitHub request, so that an interruption does not leave only the rejection.
+      // The replacement takes the place of the closed proposal in one write. Until then the accepted content stays queued,
+      // so neither a failed history write nor an interruption can leave only the rejection.
+      const { closedBy } = await this.pullRequestClosedBy(config, existing!.review!);
+      await this.appendReviewClosed(projectId, memoryId, existing!.review!, closedBy);
       await this.collaborationStore.saveProposal(this.failedProposal(proposal, timestamp, publicationFailed.code));
     }
     const discovered = prior?.review === undefined
