@@ -217,9 +217,8 @@ ignores working-tree and pull-request-head edits. In CI, pass the pull request
 base SHA and make sure that commit is fetched.
 
 This command only validates the snapshot. To evaluate a change against it, use
-[`check-pr`](#checking-a-pull-request). The opt-in GitHub Actions integration
-is a later story of the PR knowledge gate epic; until then, a repository can
-run either command in its own workflow.
+[`check-pr`](#checking-a-pull-request), which can also publish a
+[GitHub check](#github-check).
 
 | Exit code | Status | Meaning |
 | --- | --- | --- |
@@ -235,8 +234,8 @@ is the caller's decision.
 
 `openmembrane check-pr` evaluates a change against the approved snapshot. It
 needs only git and the repository: no daemon, memory store, GitHub account,
-network access, or external model. [Model review](#optional-model-review) is an
-explicit opt-in. It never writes files and never runs code from the change.
+network access, or external model. [Model review](#optional-model-review) and
+publishing a [GitHub check](#github-check) are explicit opt-ins. It never writes files and never runs code from the change.
 
 ```sh
 openmembrane check-pr --base origin/main                         # current branch
@@ -256,6 +255,7 @@ openmembrane check-pr --diff change.diff --snapshot approved-gate.json
 | `--review-model <name>` | The model to use. Required with `--review-with`. |
 | `--review-base-url <url>` | Send the review to this endpoint instead of the provider's own, for example to a local model. |
 | `--review-include-confidential` | Also send rules that the classifier considers confidential. |
+| `--github-check <mode>` | Publish the result as a [GitHub check](#github-check), `advisory` or `required`. |
 
 - The snapshot comes from the **tip** of `--base`, so a branch started from an
   old commit is still judged by the current rules. The change itself is
@@ -283,7 +283,7 @@ openmembrane check-pr --diff change.diff --snapshot approved-gate.json
 | `5` | `unable_to_evaluate` | The snapshot is missing, invalid, or too large, the diff is malformed or too large, or an enforceable rule could not be evaluated. Never treat this as a pass. |
 | `7` | `violation` | A deterministic check found a violation of an enforceable rule. |
 
-The text report names each finding's rule, revision, location, evidence, and
+The text report names each finding's ID, rule, revision, location, evidence, and
 remediation, with at most 50 entries per list, and lists the rules that were
 not fully evaluated. The JSON report on stdout is complete:
 
@@ -337,6 +337,122 @@ exactly what is and is not sent.
   available to workflows that also run code from the pull request, and do not use
   `pull_request_target` with a checkout of its code to reach the key from forks.
 
+### GitHub Check
+
+`check-pr --github-check <mode>` publishes the result on the pull request as one
+check named **OpenMembrane knowledge check**. It is opt-in, works on GitHub.com
+only, and is meant for GitHub Actions. Add this workflow to the default branch.
+In a **public** repository, GitHub's [default event policy](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target#default-policy-for-pull_request_target)
+blocks `pull_request_target`, so the workflow never runs until an administrator
+allows the event in the Actions policies.
+
+```yaml
+name: Knowledge check
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, edited]
+    branches: [main]
+permissions:
+  contents: read
+  checks: write
+concurrency:
+  group: knowledge-check-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  knowledge-check:
+    runs-on: ubuntu-latest
+    env:
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      # The base commit. Never check out the pull request here.
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ env.BASE_SHA }}
+          fetch-depth: 0
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      # Makes the change readable for git without placing any of its files on disk.
+      - run: git fetch --no-tags origin "$HEAD_SHA"
+      - run: npx --yes openmembrane@2 check-pr --base "$BASE_SHA" --head "$HEAD_SHA" --github-check advisory
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+```
+
+`--github-check` needs openmembrane 2.0.0 or later. If `npx` reports that no
+matching version exists, that release is not published yet.
+
+The job's exit code follows the mode too, and the **job** is what branch protection
+should require; the published check is the readable report.
+
+| Result | `advisory` | `required` |
+| --- | --- | --- |
+| `clean` | success | success |
+| `advisory`, `advisory_incomplete` | neutral | neutral |
+| `violation` | neutral | failure, and the job fails |
+| `unable_to_evaluate`, including a missing or invalid snapshot | neutral | failure, and the job fails |
+
+- **Findings.** A finding on an added line is annotated there. At most 50 are,
+  violations first. The summary holds the text report, with the base commit
+  that supplied the rules and every finding's ID, and is cut off at 60,000 bytes. An ID stays
+  the same as long as rule revision, location, and evidence do.
+- **What is sent to GitHub.** Only what the text report contains: file paths, line numbers,
+  and approved rule text, never changed source lines. Confidential memories
+  cannot be in the snapshot. In the check and the text report, a file name or a
+  message about an invalid snapshot that looks like it contains a credential is
+  hidden. `--output json` shows them as they are. Anyone who can read the repository can read the
+  check.
+- **Reruns.** A rerun with the same result adds nothing. A different result is
+  published as a new run of the same name, and GitHub shows the newest. New
+  commits get their own check. No comments are posted.
+- **Exit codes.** Once the check is published, `required` exits with the code of the
+  [report](#checking-a-pull-request) and `advisory` with `0`. If GitHub refuses or cannot be reached, it prints the report, exits `1`,
+  and the job fails. If the revisions cannot be read, it exits `2`. Nothing
+  is retried; rerun the job.
+- **Not combinable** with `--diff`, `--snapshot`, or `--review-with`.
+
+**Why `pull_request_target` is safe here.** It takes the workflow from the
+default branch, so a pull request cannot edit its own check, and its
+token can publish checks for forks, which `pull_request` does not allow.
+The token must therefore never be in reach of code from the pull request. The workflow
+above checks out only the base commit and reads the change as data. Do not add
+a checkout of the head, an install or build step for it, or other secrets to this job.
+
+**Rollout**
+
+1. Approve a few rules and merge `openmembrane/knowledge-gate.json`. Until it is
+   on the base branch, every check says that it could not evaluate the change.
+2. Run `--github-check advisory` for a while. Nothing is blocked.
+3. Mark rules that proved right as `--enforceable` and switch to
+   `--github-check required`.
+4. Confirm that the job ran on a real pull request, including one from a fork if you
+   accept those. A required job that never runs blocks every merge.
+5. Only then require the job **knowledge-check** on the branch, together with
+   "Require branches to be up to date before merging". Without the latter, a
+   result from before a rule was approved still counts.
+
+Do not require **OpenMembrane knowledge check** itself. GitHub may attach a check
+created with the workflow token to an older workflow run and then [does not count
+it](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks#check-runs-created-with-github_token-stay-expected).
+
+**Limits**
+
+- The rules come from the base commit that the event names, and a rerun keeps
+  it. After the base branch gets new rules, update the pull request's branch to
+  check against them.
+- "Require branches to be up to date" does not notice one case: a pull request
+  that already contains the commit with the new rules, for example because it is stacked on
+  the pull request that added them. It stays up to date with its old result.
+  Close and reopen it to check it against the new base.
+- A pull request can add a workflow with a job of the same name that always passes, and
+  anyone with write access can publish a check of this name. Review changes under
+  `.github/workflows/`; the check guards against mistakes, not against your own
+  maintainers.
+- Keep `branches` limited to protected branches. Results belong to the head commit, so a second
+  pull request from it into a branch with weaker rules could supply a passing one.
+- Merge queues are not supported, because they check a commit that has no result.
+
 ## Evaluating Changes
 
 `evaluateKnowledgeGate` in `@openmembrane/core` compares a change against a
@@ -345,7 +461,7 @@ read-only (it never touches the memory store, the snapshot file, or approved
 memory, and never treats the change as new knowledge), and works without an
 external model unless the caller opts in to
 [advisory model review](#advisory-model-review).
-[`check-pr`](#checking-a-pull-request) runs it locally; the GitHub check is a later story of the PR knowledge gate epic.
+[`check-pr`](#checking-a-pull-request) runs it locally and can publish the result as a [GitHub check](#github-check).
 
 ### Input
 

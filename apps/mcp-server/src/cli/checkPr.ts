@@ -4,7 +4,7 @@ import { createReadStream } from "node:fs";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
 import {
-  createAdvisoryReviewEvaluator, defaultKnowledgeGateEvaluators, evaluateKnowledgeGate, KNOWLEDGE_GATE_PATH, loadKnowledgeGateBaseline, parseUnifiedDiff,
+  createAdvisoryReviewEvaluator, defaultKnowledgeGateEvaluators, evaluateKnowledgeGate, KNOWLEDGE_GATE_PATH, loadKnowledgeGateBaseline, parseUnifiedDiff, SecretDetector,
 } from "@openmembrane/core";
 import type { AdvisoryReviewRecord, ChangeSetIssue, KnowledgeGateBaseline, KnowledgeGateEvaluation, KnowledgeGateFinding } from "@openmembrane/core";
 import { EXIT_CODES } from "./exitCodes";
@@ -13,7 +13,7 @@ import { formatResult } from "./formatters";
 import { describeBaseline, GateSourceError, InputTooLargeError, maxSnapshotBytes, readGateSnapshot, resolveCommit } from "./gate";
 import { createConfiguredReviewer, REVIEW_API_KEY_VARIABLE } from "./modelReview";
 import type { ModelReviewOptions, ReviewerFactory } from "./modelReview";
-import type { CheckPrCommand } from "./parseArgs";
+import type { CheckPrCommand, GitHubCheckMode } from "./parseArgs";
 
 const run = promisify(execFile);
 const maxDiffBytes = 64 * 1024 * 1024;
@@ -71,8 +71,10 @@ export type CheckPrOutcome =
 export async function runCheckPr(cmd: CheckPrCommand, cwd = process.cwd()): Promise<CheckPrOutcome> {
   try {
     const report = await checkPr(cmd, cwd);
-    process.stdout.write((cmd.output === "text" ? formatCheckPrText(report) : formatResult(report, cmd.output)) + "\n");
-    return { exitCode: report.exitCode };
+    // The runner takes "##[" anywhere in a line for a command; inside JSON it can be escaped without changing the value.
+    process.stdout.write((cmd.output === "text" ? formatCheckPrText(report) : formatResult(report, cmd.output).replaceAll("##[", "##\\u005b")) + "\n");
+    if (!cmd.githubCheck) return { exitCode: report.exitCode };
+    return await publish(report, cmd.githubCheck);
   } catch (error) {
     if (error instanceof GateSourceError) {
       return { exitCode: EXIT_CODES.invalid, error: { code: "CHECK_PR_INPUT_ERROR", message: printable(error.message) } };
@@ -80,6 +82,22 @@ export async function runCheckPr(cmd: CheckPrCommand, cwd = process.cwd()): Prom
     // Unexpected errors may carry diff text (for example captured process output), so only the class is reported.
     const name = error instanceof Error ? error.name : "unknown";
     return { exitCode: EXIT_CODES.failure, error: { code: "CHECK_PR_FAILED", message: `The check failed unexpectedly (${name}); nothing was evaluated.` } };
+  }
+}
+
+/**
+ * In required mode the job fails with the verdict, because branch protection does not reliably count a check run
+ * created with the workflow token.
+ */
+async function publish(report: CheckPrReport, mode: GitHubCheckMode): Promise<CheckPrOutcome> {
+  const { GitHubCheckError, publishGitHubCheck } = await import("./githubCheck");
+  try {
+    const result = await publishGitHubCheck(report, mode);
+    process.stderr.write(`GitHub check ${result === "published" ? "published" : "already up to date"}.\n`);
+    return { exitCode: mode === "required" ? report.exitCode : EXIT_CODES.success };
+  } catch (error) {
+    if (!(error instanceof GitHubCheckError)) throw error;
+    return { exitCode: EXIT_CODES.failure, error: { code: "GITHUB_CHECK_NOT_PUBLISHED", message: error.message } };
   }
 }
 
@@ -221,6 +239,8 @@ async function readBoundedFile(path: string, kind: "diff" | "snapshot", maxBytes
   return Buffer.concat(chunks).toString("utf8");
 }
 
+const secretDetector = new SecretDetector();
+
 const headlines: Readonly<Record<CheckPrStatus, string>> = {
   clean: "passed",
   advisory: "passed with advisory findings",
@@ -237,8 +257,8 @@ export function formatCheckPrText(report: CheckPrReport): string {
   lines.push(`Snapshot: ${String(baseline.source)} (${String(baseline.status)})`);
   if (evaluation.reason) {
     lines.push(`Reason: ${evaluation.reason}`);
-    if (evaluation.reason === "baseline_invalid") lines.push(`Details: ${String(baseline.message)}`);
-    lines.push(...listed(evaluation.issues ?? [], (issue: ChangeSetIssue) => [`Issue: ${issue.path}: ${issue.message}`]));
+    if (evaluation.reason === "baseline_invalid") lines.push(`Details: ${withoutSecret(String(baseline.message))}`);
+    lines.push(...listed(evaluation.issues ?? [], (issue: ChangeSetIssue) => [`Issue: ${withoutSecret(issue.path)}: ${withoutSecret(issue.message)}`]));
     return lines.map(printable).join("\n");
   }
   lines.push(`Checked: ${evaluation.files.length} changed file(s), ${evaluation.rules.length} active rule(s)`);
@@ -252,7 +272,7 @@ export function formatCheckPrText(report: CheckPrReport): string {
   if (incomplete.length > 0) {
     lines.push("", `Not fully evaluated (${incomplete.length}):`, ...listed(incomplete, (rule) => {
       const paths = rule.unevaluatedPaths ?? [];
-      const shown = paths.slice(0, 5).join(", ") + (paths.length > 5 ? `, and ${paths.length - 5} more` : "");
+      const shown = paths.slice(0, 5).map(withoutSecret).join(", ") + (paths.length > 5 ? `, and ${paths.length - 5} more` : "");
       return [`- ${rule.ruleId} revision ${rule.ruleRevision} (${rule.level}): ${rule.reason ?? "some files were not evaluated"}${shown ? ` [${shown}]` : ""}`];
     }));
   }
@@ -267,12 +287,13 @@ function describeModelReview({ provider, model, available, reviews }: CheckPrMod
 
 function describeFinding(finding: KnowledgeGateFinding): string[] {
   const { location } = finding;
-  const where = location.kind === "line" ? `${location.path}:${location.line}` : location.kind === "file" ? location.path : "whole change";
+  const where = location.kind === "line" ? `${withoutSecret(location.path)}:${location.line}` : location.kind === "file" ? withoutSecret(location.path) : "whole change";
   return [
     `- [${finding.severity}] ${finding.ruleId} revision ${finding.ruleRevision} (${finding.level}) at ${where}`,
     `  Rule: ${finding.rationale}`,
     `  Evidence: ${finding.evidence}`,
     `  Remediation: ${finding.remediation}`,
+    `  Finding: ${finding.id}`,
   ];
 }
 
@@ -281,7 +302,22 @@ function listed<T>(items: readonly T[], describe: (item: T) => string[]): string
   return items.length > maxListedItems ? [...lines, `... and ${items.length - maxListedItems} more; use --output json for the full list.`] : lines;
 }
 
-/** Paths and refs come from the change, so line breaks and terminal or bidi controls must not reach a log. */
-function printable(line: string): string {
-  return line.replace(/[\u0000-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]+/g, " ");
+/**
+ * For file names and for messages that quote the input: the report may end up in a log or a check that others can
+ * read.
+ */
+function withoutSecret(text: string): string {
+  return hasSecret(text) ? "[hidden: looks like a credential]" : text;
+}
+
+export function hasSecret(text: string): boolean {
+  return secretDetector.containsSecretInAnyCase(text);
+}
+
+/**
+ * Paths and refs come from the change, so line breaks, terminal or bidi controls, and the "##[" that starts a
+ * GitHub Actions command must not reach a log.
+ */
+export function printable(line: string): string {
+  return line.replace(/[\u0000-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]+/g, " ").replaceAll("##[", "## [");
 }

@@ -131,6 +131,12 @@ never include diff content, and the text report replaces control characters in
 file names. Reports contain file paths and approved rule text, so treat CI logs
 as having the same audience as the repository.
 
+With `--github-check`, and only then, the command sends that same report to
+GitHub.com as a check on the head commit, using the `GITHUB_TOKEN` of the
+workflow. The documented workflow uses `pull_request_target` and never checks out
+or runs code from the pull request, because its token can write checks. See
+[GitHub Check](knowledge-gate.md#github-check).
+
 ## Noise Handling
 
 OpenMembrane should reject:
