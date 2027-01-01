@@ -458,12 +458,12 @@ export class GitHubTeamService {
     }
     if (await this.connectedProjectConfig(entry.projectId) === undefined) return false;
     const existing = await this.collaborationStore.getProposal(entry.projectId, entry.id);
-    // A withdrawn proposal never reached GitHub, so accepting its candidate again starts over.
-    if (existing !== undefined && (existing.state !== "rejected" || existing.review !== undefined)) return false;
+    // Accepting the candidate of a withdrawn or rejected proposal again starts over.
+    if (existing !== undefined && existing.state !== "rejected") return false;
     const timestamp = this.now();
     const proposal = acceptedAt(onBranch(
       this.proposalForAttempt(undefined, memory, timestamp, false, "upsert", removalMemoryIds),
-      proposalBranch(entry.id, timestamp, false),
+      proposalBranch(entry.id, timestamp, existing?.review !== undefined),
     ), timestamp);
     await this.collaborationStore.saveProposal(this.failedProposal(proposal, timestamp, publicationFailed.code));
     return true;
@@ -831,7 +831,11 @@ export class GitHubTeamService {
 
     let existing = withoutForeignReview(await this.collaborationStore.getProposal(projectId, memoryId), config.repository);
     // A record that only announces this first attempt is not a failed one.
-    if (recorded && existing?.state === "sync_failed" && existing.review === undefined && existing.retry.attempts === 1) existing = undefined;
+    let recordedBranch: string | undefined;
+    if (recorded && existing?.state === "sync_failed" && existing.review === undefined && existing.retry.attempts === 1) {
+      recordedBranch = existing.retry.branch;
+      existing = undefined;
+    }
     const timestamp = this.now();
     const finished = existing?.state === "active" || existing?.state === "rejected";
     const attemptOf = (freshAttempt: boolean): CollaborationProposal => {
@@ -849,7 +853,8 @@ export class GitHubTeamService {
     if (repositoryProblem !== undefined) {
       const attempt = attemptOf(finished);
       return this.schedulePublicationRetry(
-        finished ? onBranch(attempt, proposalBranch(memoryId, timestamp, true)) : attempt,
+        finished ? onBranch(attempt, proposalBranch(memoryId, timestamp, true))
+          : recordedBranch === undefined ? attempt : onBranch(attempt, recordedBranch),
         timestamp,
         repositoryProblem,
       );
@@ -897,7 +902,7 @@ export class GitHubTeamService {
     const staleReview = reviewView !== undefined && reviewView.state !== "OPEN";
     const freshLifecycle = staleReview || finished;
     const failedBranch = freshLifecycle || prior !== undefined ? undefined : existing?.retry.branch;
-    const branch = prior?.review?.branch ?? failedBranch ?? proposalBranch(memoryId, timestamp, freshLifecycle);
+    const branch = prior?.review?.branch ?? failedBranch ?? recordedBranch ?? proposalBranch(memoryId, timestamp, freshLifecycle);
     let proposal = onBranch(attemptOf(freshLifecycle), branch);
     if (reviewView?.state === "CLOSED") {
       // The replacement takes the place of the closed proposal in one write. Until then the accepted content stays queued,

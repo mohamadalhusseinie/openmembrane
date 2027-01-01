@@ -1162,6 +1162,37 @@ describe("GitHubTeamService proposal publication", () => {
     });
   });
 
+  it.each([
+    ["the first attempt", "first"],
+    ["a retry after an interruption", "retry"],
+    ["a retry after the repository could not be used", "blocked"],
+  ])("publishes a rejected memory that was accepted again on its own branch in %s", async (_case, path) => {
+    const storageDir = await createStorageDir();
+    const publication = new PublicationRunner(githubProjectConfig(storageDir).checkoutPath);
+    let now = "2026-09-12T13:00:00.000Z";
+    let blocked = path === "blocked";
+    const { service, collaborationStore } = createService(storageDir, withResponses(publication, (command) =>
+      blocked && isRepositoryView(command) ? repositoryView({ isPrivate: false }) : undefined), undefined, () => now);
+    await collaborationStore.saveProjectConfig(githubProjectConfig(storageDir));
+    await collaborationStore.saveProposal({ ...existingOpenProposal(), state: "rejected" });
+    const entry = acceptedMemory({ content: "Use signals." });
+
+    await expect(service.recordAcceptedMemory(entry)).resolves.toBe(true);
+    now = "2026-09-12T13:00:01.000Z";
+    if (path !== "retry") await service.publishAcceptedMemory(entry, [], true);
+    if (path !== "first") {
+      blocked = false;
+      now = "2027-01-01T00:00:00.000Z";
+      await service.retryEligiblePublications("project-a");
+    }
+
+    await expect(collaborationStore.getProposal("project-a", "mem_1")).resolves.toMatchObject({
+      state: "proposed",
+      review: { id: "1", branch: "openmembrane/memory-update/mem_1/2026-09-12T13-00-00-000Z" },
+      memory: { content: "Use signals." },
+    });
+  });
+
   it("serializes concurrent publications for the same checkout", async () => {
     const storageDir = await createStorageDir();
     const runner = new QueuedPublicationRunner(githubProjectConfig(storageDir).checkoutPath);
