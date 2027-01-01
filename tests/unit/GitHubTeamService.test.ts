@@ -62,6 +62,8 @@ class ExpectedCommandRunner {
         (command.args[3]?.endsWith(":.openmembrane/manifest.json") || command.args[3]?.endsWith(":.openmembrane/project.json"))) {
         return { exitCode: 1, stdout: "", stderr: "path does not exist" };
       }
+      // By default, an open proposal already contains the default branch, and nothing is left to clean up.
+      if (command.executable === "git" && ["clean", "update-ref", "merge-base"].includes(command.args[2] ?? "")) return success();
       throw new Error(`Unexpected command: ${command.executable} ${command.args.join(" ")}`);
     }
     return result;
@@ -86,17 +88,17 @@ class InitialPublishThenUpdateRunner implements CommandRunner {
     }
     if (command.executable === "gh" && command.args[0] === "pr" && command.args[1] === "view") return pullRequestView({ state: "OPEN" });
     if (command.executable === "git" && command.args[2] === "show") return { exitCode: 1, stdout: "", stderr: "not found" };
-    if (command.executable === "git" && command.args.join("\u0000") === ["-C", this.checkoutPath, "checkout", "-B", proposalBranch, "origin/main"].join("\u0000")) {
+    if (command.executable === "git" && command.args.join("\u0000") === ["-C", this.checkoutPath, "checkout", "--force", "-B", proposalBranch, "origin/main"].join("\u0000")) {
       return success();
     }
     if (command.executable === "git" && command.args.join("\u0000") === ["-C", this.checkoutPath, "fetch", "origin", `refs/heads/${proposalBranch}:refs/remotes/origin/${proposalBranch}`].join("\u0000")) {
       this.proposalBranchFetched = true;
       return success();
     }
-    if (command.executable === "git" && command.args.join("\u0000") === ["-C", this.checkoutPath, "checkout", "-B", proposalBranch, `origin/${proposalBranch}`].join("\u0000")) {
+    if (command.executable === "git" && command.args.join("\u0000") === ["-C", this.checkoutPath, "checkout", "--force", "-B", proposalBranch, `origin/${proposalBranch}`].join("\u0000")) {
       return this.proposalBranchFetched ? success() : { exitCode: 1, stdout: "", stderr: "missing origin proposal branch" };
     }
-    if (command.executable === "git" && command.args[2] === "add") return success();
+    if (command.executable === "git" && ["add", "clean", "merge-base"].includes(command.args[2] ?? "")) return success();
     if (command.executable === "git" && command.args[2] === "commit") return success();
     if (command.executable === "git" && command.args[2] === "rev-parse") return proposalCommit();
     if (command.executable === "git" && command.args[2] === "push") {
@@ -164,7 +166,7 @@ class PublicationRunner implements CommandRunner {
         : { exitCode: 0, stdout: remoteFile(memory).content, stderr: "" };
     }
     if (command.executable === "git" && command.args[2] === "checkout") {
-      this.currentBranch = command.args[4] ?? "";
+      this.currentBranch = command.args[command.args.length - 2] ?? "";
       return success();
     }
     if (command.executable === "git" && command.args[2] === "rev-parse") return proposalCommit();
@@ -447,7 +449,7 @@ function addPublicationCommands(
   if (input.startPoint === `origin/${branch}`) {
     runner.respond("git", ["-C", checkoutPath, "fetch", "origin", `refs/heads/${branch}:refs/remotes/origin/${branch}`], success());
   }
-  runner.respond("git", ["-C", checkoutPath, "checkout", "-B", branch, input.startPoint ?? "origin/main"], success());
+  runner.respond("git", ["-C", checkoutPath, "checkout", "--force", "-B", branch, input.startPoint ?? "origin/main"], success());
   runner.respond("git", ["-C", checkoutPath, "add", "--", ".openmembrane"], success());
   runner.respond("git", ["-C", checkoutPath, "commit", "-m", input.commitMessage], success());
   runner.respond("git", ["-C", checkoutPath, "rev-parse", "HEAD"], proposalCommit());
@@ -847,7 +849,7 @@ describe("GitHubTeamService proposal publication", () => {
     const commands = runner.commands.map((command) => command.args.join(" "));
     const bootstrapPush = commands.indexOf(`-C ${githubProjectConfig(storageDir).checkoutPath} push origin HEAD:refs/heads/main`);
     const proposalFetch = commands.indexOf(`-C ${githubProjectConfig(storageDir).checkoutPath} fetch origin refs/heads/main:refs/remotes/origin/main`);
-    const proposalCheckout = commands.indexOf(`-C ${githubProjectConfig(storageDir).checkoutPath} checkout -B openmembrane/memory/mem_1 origin/main`);
+    const proposalCheckout = commands.indexOf(`-C ${githubProjectConfig(storageDir).checkoutPath} checkout --force -B openmembrane/memory/mem_1 origin/main`);
     expect(bootstrapPush).toBeGreaterThan(-1);
     expect(proposalFetch).toBeGreaterThan(bootstrapPush);
     expect(proposalCheckout).toBeGreaterThan(proposalFetch);
@@ -1379,7 +1381,7 @@ describe("GitHubTeamService proposal publication", () => {
     const runner = new ExpectedCommandRunner();
     const checkoutPath = githubProjectConfig(storageDir).checkoutPath;
     runner.respond("git", ["-C", checkoutPath, "fetch", "origin", "refs/heads/openmembrane/memory/mem_1:refs/remotes/origin/openmembrane/memory/mem_1"], success());
-    runner.respond("git", ["-C", checkoutPath, "checkout", "-B", "openmembrane/memory/mem_1", "origin/openmembrane/memory/mem_1"], success());
+    runner.respond("git", ["-C", checkoutPath, "checkout", "--force", "-B", "openmembrane/memory/mem_1", "origin/openmembrane/memory/mem_1"], success());
     runner.respond("git", ["-C", checkoutPath, "add", "--", ".openmembrane"], success());
     runner.respond("git", ["-C", checkoutPath, "commit", "-m", "memory: update mem_1"], success());
     runner.respond("git", ["-C", checkoutPath, "rev-parse", "HEAD"], proposalCommit());
@@ -1462,7 +1464,7 @@ describe("GitHubTeamService proposal publication", () => {
       ["-C", githubProjectConfig(storageDir).checkoutPath, "fetch", "origin", "refs/heads/openmembrane/memory/mem_1:refs/remotes/origin/openmembrane/memory/mem_1"],
       success(),
     );
-    runner.respond("git", ["-C", githubProjectConfig(storageDir).checkoutPath, "checkout", "-B", "openmembrane/memory/mem_1", "origin/openmembrane/memory/mem_1"], success());
+    runner.respond("git", ["-C", githubProjectConfig(storageDir).checkoutPath, "checkout", "--force", "-B", "openmembrane/memory/mem_1", "origin/openmembrane/memory/mem_1"], success());
     runner.respondSequence("git", ["-C", githubProjectConfig(storageDir).checkoutPath, "add", "--", ".openmembrane"], [success(), success()]);
     runner.respond("git", ["-C", githubProjectConfig(storageDir).checkoutPath, "commit", "-m", "memory: update mem_1"], success());
     runner.respondSequence("git", ["-C", githubProjectConfig(storageDir).checkoutPath, "rev-parse", "HEAD"], [proposalCommit(), proposalCommit()]);
@@ -1505,7 +1507,7 @@ describe("GitHubTeamService proposal publication", () => {
     const runner = new ExpectedCommandRunner();
     const checkoutPath = githubProjectConfig(storageDir).checkoutPath;
     addPullRequestDiscovery(runner, [noOpenPullRequest(), noOpenPullRequest(), noOpenPullRequest(), noOpenPullRequest(), noOpenPullRequest(), noOpenPullRequest(), noOpenPullRequest()]);
-    runner.respond("git", ["-C", checkoutPath, "checkout", "-B", "openmembrane/memory/mem_1", "origin/main"], {
+    runner.respond("git", ["-C", checkoutPath, "checkout", "--force", "-B", "openmembrane/memory/mem_1", "origin/main"], {
       exitCode: 1,
       stdout: "",
       stderr: "authentication token=super-secret failed",
@@ -1988,7 +1990,7 @@ function addPullRequestInspection(runner: ExpectedCommandRunner, result: Command
     "gh",
     [
       "pr", "view", "42", "--repo", "github.example.test/team/project-memory",
-      "--json", "number,url,state,mergedAt,mergeCommit,closedAt,reviewDecision",
+      "--json", "number,url,state,mergedAt,mergeCommit,closedAt,reviewDecision,mergeable",
     ],
     result,
   );

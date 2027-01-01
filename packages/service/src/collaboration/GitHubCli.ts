@@ -104,7 +104,7 @@ export class GitHubCli {
   }
 
   inspectPullRequest(repository: string, number: string): Promise<CommandResult> {
-    return this.runGh(["pr", "view", number, "--repo", repository, "--json", "number,url,state,mergedAt,mergeCommit,closedAt,reviewDecision"]);
+    return this.runGh(["pr", "view", number, "--repo", repository, "--json", "number,url,state,mergedAt,mergeCommit,closedAt,reviewDecision,mergeable"]);
   }
 
   pullRequestCommits(host: string, repository: string, number: string): Promise<CommandResult> {
@@ -152,8 +152,40 @@ export class GitHubCli {
     return this.runCheckoutGit(checkoutPath, ["show", `origin/${branch}:${path}`], { objectsOnly: true }, timeoutMs);
   }
 
+  /** Discards what an interrupted publication left in the checkout, which would otherwise block the switch. */
   checkoutBranch(checkoutPath: string, branch: string, startPoint: string): Promise<CommandResult> {
-    return this.runCheckoutGit(checkoutPath, ["checkout", "-B", branch, startPoint]);
+    return this.runCheckoutGit(checkoutPath, ["checkout", "--force", "-B", branch, startPoint]);
+  }
+
+  removeUntrackedOpenMembraneFiles(checkoutPath: string): Promise<CommandResult> {
+    return this.runCheckoutGit(checkoutPath, ["clean", "--force", "-d", "--quiet", "--", ".openmembrane"]);
+  }
+
+  /** Git refuses to start a branch that exists locally. Deleting a missing branch succeeds. */
+  deleteLocalBranch(checkoutPath: string, branch: string): Promise<CommandResult> {
+    return this.runCheckoutGit(checkoutPath, ["update-ref", "-d", `refs/heads/${branch}`]);
+  }
+
+  /** Starts a merge that the next commit completes. The files of the current branch stay unchanged. */
+  startMerge(checkoutPath: string, branch: string): Promise<CommandResult> {
+    return this.runCheckoutGit(checkoutPath, ["merge", "--no-commit", "--no-ff", "--strategy=ours", `origin/${branch}`]);
+  }
+
+  /** Replaces all files with those of a remote branch, without ending a started merge. */
+  takeRemoteFiles(checkoutPath: string, branch: string): Promise<CommandResult> {
+    return this.runCheckoutGit(checkoutPath, ["read-tree", "--reset", "-u", `origin/${branch}`]);
+  }
+
+  mergeBase(checkoutPath: string, first: string, second: string): Promise<CommandResult> {
+    return this.runCheckoutGit(checkoutPath, ["merge-base", first, second], { objectsOnly: true });
+  }
+
+  changedPaths(checkoutPath: string, fromCommit: string, toCommit: string): Promise<CommandResult> {
+    return this.runCheckoutGit(checkoutPath, ["diff", "--name-only", "--no-renames", "-z", fromCommit, toCommit], { objectsOnly: true });
+  }
+
+  showFile(checkoutPath: string, revision: string, path: string): Promise<CommandResult> {
+    return this.runCheckoutGit(checkoutPath, ["show", `${revision}:${path}`], { objectsOnly: true });
   }
 
   checkoutOrphanBranch(checkoutPath: string, branch: string): Promise<CommandResult> {

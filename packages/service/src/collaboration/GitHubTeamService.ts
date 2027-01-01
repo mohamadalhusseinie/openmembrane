@@ -20,6 +20,8 @@ import {
   createMemoryFile,
   createProjectFile,
   isSafeMemoryId,
+  manifestFilePath,
+  memoryFilePath,
   sharedMemoryContentHash,
   validateManifestFile,
   validateMemoryFiles,
@@ -115,6 +117,19 @@ const publicationFailed: SyncProblem = {
   message: "OpenMembrane could not publish the memory proposal; a retry has been scheduled.",
 };
 
+function proposalConflict(review: CollaborationReview): SyncProblem {
+  return {
+    code: "GITHUB_PROPOSAL_CONFLICT",
+    message: `The pull request ${review.url} conflicts with the default branch in a way that needs a decision. ` +
+      "Resolve the conflict on GitHub, or close the pull request and propose the memory again.",
+  };
+}
+
+const proposalConflictNotResolved: SyncProblem = {
+  code: "GITHUB_PROPOSAL_CONFLICT_NOT_RESOLVED",
+  message: "An open pull request conflicts with the default branch and could not be updated. OpenMembrane tries again after a later retrieval.",
+};
+
 const reviewStateNotSaved: SyncProblem = {
   code: "GITHUB_REVIEW_STATE_NOT_SAVED",
   message: "OpenMembrane could not save the review state of a memory proposal; the next refresh tries again.",
@@ -161,6 +176,8 @@ export class GitHubTeamService {
   private readonly projectOperations = new Map<string, Promise<void>>();
   /** Problem codes already reported per project, because refresh runs before every retrieval. */
   private readonly reportedRefreshProblems = new Map<string, Set<string>>();
+  /** Open pull requests that GitHub reported as conflicting, by project and memory. Every refresh finds them again. */
+  private readonly conflictingProposals = new Map<string, Map<string, TrackedConflict>>();
 
   constructor(options: GitHubTeamServiceOptions) {
     this.collaborationStore = options.collaborationStore;
@@ -230,7 +247,7 @@ export class GitHubTeamService {
         return refreshed;
       }
       const config = await this.collaborationStore.saveProjectConfig({ ...refreshed.config, createdAt: connected.createdAt });
-      this.reportedRefreshProblems.delete(projectId);
+      this.forgetRefreshState(projectId);
       if (connected.checkoutPath !== checkoutPath) await this.removeCheckout(projectId, connected.checkoutPath);
       return { kind: "unchanged", config };
     }
@@ -270,7 +287,7 @@ export class GitHubTeamService {
     // memories are detached (idempotent), and its checkout is removed only after the new configuration is saved.
     if (connected) await this.detachImportedMemories(projectId);
     const config = await this.collaborationStore.saveProjectConfig(result.config);
-    this.reportedRefreshProblems.delete(projectId);
+    this.forgetRefreshState(projectId);
     if (connected && connected.checkoutPath !== checkoutPath) {
       await this.removeCheckout(projectId, connected.checkoutPath);
     }
@@ -424,7 +441,7 @@ export class GitHubTeamService {
     const result = await this.prepareProject(input, checkoutPath, operation);
     if (result.kind === "configured") {
       await this.collaborationStore.saveProjectConfig(result.config);
-      this.reportedRefreshProblems.delete(input.projectId);
+      this.forgetRefreshState(input.projectId);
     }
     return result;
   }
@@ -595,6 +612,134 @@ export class GitHubTeamService {
         true,
       );
     }
+    await this.resolveProposalConflicts(projectId);
+  }
+
+  /**
+   * Every proposal changes the manifest, so merging one pull request can make the others conflict. They are brought up to
+   * date after retrieval, unless only a person can decide what the result should be.
+   */
+  private async resolveProposalConflicts(projectId: string): Promise<void> {
+    const conflicting = this.conflictingProposals.get(projectId);
+    if (conflicting === undefined) return;
+    for (const [memoryId, { attempts, nextAttemptAt, reportedCode }] of [...conflicting]) {
+      const now = this.now();
+      if (nextAttemptAt > now) continue;
+      const config = await this.connectedProjectConfig(projectId);
+      const proposal = await this.collaborationStore.getProposal(projectId, memoryId);
+      const review = proposal?.review;
+      if (config === undefined || proposal?.state !== "proposed" || review === undefined || !reviewBelongsTo(review, config.repository)) {
+        conflicting.delete(memoryId);
+        continue;
+      }
+      const problem = await this.resolveProposalConflict(config, proposal, review);
+      if (problem === undefined) {
+        conflicting.delete(memoryId);
+        continue;
+      }
+      conflicting.set(memoryId, {
+        attempts: attempts + 1,
+        nextAttemptAt: new Date(Date.parse(now) + retryDelayMs(attempts + 1)).toISOString(),
+        reportedCode: problem.code,
+      });
+      if (reportedCode !== problem.code) await this.recordSyncProblem(projectId, problem, "resolve_github_proposal_conflict");
+    }
+  }
+
+  private async resolveProposalConflict(
+    config: CollaborationProjectConfig,
+    proposal: CollaborationProposal,
+    review: CollaborationReview,
+  ): Promise<SyncProblem | undefined> {
+    try {
+      const repositoryProblem = await this.repositoryProblem(config.repository);
+      if (repositoryProblem !== undefined) return repositoryProblem;
+      const { checkoutPath, repository: { defaultBranch } } = config;
+      await this.runPublicationCommand(this.github.fetchDefaultBranch(checkoutPath, defaultBranch));
+      await this.runPublicationCommand(this.github.fetchBranch(checkoutPath, review.branch));
+      const operation = proposal.operation ?? "upsert";
+      const relation = await this.proposalBranchRelation(config, review.branch, proposal);
+      if (relation === "current") return undefined;
+      if (relation === "blocked") return proposalConflict(review);
+
+      // Reviewers may have edited the proposal, so the branch decides its content.
+      const path = memoryFilePath(proposal.memory.id);
+      const file = await this.github.showRemoteFile(checkoutPath, review.branch, path);
+      if (file.errorCode !== undefined) throw new Error("The proposed memory could not be read.");
+      const proposed = succeeded(file) ? validateMemoryFiles([{ path, content: file.stdout }], config.projectId).valid[0] : undefined;
+      if (operation === "remove" ? succeeded(file) : proposed === undefined) return proposalConflict(review);
+
+      await this.checkoutProposalBranch(config, review.branch, `origin/${review.branch}`);
+      await this.startMergeOfDefaultBranch(config);
+      await this.writeProposalFiles(config, proposed ?? proposal.memory, operation, proposal.removalMemoryIds ?? []);
+      await this.runPublicationCommand(this.github.addOpenMembraneFiles(checkoutPath));
+      await this.runPublicationCommand(this.github.commit(checkoutPath, `memory: resolve conflict of ${proposal.memory.id}`));
+      await this.runPublicationCommand(this.github.pushBranch(checkoutPath, review.branch));
+      await this.appendEvent(config.projectId, proposal.memory.id, "review_updated", { reviewUrl: review.url });
+      return undefined;
+    } catch (error) {
+      return error instanceof PublicationBlockedError ? error.problem : proposalConflictNotResolved;
+    }
+  }
+
+  /**
+   * `behind` means that the default branch can be merged without losing anything: the proposal branch changes only its own
+   * memory, and the default branch left that memory alone. In every other case a person has to decide.
+   */
+  private async proposalBranchRelation(
+    config: CollaborationProjectConfig,
+    branch: string,
+    proposal: CollaborationProposal,
+  ): Promise<"current" | "behind" | "blocked"> {
+    const { checkoutPath } = config;
+    const head = `origin/${branch}`;
+    const base = `origin/${config.repository.defaultBranch}`;
+    const ancestry = await this.github.isAncestor(checkoutPath, base, head);
+    if (succeeded(ancestry)) return "current";
+    if (ancestry.errorCode !== undefined) throw new Error("The proposal branch could not be compared.");
+    const ownIds = new Set([proposal.memory.id, ...proposal.removalMemoryIds ?? []]);
+    const ownPaths = new Set([...ownIds].map(memoryFilePath));
+    const mergeBaseResult = await this.github.mergeBase(checkoutPath, base, head);
+    if (mergeBaseResult.errorCode !== undefined) throw new Error("The proposal branch could not be compared.");
+    const mergeBase = parseCommit(mergeBaseResult);
+    if (mergeBase === undefined) return "blocked";
+    const [proposed, shared] = await Promise.all([head, base].map((revision) => this.changedPaths(config, mergeBase, revision)));
+    if (proposed!.some((path) => path !== manifestFilePath && !ownPaths.has(path)) || shared!.some((path) => ownPaths.has(path))) return "blocked";
+    // A reviewer may also have taken another memory out of the manifest.
+    const [before, after] = await Promise.all([mergeBase, head].map((revision) => this.manifestIds(config, revision)));
+    return [...before!].every((id) => after!.has(id) || ownIds.has(id)) ? "behind" : "blocked";
+  }
+
+  private async changedPaths(config: CollaborationProjectConfig, from: string, to: string): Promise<string[]> {
+    const result = await this.github.changedPaths(config.checkoutPath, from, to);
+    if (!succeeded(result)) throw new Error("The proposal branch could not be compared.");
+    return result.stdout.split("\0").filter((path) => path !== "");
+  }
+
+  private async manifestIds(config: CollaborationProjectConfig, revision: string): Promise<Set<string>> {
+    const result = await this.github.showFile(config.checkoutPath, revision, manifestFilePath);
+    if (result.errorCode !== undefined) throw new Error("A manifest could not be read.");
+    const manifest = succeeded(result) ? validateManifestFile(result.stdout, config.projectId) : undefined;
+    return new Set(manifest?.kind === "valid" ? manifest.value.memories.map((memory) => memory.id) : []);
+  }
+
+  private async checkoutProposalBranch(config: CollaborationProjectConfig, branch: string, startPoint: string): Promise<void> {
+    await this.runPublicationCommand(this.github.checkoutBranch(config.checkoutPath, branch, startPoint));
+    // A file left by an interrupted publication would otherwise become part of this pull request.
+    await this.runPublicationCommand(this.github.removeUntrackedOpenMembraneFiles(config.checkoutPath));
+  }
+
+  /** The commit that follows gets both branches as parents, so updating the pull request needs no force push. */
+  private async startMergeOfDefaultBranch(config: CollaborationProjectConfig): Promise<void> {
+    await this.runPublicationCommand(this.github.startMerge(config.checkoutPath, config.repository.defaultBranch));
+    await this.runPublicationCommand(this.github.takeRemoteFiles(config.checkoutPath, config.repository.defaultBranch));
+  }
+
+  private trackConflict(projectId: string, memoryId: string, conflicts: boolean): void {
+    const conflicting = this.conflictingProposals.get(projectId) ?? new Map<string, TrackedConflict>();
+    this.conflictingProposals.set(projectId, conflicting);
+    if (!conflicts) conflicting.delete(memoryId);
+    else if (!conflicting.has(memoryId)) conflicting.set(memoryId, { attempts: 0, nextAttemptAt: "" });
   }
 
   private async refreshProposalReviews(
@@ -612,6 +757,8 @@ export class GitHubTeamService {
       if (result.errorCode === commandTimedOutErrorCode) timedOut = true;
       const view = parsePullRequestView(result);
       if (view === undefined) continue;
+      // GitHub needs a moment to compute this after a merge. Until then it reports neither value, and the last one stays.
+      if (view.conflicts !== undefined) this.trackConflict(config.projectId, proposal.memory.id, view.state === "OPEN" && view.conflicts);
       try {
         const timestamp = this.now();
         if (view.state === "MERGED") {
@@ -940,11 +1087,10 @@ export class GitHubTeamService {
         // The failed attempt may have pushed this branch before its pull request could be created.
         branchExists = succeeded(await this.github.fetchBranch(config.checkoutPath, branch));
       }
-      await this.runPublicationCommand(this.github.checkoutBranch(
-        config.checkoutPath,
-        branch,
-        branchExists ? `origin/${branch}` : `origin/${config.repository.defaultBranch}`,
-      ));
+      await this.checkoutProposalBranch(config, branch, `origin/${branchExists ? branch : config.repository.defaultBranch}`);
+      if (branchExists && await this.proposalBranchRelation(config, branch, proposal) === "behind") {
+        await this.startMergeOfDefaultBranch(config);
+      }
       await this.writeProposalFiles(config, memory, proposal.operation ?? "upsert", proposal.removalMemoryIds ?? []);
       await this.runPublicationCommand(this.github.addOpenMembraneFiles(config.checkoutPath));
       await this.runPublicationCommand(this.github.commit(config.checkoutPath, `memory: ${action} ${memoryId}`));
@@ -1101,7 +1247,7 @@ export class GitHubTeamService {
     operation: "upsert" | "remove",
     removalMemoryIds: readonly string[],
   ): Promise<void> {
-    const defaultMemories = await this.defaultBranchMemories(config, memory.id);
+    const { memories: defaultMemories, generatedAt } = await this.defaultBranchSnapshot(config, memory.id);
     const removedIds = new Set(operation === "remove" ? [memory.id] : removalMemoryIds);
     if (![...removedIds].every(isSafeMemoryId)) throw new Error("A removed memory has an unsafe ID.");
     const memories = operation === "remove"
@@ -1118,7 +1264,8 @@ export class GitHubTeamService {
       projectId: memory.projectId,
       defaultBranch: config.repository.defaultBranch,
       memories,
-      generatedAt: this.now(),
+      // A new time in every proposal would make all open pull requests conflict.
+      generatedAt: generatedAt ?? this.now(),
     });
     await mkdir(dirname(config.checkoutPath), { recursive: true });
     await ensureRealDirectory(config.checkoutPath);
@@ -1136,6 +1283,8 @@ export class GitHubTeamService {
 
   private async ensureDefaultBranch(config: CollaborationProjectConfig): Promise<void> {
     if (config.repositoryInitialized !== false) return;
+    // Fails while the repository is empty. It succeeds if GitHub accepted an earlier push whose answer was lost.
+    await this.github.fetchDefaultBranch(config.checkoutPath, config.repository.defaultBranch);
     const projectFile = await this.github.showRemoteFile(config.checkoutPath, config.repository.defaultBranch, ".openmembrane/project.json");
     if (succeeded(projectFile)) {
       const validation = validateProjectFile(projectFile.stdout, config.projectId);
@@ -1146,6 +1295,8 @@ export class GitHubTeamService {
     }
     if (projectFile.errorCode !== undefined) throw new Error("Default branch OpenMembrane metadata could not be read.");
 
+    // An earlier attempt may have created the branch here without being able to push it.
+    await this.runPublicationCommand(this.github.deleteLocalBranch(config.checkoutPath, config.repository.defaultBranch));
     await this.runPublicationCommand(this.github.checkoutOrphanBranch(config.checkoutPath, config.repository.defaultBranch));
     const metadata = createProjectFile({ projectId: config.projectId, defaultBranch: config.repository.defaultBranch });
     await mkdir(dirname(config.checkoutPath), { recursive: true });
@@ -1158,13 +1309,16 @@ export class GitHubTeamService {
     await this.collaborationStore.saveProjectConfig({ ...config, repositoryInitialized: true, updatedAt: this.now() });
   }
 
-  private async defaultBranchMemories(config: CollaborationProjectConfig, proposedMemoryId?: string): Promise<SharedMemoryEntry[]> {
+  private async defaultBranchSnapshot(
+    config: CollaborationProjectConfig,
+    proposedMemoryId?: string,
+  ): Promise<{ memories: SharedMemoryEntry[]; generatedAt?: string }> {
     const manifestResult = await this.github.showRemoteFile(config.checkoutPath, config.repository.defaultBranch, ".openmembrane/manifest.json");
     if (!succeeded(manifestResult)) {
       if (manifestResult.errorCode === outputTooLargeErrorCode) throw new PublicationBlockedError(memoryLimitExceeded);
       // Only Git itself can report a missing manifest. Treating a timeout as one would propose removing every memory.
       if (manifestResult.errorCode !== undefined) throw new Error("Default branch manifest could not be read.");
-      return [];
+      return { memories: [] };
     }
     const manifest = validateManifestFile(manifestResult.stdout, config.projectId);
     if (manifest.kind !== "valid" || manifest.value.defaultBranch !== config.repository.defaultBranch) {
@@ -1184,7 +1338,7 @@ export class GitHubTeamService {
     if (validation.valid.some((item) => hashes.get(item.id) !== sharedMemoryContentHash(item))) {
       throw new Error("Default branch memory snapshot hash mismatch.");
     }
-    return validation.valid;
+    return { memories: validation.valid, generatedAt: manifest.value.generatedAt };
   }
 
   /** Returns undefined when a read times out or all reads together take too long, so a partial snapshot is never used. */
@@ -1267,7 +1421,7 @@ export class GitHubTeamService {
     try {
       await this.ensureDefaultBranch(config);
       await this.runPublicationCommand(this.github.fetchDefaultBranch(config.checkoutPath, config.repository.defaultBranch));
-      const shared = new Map((await this.defaultBranchMemories(config)).map((memory) => [memory.id, memory]));
+      const shared = new Map((await this.defaultBranchSnapshot(config)).memories.map((memory) => [memory.id, memory]));
       if ((proposal.removalMemoryIds ?? []).some((id) => shared.has(id))) return false;
       const current = shared.get(proposal.memory.id);
       if (proposal.operation === "remove") return current === undefined;
@@ -1298,6 +1452,11 @@ export class GitHubTeamService {
       },
       updatedAt: timestamp,
     };
+  }
+
+  private forgetRefreshState(projectId: string): void {
+    this.reportedRefreshProblems.delete(projectId);
+    this.conflictingProposals.delete(projectId);
   }
 
   private async recordRefreshProblem(projectId: string, problem: SyncProblem): Promise<void> {
@@ -1431,12 +1590,19 @@ function parsePullRequests(result: CommandResult): GitHubPullRequestView[] | und
   }
 }
 
+interface TrackedConflict {
+  attempts: number;
+  nextAttemptAt: string;
+  reportedCode?: string;
+}
+
 interface PullRequestRefreshView {
   state: "OPEN" | "CLOSED" | "MERGED";
   mergedAt?: string;
   mergeCommit?: string;
   closedAt?: string;
   reviewDecision?: "CHANGES_REQUESTED";
+  conflicts?: boolean;
 }
 
 interface SnapshotImportResult {
@@ -1467,6 +1633,8 @@ function parsePullRequestView(result: CommandResult): PullRequestRefreshView | u
       ...(isOidObject(mergeCommit) ? { mergeCommit: mergeCommit.oid } : {}),
       ...(typeof pullRequest.closedAt === "string" ? { closedAt: pullRequest.closedAt } : {}),
       ...(pullRequest.reviewDecision === "CHANGES_REQUESTED" ? { reviewDecision: pullRequest.reviewDecision } : {}),
+      ...(pullRequest.mergeable === "CONFLICTING" || pullRequest.mergeable === "MERGEABLE"
+        ? { conflicts: pullRequest.mergeable === "CONFLICTING" } : {}),
     };
   } catch {
     return undefined;

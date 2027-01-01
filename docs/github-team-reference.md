@@ -33,7 +33,7 @@ It has the same three keys, and:
 
 | Key | Value |
 |---|---|
-| `generatedAt` | Time the file was written. Not used for decisions |
+| `generatedAt` | Time the first manifest was written. Later proposals keep it, so that they do not conflict with each other. Not used for decisions |
 | `memories` | `{ "id", "contentHash" }` for each accepted memory, sorted by ID |
 
 `contentHash` is the SHA-256 of the memory file as OpenMembrane writes it, in
@@ -85,6 +85,28 @@ files contain no proposal data.
 - Later change: branch `openmembrane/memory-update/<id>/<timestamp>`.
 - The description starts with `<!-- openmembrane:memory=<id> -->`, which is how a
   client finds its open pull request again. Keep this line.
+
+### Conflicting pull requests
+
+Every proposal changes `manifest.json`, so merging one pull request can make
+another conflict. The client that opened the other one notices this when memories
+are retrieved, and then merges the default branch into the proposal branch. It
+adds a commit and never force-pushes. Edits that reviewers made to the proposed
+memory are kept. GitHub can require a new approval after this commit, depending on
+the repository's branch rules.
+
+OpenMembrane does not touch the branch and records `GITHUB_PROPOSAL_CONFLICT` if
+the result needs a decision:
+
+- the default branch also changed the same memory,
+- the proposal branch contains other changes than its own memory, or
+- the proposed memory on the branch is invalid.
+
+Resolve such a conflict on GitHub, or close the pull request and propose the
+memory again. Other failures record `GITHUB_PROPOSAL_CONFLICT_NOT_RESOLVED` and are
+tried again with increasing delay.
+
+### Local proposal states
 
 Each client also records the proposals it created, in its local store:
 

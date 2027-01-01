@@ -1,0 +1,245 @@
+import { execFileSync } from "node:child_process";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import type { CollaborationProjectConfig, MemoryEntry } from "@openmembrane/core";
+import { JsonCollaborationStore, JsonDiagnosticsLogStore, JsonMemoryStore } from "@openmembrane/storage";
+import { GitHubCli, type CommandResult } from "../packages/service/src/collaboration/GitHubCli";
+import { GitHubTeamService } from "../packages/service/src/collaboration/GitHubTeamService";
+import { entry } from "./unit/helpers";
+
+const startedAt = "2026-09-12T12:00:00.000Z";
+const url = "https://github.example.test/team/project-memory";
+const firstBranch = "openmembrane/memory/mem_1";
+const secondBranch = "openmembrane/memory/mem_2";
+const secondFile = ".openmembrane/memories/mem_2.json";
+const manifest = ".openmembrane/manifest.json";
+const tempDirs: string[] = [];
+
+afterEach(async () => {
+  await Promise.all(tempDirs.splice(0).map((path) => rm(path, { recursive: true, force: true, maxRetries: 5 })));
+});
+
+function memory(id: string, content: string): MemoryEntry {
+  return entry({
+    id, projectId: "project-a", content, status: "active", sensitivity: "internal",
+    createdAt: startedAt, updatedAt: startedAt, approvedAt: startedAt,
+  });
+}
+
+const ok = (stdout = ""): CommandResult => ({ exitCode: 0, stdout, stderr: "" });
+const failed: CommandResult = { exitCode: 1, stdout: "", stderr: "" };
+
+/** Runs real Git against a local remote and answers `gh` from the state of that remote. */
+async function setUp(options: { empty?: boolean } = {}) {
+  const storageDir = await mkdtemp(join(tmpdir(), "openmembrane-proposal-conflicts-"));
+  tempDirs.push(storageDir);
+  const remote = join(storageDir, "remote");
+  const reviewer = join(storageDir, "reviewer");
+  const checkoutPath = join(storageDir, "collaboration", "repos", "project-a");
+  const identity = ["-c", "user.name=Test", "-c", "user.email=test@example.test", "-c", "commit.gpgsign=false"];
+  const git = (...args: string[]): string =>
+    execFileSync("git", [...identity, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  const onRemote = (...args: string[]): string => git("-C", remote, ...args).trim();
+  git("init", "--quiet", remote);
+  // The remote must not have a checked-out branch that a push would have to update.
+  onRemote("symbolic-ref", "HEAD", "refs/heads/unused");
+  if (!options.empty) {
+    const tree = execFileSync("git", ["-C", remote, "mktree"], { encoding: "utf8", input: "" }).trim();
+    onRemote("update-ref", "refs/heads/main", onRemote("commit-tree", tree, "-m", "initial"));
+  }
+  git("clone", "--quiet", remote, checkoutPath);
+
+  const succeeds = (...args: string[]): boolean => {
+    try {
+      onRemote(...args);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const state = { failPushes: 0, losePushAnswers: 0, now: Date.parse(startedAt) };
+  const pullRequests: { branch: string; mergeCommit?: string }[] = [];
+  const mergeable = (branch: string): boolean => succeeds("merge-tree", "--write-tree", "main", branch);
+  const github = new GitHubCli({
+    run: async ({ executable, args }) => {
+      if (executable === "git") {
+        if (args.includes("push") && state.failPushes > 0) {
+          state.failPushes -= 1;
+          return failed;
+        }
+        if (args.includes("push") && state.losePushAnswers > 0) {
+          state.losePushAnswers -= 1;
+          // Pushing to the URL leaves the local remote-tracking branch unchanged, as a stopped push does.
+          git(...args.map((arg) => arg === "origin" ? remote : arg));
+          return failed;
+        }
+        try {
+          return ok(git(...args));
+        } catch {
+          return failed;
+        }
+      }
+      if (args[0] === "repo") {
+        return ok(JSON.stringify({ nameWithOwner: "team/project-memory", isPrivate: true, defaultBranchRef: { name: "main" }, url }));
+      }
+      if (args[0] === "api") return ok("octocat\n");
+      if (args[1] === "list") return ok("[]");
+      if (args[1] === "create") {
+        pullRequests.push({ branch: args[args.indexOf("--head") + 1]! });
+        return ok(`${url}/pull/${pullRequests.length}`);
+      }
+      const number = Number(args[2]);
+      const pullRequest = pullRequests[number - 1];
+      if (args[1] !== "view" || pullRequest === undefined) return failed;
+      const { branch, mergeCommit } = pullRequest;
+      return ok(JSON.stringify({
+        number,
+        url: `${url}/pull/${number}`,
+        state: mergeCommit === undefined ? "OPEN" : "MERGED",
+        mergedAt: mergeCommit === undefined ? null : startedAt,
+        mergeCommit: mergeCommit === undefined ? null : { oid: mergeCommit },
+        closedAt: null,
+        reviewDecision: null,
+        mergeable: mergeCommit !== undefined ? "UNKNOWN" : mergeable(branch) ? "MERGEABLE" : "CONFLICTING",
+      }));
+    },
+  });
+  const collaborationStore = new JsonCollaborationStore(storageDir);
+  const memoryStore = new JsonMemoryStore(storageDir);
+  const diagnostics = new JsonDiagnosticsLogStore(storageDir);
+  const service = new GitHubTeamService({
+    collaborationStore,
+    memoryStore,
+    diagnosticsLogStore: diagnostics,
+    github,
+    storageDir,
+    refreshInferredRelationships: async () => [],
+    now: () => new Date(state.now += 60_000).toISOString(),
+  });
+  const config: CollaborationProjectConfig = {
+    projectId: "project-a",
+    mode: "github_team",
+    repository: { host: "github.example.test", owner: "team", name: "project-memory", defaultBranch: "main" },
+    checkoutPath,
+    repositoryInitialized: options.empty !== true,
+    createdAt: startedAt,
+    updatedAt: startedAt,
+  };
+  await collaborationStore.saveProjectConfig(config);
+
+  return {
+    service, collaborationStore, memoryStore, diagnostics, state, pullRequests, onRemote, mergeable, checkoutPath,
+    read: (revision: string, path: string) => JSON.parse(onRemote("show", `${revision}:${path}`)),
+    changedFiles: (branch: string) => onRemote("diff", "--name-only", `main...${branch}`).split("\n"),
+    squashMerge(number: number): void {
+      const pullRequest = pullRequests[number - 1]!;
+      const tree = onRemote("merge-tree", "--write-tree", "main", pullRequest.branch);
+      pullRequest.mergeCommit = onRemote("commit-tree", tree, "-p", "main", "-m", "squashed");
+      onRemote("update-ref", "refs/heads/main", pullRequest.mergeCommit);
+    },
+    async commitAsReviewer(branch: string, path: string, content: string): Promise<string> {
+      git("clone", "--quiet", "--branch", branch, remote, reviewer);
+      await writeFile(join(reviewer, path), content, "utf8");
+      git("-C", reviewer, "add", "--all");
+      git("-C", reviewer, "commit", "--quiet", "-m", "review edit");
+      git("-C", reviewer, "push", "--quiet", "origin", branch);
+      return onRemote("rev-parse", branch);
+    },
+    async retrieve(): Promise<void> {
+      await service.refreshBeforeRetrieval("project-a");
+      await service.retryEligiblePublications("project-a");
+    },
+  };
+}
+
+describe("conflicts between open memory pull requests", () => {
+  it("updates a pull request that conflicts after another one merged and keeps the reviewer's edit", async () => {
+    const team = await setUp();
+    await team.service.publishAcceptedMemory(memory("mem_1", "Use signals."));
+    await team.service.publishAcceptedMemory(memory("mem_2", "Use stores."));
+    const edited = { ...team.read(secondBranch, secondFile), content: "Use feature stores." };
+    const reviewCommit = await team.commitAsReviewer(secondBranch, secondFile, JSON.stringify(edited));
+    team.squashMerge(1);
+    expect(team.mergeable(secondBranch)).toBe(false);
+
+    await team.retrieve();
+
+    expect(team.mergeable(secondBranch)).toBe(true);
+    expect(team.onRemote("merge-base", secondBranch, reviewCommit)).toBe(reviewCommit);
+    expect(team.changedFiles(secondBranch)).toEqual([manifest, secondFile]);
+    expect(team.read(secondBranch, secondFile)).toMatchObject({ content: "Use feature stores." });
+    expect(team.read(secondBranch, manifest).memories.map(({ id }: { id: string }) => id)).toEqual(["mem_1", "mem_2"]);
+    expect(team.pullRequests).toHaveLength(2);
+
+    const updated = team.onRemote("rev-parse", secondBranch);
+    team.state.now += 24 * 60 * 60_000;
+    await team.retrieve();
+    expect(team.onRemote("rev-parse", secondBranch)).toBe(updated);
+
+    team.squashMerge(2);
+    await team.retrieve();
+    await expect(team.collaborationStore.getProposal("project-a", "mem_2")).resolves.toMatchObject({ state: "active" });
+    await expect(team.memoryStore.findById("project-a", "mem_2")).resolves.toMatchObject({ content: "Use feature stores." });
+  }, 120_000);
+
+  it("leaves a conflicting pull request alone when a reviewer added something else to it", async () => {
+    const team = await setUp();
+    await team.service.publishAcceptedMemory(memory("mem_1", "Use signals."));
+    await team.service.publishAcceptedMemory(memory("mem_2", "Use stores."));
+    const reviewCommit = await team.commitAsReviewer(secondBranch, "NOTES.md", "Please discuss.");
+    team.squashMerge(1);
+
+    await team.retrieve();
+    team.state.now += 24 * 60 * 60_000;
+    await team.retrieve();
+
+    expect(team.onRemote("rev-parse", secondBranch)).toBe(reviewCommit);
+    await expect(team.collaborationStore.getProposal("project-a", "mem_2")).resolves.toMatchObject({ state: "proposed" });
+    const reported = (await team.diagnostics.list("project-a")).filter(({ code }) => code === "GITHUB_PROPOSAL_CONFLICT");
+    expect(reported).toHaveLength(1);
+    expect(reported[0]?.message).toContain(`${url}/pull/2`);
+  }, 120_000);
+
+  it("tries again later when the updated branch cannot be pushed", async () => {
+    const team = await setUp();
+    await team.service.publishAcceptedMemory(memory("mem_1", "Use signals."));
+    await team.service.publishAcceptedMemory(memory("mem_2", "Use stores."));
+    team.squashMerge(1);
+    team.state.failPushes = 1;
+
+    await team.retrieve();
+    expect(team.mergeable(secondBranch)).toBe(false);
+    team.state.now += 24 * 60 * 60_000;
+    await team.retrieve();
+    expect(team.mergeable(secondBranch)).toBe(true);
+  }, 120_000);
+});
+
+describe("recovery of interrupted publications in a real repository", () => {
+  it("does not publish files that an interrupted publication left behind", async () => {
+    const team = await setUp();
+    await team.service.publishAcceptedMemory(memory("mem_1", "Use signals."));
+    const memories = join(team.checkoutPath, ".openmembrane", "memories");
+    await mkdir(memories, { recursive: true });
+    await writeFile(join(memories, "mem_3.json"), "{}", "utf8");
+    await writeFile(join(memories, "mem_1.json"), "{}", "utf8");
+
+    await expect(team.service.publishAcceptedMemory(memory("mem_2", "Use stores."))).resolves.toMatchObject({ kind: "published" });
+
+    expect(team.changedFiles(secondBranch)).toEqual([manifest, secondFile]);
+  }, 120_000);
+
+  it.each(["failPushes", "losePushAnswers"] as const)("initializes an empty repository after a first push with %s", async (problem) => {
+    const team = await setUp({ empty: true });
+    team.state[problem] = 1;
+    await expect(team.service.publishAcceptedMemory(memory("mem_1", "Use signals."))).resolves.toMatchObject({ kind: "retry_scheduled" });
+
+    team.state.now += 24 * 60 * 60_000;
+    await team.service.retryEligiblePublications("project-a");
+
+    await expect(team.collaborationStore.getProposal("project-a", "mem_1")).resolves.toMatchObject({ state: "proposed" });
+    expect(team.pullRequests).toEqual([{ branch: firstBranch }]);
+  }, 120_000);
+});

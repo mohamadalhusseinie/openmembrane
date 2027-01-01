@@ -7,7 +7,7 @@ import { GitHubCli, type Command } from "../../packages/service/src/collaboratio
  * confirm that `gh <command> --json <field>` accepts it.
  */
 const supportedFields: Record<string, readonly string[]> = {
-  "pr view": ["number", "url", "state", "mergedAt", "mergeCommit", "closedAt", "reviewDecision"],
+  "pr view": ["number", "url", "state", "mergedAt", "mergeCommit", "closedAt", "reviewDecision", "mergeable"],
   "pr list": ["number", "url", "body"],
   "repo view": ["nameWithOwner", "isPrivate", "isArchived", "isEmpty", "viewerPermission", "defaultBranchRef", "url"],
 };

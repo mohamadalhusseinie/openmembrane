@@ -256,7 +256,7 @@ function stringValues(entry: Record<string, unknown>): string[] {
   return Object.values(entry).flat().filter((value): value is string => typeof value === "string");
 }
 
-function memoryFilePath(id: string): string {
+export function memoryFilePath(id: string): string {
   return `.openmembrane/memories/${id}.json`;
 }
 
