@@ -98,15 +98,15 @@ export const protocolFixtures: { [K in EndpointName]: { request: EndpointRequest
     response: {
       path: "openmembrane/knowledge-feedback.json", written: false,
       entry: { id: "feedback_1", kind: "exception", ruleId: "rule_1", ruleRevision: 1, paths: ["src/legacy/**"], expiresOn: "2026-09-30", reason: "Migration", recordedAt: "2026-09-01T00:00:00.000Z" },
-      nextSteps: [], content: "{}\n",
+      nextSteps: [],
     },
   },
   withdrawKnowledgeFeedback: {
     request: { ...project, feedbackId: "feedback_1", reason: "Migration finished" },
     response: {
       path: "openmembrane/knowledge-feedback.json", written: true,
-      entry: { id: "feedback_1", kind: "false_positive", ruleId: "rule_1", ruleRevision: 1, findingId: "finding_1", reason: "Comment only", recordedAt: "2026-09-01T00:00:00.000Z", withdrawn: { at: "2026-09-02T00:00:00.000Z", reason: "Migration finished" } },
-      nextSteps: [], content: "{}\n",
+      entry: { id: "feedback_1", kind: "false_positive", ruleId: "rule_1", ruleRevision: 1, findingId: "finding_1", headRevision: "0123456789abcdef0123456789abcdef01234567", reason: "Comment only", recordedAt: "2026-09-01T00:00:00.000Z", withdrawn: { at: "2026-09-02T00:00:00.000Z", reason: "Migration finished" } },
+      nextSteps: [],
     },
   },
   getDiagnostics: { request: { ...project, severity: "warning", code: "EXTRACTION_PROVIDER_ERROR", limit: 500 }, response: [{ id: "diag_1", projectId: "project-a", severity: "warning", code: "EXTRACTION_PROVIDER_ERROR", message: "Extraction failed", operation: "ingest", source: "core", entityId: "session_1", createdAt: "2026-05-08", details: { count: 1 } }] },

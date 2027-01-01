@@ -54,8 +54,11 @@ export async function resolveCommit(ref: string, cwd: string): Promise<string> {
 
 /** The commit's own date as a UTC day, so that a rerun on the same commit gives the same answer on any day. */
 export async function commitDay(commit: string, cwd: string): Promise<string> {
-  const { stdout } = await run("git", ["show", "--no-patch", "--format=%ct", commit, "--"], { cwd });
-  return new Date(Number(stdout.trim()) * 1000).toISOString().slice(0, 10);
+  // User configuration may add signature details to the output.
+  const { stdout } = await run("git", ["show", "--no-show-signature", "--no-patch", "--format=%ct", commit, "--"], { cwd });
+  const date = new Date(/^\d+$/.test(stdout.trim()) ? Number(stdout.trim()) * 1000 : Number.NaN);
+  if (Number.isNaN(date.getTime())) throw new GateSourceError(`Could not read the date of commit ${commit}.`);
+  return date.toISOString().slice(0, 10);
 }
 
 async function readFromRef(ref: string, path: string, kind: "snapshot" | "feedback file", cwd: string): Promise<string | undefined> {

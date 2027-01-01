@@ -325,8 +325,8 @@ describe("parseArgs", () => {
             ruleId: "rule_1", kind: "exception", ruleRevision: 2, paths: ["src/legacy/**", "src/old.ts"], expiresOn: "2026-09-30", reason: "Migration", preview: true,
           } },
         });
-        expect(parseArgs(argv("gate", "feedback", "rule_1", "--kind", "false_positive", "--rule-revision", "1", "--finding", "finding_1", "--reason", "Comment")))
-          .toMatchObject({ ok: true, value: { input: { findingId: "finding_1" } } });
+        expect(parseArgs(argv("gate", "feedback", "rule_1", "--kind", "false_positive", "--rule-revision", "1", "--finding", "finding_1", "--head", "abc", "--reason", "Comment")))
+          .toMatchObject({ ok: true, value: { input: { findingId: "finding_1", headRevision: "abc" } } });
         expect(parseArgs(argv("gate", "withdraw-feedback", "feedback_1", "--reason", "Done"))).toMatchObject({
           ok: true, value: { operation: "withdrawKnowledgeFeedback", input: { feedbackId: "feedback_1", reason: "Done" } },
         });

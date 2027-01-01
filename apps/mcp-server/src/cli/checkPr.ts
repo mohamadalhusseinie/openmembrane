@@ -4,18 +4,18 @@ import { createReadStream } from "node:fs";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
 import {
-  createAdvisoryReviewEvaluator, defaultKnowledgeGateEvaluators, evaluateKnowledgeGate, KNOWLEDGE_GATE_PATH, loadKnowledgeGateBaseline, parseUnifiedDiff, SecretDetector,
+  createAdvisoryReviewEvaluator, defaultKnowledgeGateEvaluators, evaluateKnowledgeGate, KNOWLEDGE_FEEDBACK_PATH, KNOWLEDGE_GATE_PATH, loadKnowledgeGateBaseline, parseUnifiedDiff, SecretDetector,
 } from "@openmembrane/core";
 import type { AdvisoryReviewRecord, ChangeSetIssue, KnowledgeGateBaseline, KnowledgeGateEvaluation, KnowledgeGateFinding } from "@openmembrane/core";
 import { EXIT_CODES } from "./exitCodes";
 import type { ExitCode } from "./exitCodes";
-import { formatResult } from "./formatters";
 import { describeBaseline, GateSourceError, InputTooLargeError, maxSnapshotBytes, readGateSnapshot, resolveCommit } from "./gate";
 import { measure, readBaseFeedback } from "./gateFeedback";
 import type { CheckPrFeedback, CheckPrMetrics } from "./gateFeedback";
 import { createConfiguredReviewer, REVIEW_API_KEY_VARIABLE } from "./modelReview";
 import type { ModelReviewOptions, ReviewerFactory } from "./modelReview";
 import type { CheckPrCommand, GitHubCheckMode } from "./parseArgs";
+import { formatSafely, printable } from "./reportText";
 
 const run = promisify(execFile);
 const maxDiffBytes = 64 * 1024 * 1024;
@@ -76,8 +76,7 @@ export type CheckPrOutcome =
 export async function runCheckPr(cmd: CheckPrCommand, cwd = process.cwd()): Promise<CheckPrOutcome> {
   try {
     const report = await checkPr(cmd, cwd);
-    // The runner takes "##[" anywhere in a line for a command; inside JSON it can be escaped without changing the value.
-    process.stdout.write((cmd.output === "text" ? formatCheckPrText(report) : formatResult(report, cmd.output).replaceAll("##[", "##\\u005b")) + "\n");
+    process.stdout.write((cmd.output === "text" ? formatCheckPrText(report) : formatSafely(report, cmd.output)) + "\n");
     if (!cmd.githubCheck) return { exitCode: report.exitCode };
     return await publish(report, cmd.githubCheck);
   } catch (error) {
@@ -302,7 +301,7 @@ export function byUrgency(left: KnowledgeGateFinding, right: KnowledgeGateFindin
 }
 
 export function describeWaiver({ waiver }: Pick<KnowledgeGateFinding, "waiver">): string[] {
-  return waiver ? [`Waived until ${waiver.expiresOn} by ${waiver.feedbackId}: ${waiver.reason}`] : [];
+  return waiver ? [`Waived until ${waiver.expiresOn} by ${waiver.feedbackId}; the reason is in ${KNOWLEDGE_FEEDBACK_PATH}`] : [];
 }
 
 function describeFinding(finding: KnowledgeGateFinding): string[] {
@@ -333,12 +332,4 @@ function withoutSecret(text: string): string {
 
 export function hasSecret(text: string): boolean {
   return secretDetector.containsSecretInAnyCase(text);
-}
-
-/**
- * Paths and refs come from the change, so line breaks, terminal or bidi controls, and the "##[" that starts a
- * GitHub Actions command must not reach a log.
- */
-export function printable(line: string): string {
-  return line.replace(/[\u0000-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]+/g, " ").replaceAll("##[", "## [");
 }

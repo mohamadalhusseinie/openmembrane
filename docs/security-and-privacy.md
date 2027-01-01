@@ -132,9 +132,10 @@ file names. Reports contain file paths and approved rule text, so treat CI logs
 as having the same audience as the repository.
 
 Recorded [feedback and exceptions](knowledge-gate.md#feedback-and-exceptions) are
-a second committed file. It holds rule and finding IDs, path patterns, dates, and
-reasons, never source code or author names, and reasons and patterns that contain
-a credential are rejected. `check-pr` takes exceptions only from the base
+a second committed file. OpenMembrane writes rule and finding IDs, commit hashes, path
+patterns, and dates to it, never source code or author names. The reasons in it are
+written by people and committed, so they must not quote code; reasons and patterns
+that contain a credential are rejected, and check reports leave the reasons out. `check-pr` takes exceptions only from the base
 revision, so a change cannot waive its own findings, and a waived finding stays
 in the report.
 

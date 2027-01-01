@@ -40,6 +40,7 @@ export interface RecordKnowledgeFeedbackInput extends KnowledgeGateWriteInput {
   kind: KnowledgeFeedbackKind;
   reason: string;
   findingId?: string | undefined;
+  headRevision?: string | undefined;
   paths?: string[] | undefined;
   expiresOn?: string | undefined;
 }
@@ -57,7 +58,6 @@ export interface KnowledgeFeedbackUpdateResult {
   rule?: KnowledgeGateMutation["rule"];
   /** How to propose a correction of the rule. */
   nextSteps: string[];
-  content: string;
 }
 
 export interface KnowledgeGateUpdateResult {
@@ -106,6 +106,7 @@ export function createKnowledgeGateOperations(context: ProjectState) {
           ruleRevision: input.ruleRevision,
           reason: input.reason,
           findingId: input.findingId,
+          headRevision: input.headRevision,
           paths: input.paths,
           expiresOn: input.expiresOn,
         })),
@@ -138,11 +139,10 @@ async function applyFeedback(
   const path = join(context.projectRoot, KNOWLEDGE_FEEDBACK_PATH);
   return withSnapshotLock(await realpath(context.projectRoot), async () => {
     const { feedback, entry, rule } = await mutate(await readFeedback(path));
-    const content = serializeKnowledgeFeedback(feedback);
     const written = preview !== true;
-    if (written) await writeAtomically(path, content);
+    if (written) await writeAtomically(path, serializeKnowledgeFeedback(feedback));
     return {
-      path: KNOWLEDGE_FEEDBACK_PATH, written, entry, ...(rule ? { rule } : {}), nextSteps: rule ? proposeRuleCorrection(entry, rule) : [], content,
+      path: KNOWLEDGE_FEEDBACK_PATH, written, entry, ...(rule ? { rule } : {}), nextSteps: rule ? proposeRuleCorrection(entry, rule) : [],
     };
   });
 }

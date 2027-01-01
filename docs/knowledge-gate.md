@@ -296,7 +296,7 @@ not fully evaluated. The JSON report on stdout is complete:
 | `baseline` | The same report as `gate validate`: `status`, `source`, and rule counts or issues. |
 | `evaluation` | The evaluation [output](#output). Without `--base` or `--head`, its revisions are content digests such as `diff-sha256:<hex>`. |
 | `feedback` | Only when the snapshot is read from `--base`: what the [feedback file](#feedback-and-exceptions) of that commit contributed. `status` (`absent`, `loaded`, or `invalid` with a `message`), `source`, `evaluatedOn`, and `activeExceptions`. |
-| `metrics` | Counts without any content of the change: `findings`; `actionable`, those neither waived nor recorded as a false positive; `waived`; `falsePositives`; and, among the rules that apply to the change, `evaluatedRules` with a complete result and `unavailableRules` without one. All are `0` when the whole change could not be evaluated; `status` says so. |
+| `metrics` | Counts without any content of the change: `findings`; `actionable`, those neither waived nor recorded as a false positive of this head revision; `waived`; `falsePositives`; and, among the rules that apply to the change, `evaluatedRules` with a complete result and `unavailableRules` without one. All are `0` when the whole change could not be evaluated; `status` says so. |
 | `modelReview` | Only with `--review-with`: `provider`, `model`, `includeConfidentialRules`, `available` (false without an API key), and `reviews`, with the suggestions and their exact citations, or the [reason](#advisory-model-review) there are none, for each rule. |
 
 Exit codes `1` and `2` leave stdout empty and write the error to stderr, as
@@ -464,13 +464,13 @@ exception. Both are recorded in `openmembrane/knowledge-feedback.json`, a
 second committed file next to the snapshot:
 
 ```sh
-openmembrane gate feedback <ruleId> --rule-revision <n> --kind false_positive --finding <findingId> --reason "Only a comment"
+openmembrane gate feedback <ruleId> --rule-revision <n> --kind false_positive --finding <findingId> --head <headRevision> --reason "Only a comment"
 openmembrane gate feedback <ruleId> --rule-revision <n> --kind exception --paths "src/legacy/**" --expires-on 2026-09-30 --reason "Until the migration is done"
 openmembrane gate withdraw-feedback <feedbackId> --reason "The migration is done"
 openmembrane gate feedback-summary [--ref <git-rev>] [--output json]
 ```
 
-The rule ID, its revision, and the finding ID are in every report. The commands
+The rule ID, its revision, the finding ID, and the full head revision are in every report. The commands
 write the file in the working tree only, so commit it and open a pull request.
 `--preview` shows the result without writing it. `feedback-summary` only reads,
 without the daemon, and exits with the codes of
@@ -478,10 +478,14 @@ without the daemon, and exits with the codes of
 
 | `--kind` | Meaning | Effect on the check |
 | --- | --- | --- |
-| `confirmed_violation` | The finding is right. Requires `--finding`. | None; counted. |
-| `false_positive` | The finding is wrong. Requires `--finding`. | Not counted as actionable, but it still fails the check until the rule is corrected or an exception is approved. |
+| `confirmed_violation` | The finding is right. Requires `--finding` and `--head`. | None; counted. |
+| `false_positive` | The finding is wrong. Requires `--finding` and `--head`. | Not counted as actionable, but it still fails the check until the rule is corrected or an exception is approved. |
 | `knowledge_correction` | The rule itself is wrong or outdated. | None until the rule is changed. |
 | `exception` | The rule is right, but not here and now. Requires `--paths` and `--expires-on`. | Findings in these files no longer fail the check. |
+
+A verdict is about one finding in one checked revision, because the same finding ID can
+mean different code in another change. After a new commit, a repeated finding counts as
+actionable again; judge it once, in the revision you decide on.
 
 **Correcting a rule.** After `false_positive` and `knowledge_correction`, the
 command prints how to propose a changed, replaced, or revoked rule. It never
@@ -495,8 +499,10 @@ revised since as `openProposals`.
 - They last at most 180 days, up to and including `--expires-on` (UTC). To renew one,
   record a new one.
 - They apply to one revision of an active rule. Revising the rule ends them.
-- A waived finding stays in the report, with its reason, the entry's ID, and the last
-  day. A finding about the change as a whole cannot be waived.
+- When a finding is about a renamed file as a whole, one exception must cover both the
+  old and the new path.
+- A waived finding stays in the report, with the entry's ID and the last day. The reason
+  stays in the file. A finding about the change as a whole cannot be waived.
 - They only waive proven findings. A rule that could not be evaluated still
   results in `unable_to_evaluate`.
 
@@ -514,8 +520,10 @@ outlasts its date until the next one.
 
 **History.** Entries are withdrawn, never deleted, and keep both reasons and times. Who
 recorded and approved them is in the git history. Reasons are single-line, at most 500
-characters, and rejected if they contain a credential. The file contains no source
-code and is as visible as the repository.
+characters, and rejected if they contain a credential. People write them, and they are
+committed and as visible as the repository, so do not paste source code or confidential
+details into them. The file is limited to 4 MiB; remove old entries through a reviewed
+change if it ever gets there.
 
 ### Pilot Before Requiring The Check
 
@@ -533,11 +541,11 @@ Make a rule enforceable, and then require the check, when all of this holds:
 
 | Criterion | Target | Source |
 | --- | --- | --- |
-| False positives among the rule's judged findings | at most 5%, and none in the last two weeks | `rules` in `feedback-summary`, for its current revision |
+| False positives among the rule's judged findings | at most 5%, and none in the last two weeks | `rules` in `feedback-summary`, for its current revision: `falsePositives`, `confirmedViolations`, and `lastFalsePositiveOn` |
 | Judged findings of the rule | at least 5; otherwise keep it advisory or test it on past violations | as above |
 | Coverage: `evaluatedRules / (evaluatedRules + unavailableRules)` over all pull requests, without rules that have no assertion | at least 95% | `metrics` and `evaluation.rules` of the reports |
 | Pull requests with `unable_to_evaluate` | at most 2%, each one explained | `status` of the reports |
-| Exceptions in force | each has an owner and a date | `exceptions` in `feedback-summary` |
+| Exceptions in force | each has an owner and a date | `activeExceptions` in `feedback-summary` for paths, date, and reason; `git blame openmembrane/knowledge-feedback.json` for who recorded it |
 
 These are starting points, not measured guarantees; tighten them for your
 project. Return to `advisory` if a required rule blocks correct changes more than once in a month.

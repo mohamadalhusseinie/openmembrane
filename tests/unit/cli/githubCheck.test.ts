@@ -140,7 +140,7 @@ describe("GitHub check content", () => {
       await writeFile(snapshot, JSON.stringify({ ...valid, [secret]: true }));
       const report = await violating(snapshot);
 
-      expect(JSON.stringify(report.baseline)).toContain(secret);
+      expect(JSON.stringify(report)).not.toContain(secret);
       const run = JSON.stringify(createCheckRun(report, "advisory"));
       expect(run).toContain("baseline_invalid");
       expect(run).not.toContain(secret);

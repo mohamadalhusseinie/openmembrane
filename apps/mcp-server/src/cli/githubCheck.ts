@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 import type { KnowledgeGateFinding } from "@openmembrane/core";
-import { byUrgency, describeWaiver, formatCheckPrText, hasSecret, printable } from "./checkPr";
+import { byUrgency, describeWaiver, formatCheckPrText, hasSecret } from "./checkPr";
 import type { CheckPrReport, CheckPrStatus } from "./checkPr";
 import type { GitHubCheckMode } from "./parseArgs";
+import { printable } from "./reportText";
 
 export const GITHUB_CHECK_NAME = "OpenMembrane knowledge check";
 

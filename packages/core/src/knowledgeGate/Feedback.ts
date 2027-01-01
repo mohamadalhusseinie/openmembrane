@@ -13,6 +13,8 @@ import {
 export const KNOWLEDGE_FEEDBACK_PATH = "openmembrane/knowledge-feedback.json";
 export const KNOWLEDGE_FEEDBACK_SCHEMA_VERSION = 1;
 export const MAX_KNOWLEDGE_FEEDBACK_ENTRIES = 5000;
+/** Keeps the whole file readable from a commit and through the daemon. */
+export const MAX_KNOWLEDGE_FEEDBACK_BYTES = 4 * 1024 * 1024;
 export const MAX_EXCEPTION_PATHS = 20;
 export const MAX_EXCEPTION_DAYS = 180;
 
@@ -26,6 +28,8 @@ export interface KnowledgeFeedbackEntry {
   ruleId: string;
   ruleRevision: number;
   findingId?: string;
+  /** The checked revision the finding was reported for: the same ID can mean other code in another change. */
+  headRevision?: string;
   /** Only for exceptions: the files whose findings are waived. */
   paths?: string[];
   /** Only for exceptions: the last UTC day on which it applies. */
@@ -51,6 +55,7 @@ export interface RecordKnowledgeFeedbackOptions {
   ruleRevision: number;
   reason: string;
   findingId?: string | undefined;
+  headRevision?: string | undefined;
   paths?: readonly string[] | undefined;
   expiresOn?: string | undefined;
 }
@@ -65,12 +70,18 @@ export type KnowledgeExceptionState = (typeof knowledgeExceptionStates)[number];
 
 const entryIdPattern = /^feedback_[A-Za-z0-9_-]{1,64}$/;
 const findingIdPattern = /^finding_[0-9a-f]{16}$/;
+const headRevisionPattern = /^(?:[0-9a-f]{40}|[0-9a-f]{64}|diff-sha256:[0-9a-f]{64})$/;
+/** Control characters, line separators, and bidirectional controls. */
+const unsafeReasonPattern = /[\p{Cc}\p{Zl}\p{Zp}\u202a-\u202e\u2066-\u2069]/u;
 const datePattern = /^\d{4}-\d{2}-\d{2}$/;
-const entryKeys = ["id", "kind", "ruleId", "ruleRevision", "findingId", "paths", "expiresOn", "reason", "recordedAt", "withdrawn"];
+const entryKeys = ["id", "kind", "ruleId", "ruleRevision", "findingId", "headRevision", "paths", "expiresOn", "reason", "recordedAt", "withdrawn"];
 const dayMs = 24 * 60 * 60 * 1000;
 const secretDetector = new SecretDetector();
 
 export function parseKnowledgeFeedback(text: string): KnowledgeFeedbackParseResult {
+  if (Buffer.byteLength(text, "utf8") > MAX_KNOWLEDGE_FEEDBACK_BYTES) {
+    return { ok: false, issues: [{ path: "$", message: `The feedback file exceeds ${MAX_KNOWLEDGE_FEEDBACK_BYTES / (1024 * 1024)} MiB. Remove entries that are no longer needed through a reviewed change.` }] };
+  }
   let value: unknown;
   try {
     value = JSON.parse(text);
@@ -110,7 +121,7 @@ export function parseKnowledgeFeedback(text: string): KnowledgeFeedbackParseResu
 
 function validateEntry(issues: Issues, entry: Record<string, unknown>, path: string): void {
   checkKeys(issues, entry, entryKeys, path);
-  const { id, kind, ruleId, ruleRevision, findingId, paths, expiresOn, reason, recordedAt, withdrawn } = entry;
+  const { id, kind, ruleId, ruleRevision, findingId, headRevision, paths, expiresOn, reason, recordedAt, withdrawn } = entry;
   if (typeof id !== "string" || !entryIdPattern.test(id)) add(issues, `${path}.id`, "id must match feedback_<letters, digits, _ or ->.");
   if (!includes(knowledgeFeedbackKinds, kind)) add(issues, `${path}.kind`, `kind must be one of: ${knowledgeFeedbackKinds.join(", ")}.`);
   if (typeof ruleId !== "string" || !ruleIdPattern.test(ruleId)) add(issues, `${path}.ruleId`, "ruleId must be a rule ID.");
@@ -118,8 +129,12 @@ function validateEntry(issues: Issues, entry: Record<string, unknown>, path: str
   if (findingId !== undefined && (typeof findingId !== "string" || !findingIdPattern.test(findingId))) {
     add(issues, `${path}.findingId`, "findingId must be a finding ID from a check report.");
   }
-  if (findingId === undefined && (kind === "confirmed_violation" || kind === "false_positive")) {
-    add(issues, `${path}.findingId`, `${kind} requires the finding ID it judges.`);
+  if (headRevision !== undefined && (typeof headRevision !== "string" || !headRevisionPattern.test(headRevision))) {
+    add(issues, `${path}.headRevision`, "headRevision must be the full head revision from a check report.");
+  }
+  if (isVerdict(kind)) {
+    if (findingId === undefined) add(issues, `${path}.findingId`, `${kind} requires the finding ID it judges.`);
+    if (headRevision === undefined) add(issues, `${path}.headRevision`, `${kind} requires the head revision of the report with the finding.`);
   }
   validateReason(issues, reason, `${path}.reason`);
   if (!isTimestamp(recordedAt)) add(issues, `${path}.recordedAt`, "recordedAt must be an ISO-8601 UTC timestamp.");
@@ -142,9 +157,13 @@ function validateEntry(issues: Issues, entry: Record<string, unknown>, path: str
   if (problem) add(issues, `${path}.expiresOn`, problem);
 }
 
+function isVerdict(kind: unknown): kind is "confirmed_violation" | "false_positive" {
+  return kind === "confirmed_violation" || kind === "false_positive";
+}
+
 function validateReason(issues: Issues, reason: unknown, path: string): void {
   const problem = typeof reason !== "string" ? "A reason is required."
-    : /\p{Cc}/u.test(reason) ? "reason must be a single line without control characters."
+    : unsafeReasonPattern.test(reason) ? "reason must be a single line without control characters."
     : reasonProblem(reason);
   if (problem) add(issues, path, problem);
 }
@@ -191,9 +210,9 @@ export function recordKnowledgeFeedback(
     reject(`An exception applies to the current revision of an active rule; ${rule.id} is ${rule.status} at revision ${rule.revision}.`);
   }
   const entries = feedback?.entries ?? [];
-  const isVerdict = (kind: KnowledgeFeedbackKind) => kind === "confirmed_violation" || kind === "false_positive";
   const earlier = isVerdict(options.kind)
-    ? entries.find((entry) => !entry.withdrawn && isVerdict(entry.kind) && entry.findingId === options.findingId)
+    ? entries.find((entry) => !entry.withdrawn && isVerdict(entry.kind)
+      && entry.findingId === options.findingId && entry.headRevision === options.headRevision)
     : undefined;
   if (earlier) reject(`Finding ${earlier.findingId} is already recorded as ${earlier.kind} (${earlier.id}); withdraw that entry first.`);
   const entry: KnowledgeFeedbackEntry = {
@@ -202,6 +221,7 @@ export function recordKnowledgeFeedback(
     ruleId: rule.id,
     ruleRevision: options.ruleRevision,
     ...(options.findingId === undefined ? {} : { findingId: options.findingId }),
+    ...(options.headRevision === undefined ? {} : { headRevision: options.headRevision }),
     ...(options.paths === undefined ? {} : { paths: [...new Set(options.paths)].sort() }),
     ...(options.expiresOn === undefined ? {} : { expiresOn: options.expiresOn }),
     reason: options.reason.trim(),
@@ -251,14 +271,19 @@ export function knowledgeExceptionState(
   return entry.expiresOn !== undefined && on <= entry.expiresOn ? "active" : "expired";
 }
 
-/** Finds the exception that waives a finding. A finding without a file is never waived. */
+/**
+ * Finds the exception that waives a finding. A finding without a file is never waived. A finding about a renamed
+ * file as a whole may come from either path, so one exception must cover both.
+ */
 export function findWaiver(
-  finding: Pick<KnowledgeGateFinding, "ruleId" | "ruleRevision" | "location">, exceptions: readonly KnowledgeFeedbackEntry[]
+  finding: Pick<KnowledgeGateFinding, "ruleId" | "ruleRevision" | "location">, exceptions: readonly KnowledgeFeedbackEntry[], renamedFrom?: string
 ): KnowledgeFeedbackEntry | undefined {
   const { location } = finding;
   if (location.kind === "change_set") return undefined;
+  const affected = location.kind === "file" && renamedFrom !== undefined ? [location.path, renamedFrom] : [location.path];
   return exceptions.find((entry) => entry.kind === "exception" && entry.ruleId === finding.ruleId
-    && entry.ruleRevision === finding.ruleRevision && (entry.paths ?? []).some((pattern) => matchesPathPattern(location.path, pattern)));
+    && entry.ruleRevision === finding.ruleRevision 
+    && affected.every((path) => (entry.paths ?? []).some((pattern) => matchesPathPattern(path, pattern))));
 }
 
 /** A wrong finding or rule is corrected by a person through the normal reviewed path; nothing here runs by itself. */
@@ -278,6 +303,8 @@ export interface KnowledgeFeedbackRuleSummary {
   currentRevision: number;
   confirmedViolations: number;
   falsePositives: number;
+  /** UTC day on which the latest false positive was recorded. */
+  lastFalsePositiveOn?: string;
   activeExceptions: number;
   knowledgeCorrections: number;
 }
@@ -288,6 +315,7 @@ export interface KnowledgeFeedbackSummary {
   /** False positives among all judged findings; absent until one was judged. */
   falsePositiveRate?: number;
   exceptions: Record<KnowledgeExceptionState, number>;
+  activeExceptions: { feedbackId: string; ruleId: string; paths: string[]; recordedAt: string; expiresOn: string; reason: string }[];
   knowledgeCorrections: number;
   withdrawn: number;
   /** False positives and corrections whose rule was not revised since. */
@@ -311,6 +339,8 @@ export function summarizeKnowledgeFeedback(
     falsePositives,
     ...(judged > 0 ? { falsePositiveRate: Math.round(falsePositives / judged * 1000) / 1000 } : {}),
     exceptions,
+    activeExceptions: current.filter(isActive).map(({ id, ruleId, paths = [], recordedAt, expiresOn = "", reason }) =>
+      ({ feedbackId: id, ruleId, paths, recordedAt, expiresOn, reason })),
     knowledgeCorrections: count(current, "knowledge_correction"),
     withdrawn: feedback.entries.length - current.length,
     openProposals: current
@@ -320,11 +350,13 @@ export function summarizeKnowledgeFeedback(
     rules: [...rules].sort((left, right) => compare(left.id, right.id)).flatMap(({ id: ruleId, revision }) => {
       const own = current.filter((entry) => entry.ruleId === ruleId && entry.ruleRevision === revision);
       if (own.length === 0) return [];
+      const lastFalsePositive = own.filter((entry) => entry.kind === "false_positive").map((entry) => entry.recordedAt).sort().at(-1);
       return [{
         ruleId,
         currentRevision: revision,
         confirmedViolations: count(own, "confirmed_violation"),
         falsePositives: count(own, "false_positive"),
+        ...(lastFalsePositive === undefined ? {} : { lastFalsePositiveOn: lastFalsePositive.slice(0, 10) }),
         activeExceptions: own.filter(isActive).length,
         knowledgeCorrections: count(own, "knowledge_correction")
       }];

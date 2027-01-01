@@ -89,7 +89,7 @@ audit before retrying a mutation.
 | `gate approve <memoryId> [--paths <a,b>] [--forbidden-regex <pattern> [--regex-flags <imsu>] \| --companion-paths <a,b> \| --forbidden-imports <a,b>] [--enforceable] [--preview]` | `approveKnowledgeGateRule` |
 | `gate revoke <ruleId> --reason <text> [--preview]` | `revokeKnowledgeGateRule` |
 | `gate supersede <ruleId> --replacement-id <ruleId> [--reason <text>] [--preview]` | `supersedeKnowledgeGateRule` |
-| `gate feedback <ruleId> --kind <kind> --rule-revision <n> --reason <text> [--finding <id>] [--paths <a,b> --expires-on <date>] [--preview]` | `recordKnowledgeFeedback` |
+| `gate feedback <ruleId> --kind <kind> --rule-revision <n> --reason <text> [--finding <id> --head <revision>] [--paths <a,b> --expires-on <date>] [--preview]` | `recordKnowledgeFeedback` |
 | `gate withdraw-feedback <feedbackId> --reason <text> [--preview]` | `withdrawKnowledgeFeedback` |
 
 `GET /v1/repository/bootstrap` accepts project routing fields and optional

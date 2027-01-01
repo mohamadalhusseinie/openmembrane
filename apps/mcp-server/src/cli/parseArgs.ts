@@ -379,7 +379,7 @@ function parseManagement(args: readonly string[]): ParseResult {
     "gate approve": { name: "approveKnowledgeGateRule", id: "memoryId", flags: ["paths", "enforceable", "forbidden-regex", "regex-flags", "companion-paths", "forbidden-imports", "preview"] },
     "gate revoke": { name: "revokeKnowledgeGateRule", id: "ruleId", flags: ["reason", "preview"] },
     "gate supersede": { name: "supersedeKnowledgeGateRule", id: "ruleId", flags: ["replacement-id", "reason", "preview"] },
-    "gate feedback": { name: "recordKnowledgeFeedback", id: "ruleId", flags: ["kind", "rule-revision", "finding", "paths", "expires-on", "reason", "preview"] },
+    "gate feedback": { name: "recordKnowledgeFeedback", id: "ruleId", flags: ["kind", "rule-revision", "finding", "head", "paths", "expires-on", "reason", "preview"] },
     "gate withdraw-feedback": { name: "withdrawKnowledgeFeedback", id: "feedbackId", flags: ["reason", "preview"] },
   };
   const operation = operations[key];
@@ -411,7 +411,7 @@ function parseManagement(args: readonly string[]): ParseResult {
       "confirm-expanded-budget": "confirmExpandedBudget",
       "run-id": "runId",
       "expected-updated-at": "expectedUpdatedAt",
-      "rule-revision": "ruleRevision", finding: "findingId", "expires-on": "expiresOn",
+      "rule-revision": "ruleRevision", finding: "findingId", head: "headRevision", "expires-on": "expiresOn",
     };
     for (const flag of operation.flags ?? []) {
       const value = values[flag];
@@ -566,11 +566,13 @@ Knowledge gate options:
   --rule-revision <n>       gate feedback: rule revision the judgement is about (required)
   --finding <id>            gate feedback: finding ID from a check-pr report; required for
                             confirmed_violation and false_positive
+  --head <commit>           gate feedback: full head revision of that report; required with
+                            those kinds
   --paths <a,b>             gate feedback --kind exception: files whose findings are waived
   --expires-on <date>       gate feedback --kind exception: last day, YYYY-MM-DD (at most 180 days)
   --reason <text>           gate feedback | withdraw-feedback (required)
   --preview                 gate approve | revoke | supersede | feedback | withdraw-feedback:
-                            show the file without writing
+                            show the result without writing
   --ref <git-rev>           gate validate | feedback-summary: read a git revision (e.g. PR base)
   --file <path>             gate validate: read a snapshot file instead of the working tree
 

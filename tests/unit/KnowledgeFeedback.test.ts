@@ -3,25 +3,25 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   evaluateKnowledgeGate, knowledgeExceptionState, loadKnowledgeGateBaseline, parseKnowledgeFeedback, parseUnifiedDiff, recordKnowledgeFeedback,
-  summarizeKnowledgeFeedback, withdrawKnowledgeFeedback,
+  MAX_KNOWLEDGE_FEEDBACK_BYTES, serializeKnowledgeFeedback, summarizeKnowledgeFeedback, withdrawKnowledgeFeedback,
 } from "@openmembrane/core";
-import type { KnowledgeFeedback, KnowledgeGateEvaluation, RecordKnowledgeFeedbackOptions } from "@openmembrane/core";
+import type { KnowledgeFeedback, KnowledgeGateBaseline, KnowledgeGateEvaluation, RecordKnowledgeFeedbackOptions } from "@openmembrane/core";
 
 const fixtures = join(__dirname, "fixtures", "knowledge-gate");
 const baseline = loadKnowledgeGateBaseline(readFileSync(join(fixtures, "evaluation.json"), "utf8"));
 if (baseline.status !== "loaded") throw new Error("The fixture snapshot must load.");
-const { snapshot } = baseline;
+const { snapshot, activeRules } = baseline;
 const now = "2026-05-10T12:00:00.000Z";
 
 const exception: RecordKnowledgeFeedbackOptions = {
   now, kind: "exception", ruleId: "rule_console", ruleRevision: 2, reason: "Migration in progress.", paths: ["src/util/**"], expiresOn: "2026-06-01",
 };
 const verdict: RecordKnowledgeFeedbackOptions = {
-  now, kind: "false_positive", ruleId: "rule_console", ruleRevision: 2, reason: "Only a comment.", findingId: "finding_0123456789abcdef",
+  now, kind: "false_positive", ruleId: "rule_console", ruleRevision: 2, reason: "Only a comment.", findingId: "finding_0123456789abcdef", headRevision: "a".repeat(40),
 };
 const record = (options: RecordKnowledgeFeedbackOptions, feedback?: KnowledgeFeedback) => recordKnowledgeFeedback(feedback, snapshot, options);
 
-function evaluate(diff: string, options?: RecordKnowledgeFeedbackOptions): Promise<KnowledgeGateEvaluation> {
+function evaluate(diff: string, options?: RecordKnowledgeFeedbackOptions, baseline: KnowledgeGateBaseline = { status: "loaded", snapshot, activeRules }): Promise<KnowledgeGateEvaluation> {
   const parsed = parseUnifiedDiff(diff, { baseRevision: "base", headRevision: "head" });
   if (!parsed.ok) throw new Error("The diff must parse.");
   return evaluateKnowledgeGate({
@@ -48,6 +48,8 @@ describe("knowledge feedback file", () => {
     ["no reason", { reason: " " }, /reason/i],
     ["a secret in the reason", { reason: "password=hunter2hunter2" }, /secret|credential/i],
     ["a second line in the reason", { reason: "one\ntwo" }, /single line/],
+    ["a line separator in the reason", { reason: "one\u2028two" }, /single line/],
+    ["a bidirectional override in the reason", { reason: "one\u202etwo" }, /single line/],
     ["no paths", { paths: undefined }, /path patterns/],
     ["a pattern for the whole repository", { paths: ["**"] }, /literal/],
     ["no expiry date", { expiresOn: undefined }, /expiry date/],
@@ -66,10 +68,13 @@ describe("knowledge feedback file", () => {
 
   it("refuses a verdict without a finding, for an unknown revision, or against an earlier verdict", () => {
     expect(() => record({ ...verdict, findingId: undefined })).toThrow(/finding ID/);
+    expect(() => record({ ...verdict, headRevision: undefined })).toThrow(/head revision/);
+    expect(() => record({ ...verdict, headRevision: "main" })).toThrow(/full head revision/);
     expect(() => record({ ...verdict, ruleRevision: 3 })).toThrow(/no revision 3/);
     const first = record(verdict);
     const opposite = { ...verdict, kind: "confirmed_violation" } as const;
     expect(() => record(opposite, first.feedback)).toThrow(/withdraw/);
+    expect(record({ ...opposite, headRevision: "b".repeat(40) }, first.feedback).feedback.entries).toHaveLength(2);
     const withdrawn = withdrawKnowledgeFeedback(first.feedback, first.entry.id, "It was real.", now);
     expect(record(opposite, withdrawn.feedback).feedback.entries).toHaveLength(2);
     expect(() => withdrawKnowledgeFeedback(withdrawn.feedback, first.entry.id, "Again.", now)).toThrow(/already withdrawn/);
@@ -84,6 +89,20 @@ describe("knowledge feedback file", () => {
     ]) expect(parseKnowledgeFeedback(JSON.stringify(file)).ok).toBe(false);
   });
 
+  it("does not repeat the name of an unknown field", () => {
+    const result = parseKnowledgeFeedback(JSON.stringify({ ...record(exception).feedback, "const secret = 1": true }));
+    expect(result).toMatchObject({ ok: false, issues: [{ path: "$", message: expect.stringMatching(/^Unknown field/) }] });
+    expect(JSON.stringify(result)).not.toContain("const secret");
+  });
+
+  it("neither writes nor reads a file beyond the size limit", () => {
+    const { feedback, entry } = record({ ...verdict, reason: "\u20ac".repeat(500) });
+    const size = Buffer.byteLength(JSON.stringify(entry, null, 2));
+    const entries = Array.from({ length: Math.ceil(MAX_KNOWLEDGE_FEEDBACK_BYTES / size) }, (_, index) => ({ ...entry, id: `feedback_${index}` }));
+    expect(parseKnowledgeFeedback(serializeKnowledgeFeedback({ ...feedback, entries }))).toMatchObject({ ok: false, issues: [{ message: expect.stringMatching(/exceeds 4 MiB/) }] });
+    expect(() => record(exception, { ...feedback, entries })).toThrow(/exceeds 4 MiB/);
+  });
+
   it("summarizes verdicts, exception states and open proposals", () => {
     const first = record(verdict);
     const second = record({ ...verdict, kind: "confirmed_violation", findingId: "finding_fedcba9876543210" }, first.feedback);
@@ -91,9 +110,12 @@ describe("knowledge feedback file", () => {
     const on = (day: string, rules = snapshot.rules) => summarizeKnowledgeFeedback(third.feedback, rules, day);
     expect(on("2026-06-01")).toMatchObject({
       confirmedViolations: 1, falsePositives: 1, falsePositiveRate: 0.5, exceptions: { active: 1, expired: 0 },
-      openProposals: [{ feedbackId: first.entry.id }], rules: [{ ruleId: "rule_console", currentRevision: 2, activeExceptions: 1 }],
+      openProposals: [{ feedbackId: first.entry.id }], rules: [{ ruleId: "rule_console", currentRevision: 2, activeExceptions: 1, lastFalsePositiveOn: "2026-05-10" }],
+      activeExceptions: [{
+        feedbackId: third.entry.id, ruleId: "rule_console", paths: ["src/util/**"], recordedAt: now, expiresOn: "2026-06-01", reason: "Migration in progress.",
+      }],
     });
-    expect(on("2026-06-02").exceptions).toMatchObject({ active: 0, expired: 1 });
+    expect(on("2026-06-02")).toMatchObject({ exceptions: { active: 0, expired: 1 }, activeExceptions: [] });
     const revised = snapshot.rules.map((rule) => ({ ...rule, revision: rule.revision + 1 }));
     expect(on("2026-06-01", revised)).toMatchObject({ exceptions: { rule_changed: 1 }, openProposals: [], rules: [] });
   });
@@ -110,11 +132,24 @@ describe("evaluation with approved exceptions", () => {
     expect(irrelevant.rules.every((rule) => rule.outcome === "skipped")).toBe(true);
   });
 
-  it("keeps an intentionally waived violation visible with its reason", async () => {
-    expect(await evaluate(violation, exception)).toMatchObject({
+  it("keeps an intentionally waived violation visible, without publishing its reason", async () => {
+    const evaluation = await evaluate(violation, exception);
+    expect(JSON.stringify(evaluation)).not.toContain("Migration in progress.");
+    expect(evaluation).toMatchObject({
       enforcement: "passed", state: "findings",
-      findings: [{ severity: "error", waiver: { reason: "Migration in progress.", expiresOn: "2026-06-01" } }],
+      findings: [{ severity: "error", waiver: { expiresOn: "2026-06-01" } }],
     });
+  });
+
+  it("waives a rename only if the exception covers both paths", async () => {
+    const rules = activeRules.filter((rule) => rule.id === "rule_console").map((rule) => ({
+      ...rule, paths: ["src/api/**"], assertion: { kind: "companion_change" as const, companionPaths: ["docs/**"] },
+    }));
+    const renamed = "diff --git a/src/api/a.ts b/src/util/a.ts\nsimilarity index 100%\nrename from src/api/a.ts\nrename to src/util/a.ts\n";
+    const waived = async (paths: string[]) => evaluate(renamed, { ...exception, paths }, { status: "loaded", snapshot: { ...snapshot, rules }, activeRules: rules });
+    expect(await waived(["src/util/**"])).toMatchObject({ enforcement: "failed", findings: [{ location: { kind: "file", path: "src/util/a.ts" } }] });
+    expect((await waived(["src/api/**"])).enforcement).toBe("failed");
+    expect((await waived(["src/util/**", "src/api/**"])).enforcement).toBe("passed");
   });
 
   it("still fails for another file, another rule and a revised rule", async () => {

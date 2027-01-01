@@ -239,7 +239,7 @@ describe("daemon HTTP protocol", { timeout: process.platform === "win32" ? 15_00
     const feedback = await call("recordKnowledgeFeedback", {
       ruleId: approved.rule.id, ruleRevision: 1, kind: "knowledge_correction", reason: "Only applies to endpoints.",
     });
-    expect(await readFile(join(alpha, "openmembrane", "knowledge-feedback.json"), "utf8")).toBe(feedback.content);
+    expect(JSON.parse(await readFile(join(alpha, "openmembrane", "knowledge-feedback.json"), "utf8")).entries).toEqual([feedback.entry]);
     expect((await call("withdrawKnowledgeFeedback", { feedbackId: feedback.entry.id, reason: "Mistaken." })).entry.withdrawn).toBeDefined();
     await expect(api.call("withdrawKnowledgeFeedback", { feedbackId: "feedback_missing", reason: "Gone." }))
       .rejects.toMatchObject({ code: "KNOWLEDGE_FEEDBACK_NOT_FOUND" });

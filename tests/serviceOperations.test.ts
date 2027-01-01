@@ -1681,7 +1681,7 @@ describe("knowledge gate snapshot operations", () => {
     const { rule, content: snapshot } = await handlers.approveKnowledgeGateRule({ memoryId: "mem_gate" });
     const path = join(projectRoot, "openmembrane", "knowledge-feedback.json");
     const falsePositive = {
-      ruleId: rule.id, ruleRevision: 1, kind: "false_positive", findingId: "finding_0123456789abcdef", reason: "Only a comment.",
+      ruleId: rule.id, ruleRevision: 1, kind: "false_positive", findingId: "finding_0123456789abcdef", headRevision: "a".repeat(40), reason: "Only a comment.",
     } as const;
 
     expect(await handlers.recordKnowledgeFeedback({ ...falsePositive, preview: true })).toMatchObject({ written: false });
@@ -1690,7 +1690,7 @@ describe("knowledge gate snapshot operations", () => {
     const recorded = await handlers.recordKnowledgeFeedback(falsePositive);
     expect(recorded).toMatchObject({ written: true, rule: { id: rule.id, revision: 1 } });
     expect(recorded.nextSteps.join("\n")).toContain(`gate supersede ${rule.id}`);
-    expect(await readFile(path, "utf8")).toBe(recorded.content);
+    expect(JSON.parse(await readFile(path, "utf8")).entries).toEqual([recorded.entry]);
     expect(await readFile(join(projectRoot, "openmembrane", "knowledge-gate.json"), "utf8")).toBe(snapshot);
 
     const withdrawn = await handlers.withdrawKnowledgeFeedback({ feedbackId: recorded.entry.id, reason: "It was real." });

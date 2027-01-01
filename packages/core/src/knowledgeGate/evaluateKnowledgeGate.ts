@@ -67,7 +67,7 @@ export interface KnowledgeGateFinding {
   rationale: string;
   remediation: string;
   /** The approved exception that keeps this finding from failing the check. */
-  waiver?: { feedbackId: string; reason: string; expiresOn: string };
+  waiver?: { feedbackId: string; expiresOn: string };
 }
 
 export const ruleSkipReasons = ["scope_excluded", "no_matching_files", "generated_files_only", "no_content_changes"] as const;
@@ -159,8 +159,10 @@ export async function evaluateKnowledgeGate(input: EvaluateKnowledgeGateInput): 
     rules.push(result);
   }
   for (const finding of findings) {
-    const waiver = findWaiver(finding, input.exceptions ?? []);
-    if (waiver?.expiresOn) finding.waiver = { feedbackId: waiver.id, reason: waiver.reason, expiresOn: waiver.expiresOn };
+    const { location } = finding;
+    const renamed = location.kind === "file" ? changeSet.files.find((file) => file.path === location.path && file.status === "renamed") : undefined;
+    const waiver = findWaiver(finding, input.exceptions ?? [], renamed?.previousPath);
+    if (waiver?.expiresOn) finding.waiver = { feedbackId: waiver.id, expiresOn: waiver.expiresOn };
   }
 
   const state: KnowledgeGateEvaluationState = findings.length > 0

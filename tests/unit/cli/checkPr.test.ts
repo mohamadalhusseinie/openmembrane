@@ -81,8 +81,8 @@ describe("check-pr with recorded feedback", () => {
   }
 
   /** Commits the feedback to the target branch on the given day. */
-  async function approved(content: string, day = "2026-05-20"): Promise<string> {
-    const root = await repository();
+  async function approved(content: string, day = "2026-05-20", existing?: string): Promise<string> {
+    const root = existing ?? await repository();
     git(root, "checkout", "-q", "release/2.x");
     vi.stubEnv("GIT_COMMITTER_DATE", `${day}T23:30:00Z`);
     await commit(root, { [feedbackPath]: content });
@@ -100,7 +100,8 @@ describe("check-pr with recorded feedback", () => {
       metrics: { findings: 1, actionable: 0, waived: 1, falsePositives: 0, evaluatedRules: 1, unavailableRules: 0 },
     });
     expect(await check(root)).toEqual(report);
-    expect(formatCheckPrText(report)).toMatch(/0 actionable, 1 waived[^]*\[waived\] rule_console[^]*Waived until 2026-05-20 by feedback_\S+: Needed until/);
+    expect(formatCheckPrText(report)).toMatch(/0 actionable, 1 waived[^]*\[waived\] rule_console[^]*Waived until 2026-05-20 by feedback_\S+; the reason is in openmembrane/);
+    expect(JSON.stringify(report)).not.toContain("Needed until");
     const run = createCheckRun(report, "required");
     expect(run.conclusion).not.toBe("failure");
     expect(run.output).toMatchObject({ title: expect.stringContaining("1 waived"), annotations: [{ annotation_level: "notice" }] });
@@ -117,12 +118,35 @@ describe("check-pr with recorded feedback", () => {
     expect(await check(root)).toMatchObject({ status: "violation", feedback: { status: "absent" } });
   });
 
-  it("counts a recorded false positive without unblocking the change", async () => {
-    const before = await repository();
-    await commit(before, change);
-    const findingId = (await check(before)).evaluation.findings[0]!.id;
-    const root = await approved(await feedbackFile({ kind: "false_positive", findingId }));
-    expect(await check(root)).toMatchObject({ status: "violation", metrics: { findings: 1, actionable: 0, falsePositives: 1 } });
+  it("counts a recorded false positive of that head revision only, without unblocking the change", async () => {
+    const root = await repository();
+    const judged = await commit(root, change);
+    const findingId = (await check(root)).evaluation.findings[0]!.id;
+    await approved(await feedbackFile({ kind: "false_positive", findingId, headRevision: judged }), undefined, root);
+    expect(await check(root, { head: judged })).toMatchObject({ status: "violation", metrics: { findings: 1, actionable: 0, falsePositives: 1 } });
+    const other = await check(root);
+    expect(other.evaluation.findings[0]!.id).toBe(findingId);
+    expect(other).toMatchObject({ status: "violation", metrics: { findings: 1, actionable: 1, falsePositives: 0 } });
+  });
+
+  it("reads the commit date when git is configured to show signatures", async () => {
+    const root = await approved(await feedbackFile({ paths: ["src/b.ts"], expiresOn: "2026-05-20" }));
+    git(root, "config", "log.showSignature", "true");
+    expect(await check(root)).toMatchObject({ feedback: { status: "loaded", evaluatedOn: "2026-05-20" } });
+  });
+
+  it("keeps workflow commands in a reason out of the summary", async () => {
+    const root = await approved(await feedbackFile({ paths: ["src/b.ts"], expiresOn: "2026-05-20", reason: "See ##[error]x." }));
+    const write = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    try {
+      for (const output of ["text", "json"] as const) await runFeedbackSummary({ command: "gate-feedback-summary", ref: "release/2.x", output }, root);
+      const [text, json] = write.mock.calls.map(([chunk]) => String(chunk));
+      expect(text).toContain("See ## [error]x.");
+      expect(json).not.toContain("##[");
+      expect(JSON.parse(json!).activeExceptions).toMatchObject([{ reason: "See ##[error]x." }]);
+    } finally {
+      write.mockRestore();
+    }
   });
 
   it("applies no exception from an invalid file and says so", async () => {

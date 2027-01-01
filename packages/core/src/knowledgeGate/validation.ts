@@ -30,10 +30,10 @@ export function add(issues: Issues, path: string, message: string): void {
   issues.push({ path, message });
 }
 
+/** The name of an unknown field is untrusted content, so the message leaves it out. */
 export function checkKeys(issues: Issues, value: Record<string, unknown>, allowed: readonly string[], path: string): void {
-  for (const key of Object.keys(value)) {
-    if (!allowed.includes(key)) add(issues, `${path}.${key}`, "Unknown field; the snapshot only allows documented fields.");
-  }
+  const unknown = Object.keys(value).filter((key) => !allowed.includes(key)).length;
+  if (unknown > 0) add(issues, path, `Unknown field (${unknown}); only these are allowed here: ${allowed.join(", ")}.`);
 }
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
