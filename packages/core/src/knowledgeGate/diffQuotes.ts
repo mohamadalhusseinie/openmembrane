@@ -1,5 +1,7 @@
 import type { ChangedFile } from "./ChangeSet";
 
+const normalize = (text: string): string => text.replace(/\s+/g, " ").trim();
+
 /** Shorter diff lines (braces, keywords) are too generic to identify quoted source. */
 const minQuotedLineLength = 8;
 
@@ -9,7 +11,10 @@ export function diffLineQuoteDetector(files: readonly ChangedFile[]): (text: str
 }
 
 export function lineQuoteDetector(contents: readonly string[]): (text: string) => boolean {
-  const lines = [...new Set(contents.map((content) => content.trim()))]
+  const lines = [...new Set(contents.map(normalize))]
     .filter((content) => content.length >= minQuotedLineLength);
-  return (text) => lines.some((content) => text.includes(content));
+  return (text) => {
+    const normalized = normalize(text);
+    return lines.some((content) => normalized.includes(content));
+  };
 }

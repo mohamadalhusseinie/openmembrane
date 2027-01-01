@@ -85,7 +85,9 @@ export function prepareAdvisoryReview(
     for (const [, , content] of entry.lines) sentLines.push(content);
     for (const [index, line] of lines.entries()) {
       const number = line.newLine ?? line.oldLine;
-      if (line.kind !== "context" && number !== undefined && entry.lines[index]?.[2] === line.content) citable.add(citationKey(file.path, line.kind, number));
+      // A marker already in the source is indistinguishable from redaction here, for the model and the reader.
+      const intact = entry.lines[index]?.[2] === line.content && !line.content.includes("[REDACTED:");
+      if (line.kind !== "context" && number !== undefined && intact) citable.add(citationKey(file.path, line.kind, number));
     }
   }
   return {

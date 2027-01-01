@@ -280,6 +280,19 @@ describe("advisory review data boundaries", () => {
     for (const code of ["first();", "last();"]) expect(sent).toContain(code);
   });
 
+  it("rejects citations of lines that already contained a redaction marker", async () => {
+    const reviewer = new MockInvariantReviewer(response([suggestion({ line: 1 })]));
+    const { result, records } = await review({ reviewer }, { files: [addedFile("src/refund.ts", ["[REDACTED:env_secret]"])] });
+    expect(result.findings).toHaveLength(0);
+    expect(records[0]?.discarded.invalidCitations).toBe(1);
+  });
+
+  it("withholds a rationale that repeats a source line with different spacing", async () => {
+    const reviewer = new MockInvariantReviewer(response([suggestion({ line: 1, rationale: "See return amount; here." })]));
+    const { records } = await review({ reviewer }, { files: [addedFile("src/refund.ts", ["return  amount;"])] });
+    expect(records[0]?.suggestions[0]?.rationale).toContain("withheld");
+  });
+
   it("withholds a rationale that quotes an optional-chaining expression", async () => {
     const reviewer = new MockInvariantReviewer(response([suggestion({ line: 1, rationale: "Uses order?.amount before checking the cap." })]));
     const { records } = await review({ reviewer }, { files: [addedFile("src/refund.ts", ["authorize(order?.amount ?? 0);"])] });
