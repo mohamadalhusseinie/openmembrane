@@ -264,9 +264,9 @@ Reading also stops as soon as one memory read times out. A stopped read records
 next refresh or publication retry reads the memories again. After a pull request
 check times out, the remaining checks wait for the next refresh.
 
-An accepted memory is taken out of local use and recorded as a proposal before the
-first GitHub request. If the daemon stops during publication, the memory stays
-unused until it is reviewed, and the next retry publishes it.
+An accepted memory is recorded as a proposal first and then saved locally as not in
+use, both before the first GitHub request. If the daemon stops at any point, the
+memory stays unused until it is reviewed, and the next retry publishes it.
 
 A push that reaches its time limit may already have been accepted by GitHub. The
 proposal stays `sync_failed` until a push is confirmed, even when its pull request

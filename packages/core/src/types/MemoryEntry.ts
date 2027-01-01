@@ -29,6 +29,22 @@ export interface MemoryEntry {
   supersededAt?: string;
 }
 
+/** Hands an accepted memory to a review. It runs before the memory is saved, which then happens without putting it in use. */
+export type StageMemory = (memory: MemoryEntry, replaces: string[]) => Promise<void>;
+
+/** Returns the accepted memory. With `stage`, the stored copy is never active, so an interruption cannot expose it unreviewed. */
+export async function saveAcceptedMemory(
+  store: { save(entry: MemoryEntry): Promise<MemoryEntry> },
+  memory: MemoryEntry,
+  replaces: string[],
+  stage: StageMemory | undefined,
+): Promise<MemoryEntry> {
+  if (stage === undefined) return store.save(memory);
+  await stage(memory, replaces);
+  await store.save({ ...memory, status: "superseded", supersededAt: memory.updatedAt });
+  return memory;
+}
+
 export function memoryEntryFromCandidate(candidate: MemoryCandidate, approvedAt: string): MemoryEntry {
   if (candidate.sensitivity === "secret") {
     throw new Error("Secret candidates cannot be converted to saved memory entries.");

@@ -308,6 +308,21 @@ describe("Project service operations", () => {
     await expect(handlers.getCollaborationStatus({})).resolves.toMatchObject({ proposals: { proposed: 2, syncFailed: 0 } });
   });
 
+  it.each(["automatic", "approved"])("keeps an %s memory proposed and out of use when the daemon stops before it is saved", async (kind) => {
+    const { context, handlers } = await createHandlers({ githubRunner: new GitHubModeRunner() });
+    await configureGitHubMode(handlers);
+    await context.pendingCandidateStore.save(candidate({ id: "cand_manual", projectId: "project-a", content: "Use standalone route components." }));
+    const save = vi.spyOn(context.memoryStore, "save").mockRejectedValue(new Error("stopped"));
+
+    await expect(kind === "approved"
+      ? handlers.approveMemoryCandidate({ candidateId: "cand_manual" })
+      : handlers.remember({ content: "Use PostgreSQL migrations for schema changes.", type: "coding_rule", confidence: "high" })).rejects.toThrow();
+
+    expect(save.mock.calls.map(([memory]) => memory.status)).toEqual(["superseded"]);
+    await expect(context.memoryStore.list("project-a")).resolves.toEqual([]);
+    await expect(context.collaborationStore.listProposals("project-a")).resolves.toMatchObject([{ state: "sync_failed" }]);
+  });
+
   it("publishes an automatically accepted GitHub proposal when its memory_saved audit write fails", async () => {
     const { context, handlers } = await createHandlers({ githubRunner: new GitHubModeRunner() });
     await configureGitHubMode(handlers);

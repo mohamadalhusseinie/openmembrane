@@ -2,7 +2,7 @@ import { resolve } from "node:path";
 import { rankMemories, annotateConflicts, SecretDetector, OpenMembraneError, mapPipelineResult, normalizeOpenMembraneError, type Confidence, type DiagnosticSeverity, type IngestionRequest, type IngestionResult, type MemoryCandidate, type MemoryScope, type MemorySearchOptions, type MemoryType, type SecretFinding } from "@openmembrane/core";
 import type { ExportTarget } from "@openmembrane/exporters";
 import { createId, nowIso } from "@openmembrane/shared";
-import type { CollaborationProposal, MemoryEntry } from "@openmembrane/core";
+import type { CollaborationProposal, MemoryEntry, StageMemory } from "@openmembrane/core";
 import type { PublishAcceptedMemoryResult } from "./collaboration/GitHubTeamService";
 import { githubTeamHost, parseRepositoryReference } from "./collaboration/GitHubTeamOnboarding";
 import type { ProjectState } from "./factory";
@@ -221,11 +221,10 @@ export function createProjectOperations(context: ProjectState) {
         request.metadata = input.metadata;
       }
       const ingestionService = input.extractionEnabled === false ? context.localIngestionService : context.ingestionService;
-      const result = await ingestionService.ingest(request, {
-        preserveExistingConflicts: await isGitHubTeamMode(context, request.projectId),
-      });
+      const staging = await githubStaging(context, request.projectId);
+      const result = await ingestionService.ingest(request, staging?.options);
       return withInferredRelationshipRefresh(context, request.projectId, () =>
-        publishAcceptedInGitHubMode(context, request.projectId, result));
+        publishAcceptedInGitHubMode(context, request.projectId, result, staging));
     },
 
     getProjectRules: async (input: GetProjectRulesInput) => {
@@ -591,11 +590,10 @@ export function createProjectOperations(context: ProjectState) {
         };
       });
 
-      const result = await context.pipeline.processStructured(projectId, candidates, {
-        preserveExistingConflicts: await isGitHubTeamMode(context, projectId),
-      });
+      const staging = await githubStaging(context, projectId);
+      const result = await context.pipeline.processStructured(projectId, candidates, staging?.options);
       return withInferredRelationshipRefresh(context, projectId, () =>
-        publishAcceptedInGitHubMode(context, projectId, mapPipelineResult({ ...result, redactions })));
+        publishAcceptedInGitHubMode(context, projectId, mapPipelineResult({ ...result, redactions }), staging));
     },
 
     reviewStaleMemories: async (input: ReviewStaleMemoriesInput) => {
@@ -627,16 +625,13 @@ async function publishAcceptedInGitHubMode(
   context: OpenMembraneMcpContext,
   projectId: string,
   result: IngestionResult,
+  staging: GitHubStaging | undefined,
 ): Promise<GitHubModeIngestionResult> {
-  if (!await isGitHubTeamMode(context, projectId) || result.saved.length === 0) return result;
+  if (staging === undefined || result.saved.length === 0) return result;
 
-  const accepted: StagedMemory[] = [];
-  for (const saved of result.saved) {
-    const memory = await context.memoryStore.findById(projectId, saved.id);
-    if (memory !== undefined) accepted.push(await stageForGitHub(context, projectId, memory, saved.replaces ?? []));
-  }
+  for (const { memory } of staging.accepted) await recordGitHubProposalStaging(context, projectId, memory.id);
   const proposals: Array<{ memoryId: string; state: string; nextAttemptAt?: string }> = [];
-  for (const { memory, removals, recorded } of accepted) {
+  for (const { memory, removals, recorded } of staging.accepted) {
     proposals.push(publicationSummary(memory.id, await context.githubTeamService.publishAcceptedMemory(memory, removals, recorded)));
   }
   return { ...result, savedCount: 0, saved: [], proposalCount: proposals.length, proposals };
@@ -647,38 +642,36 @@ async function approveCandidateInGitHubMode(
   projectId: string,
   candidateId: string,
 ): Promise<MemoryEntry | (MemoryEntry & PublishAcceptedMemoryResult)> {
-  const candidate = await context.pendingCandidateStore.findById(projectId, candidateId);
-  // Links resolved since detection must not reach the shared proposal's removal list.
-  const removals = candidate ? await context.approvalService.effectiveConflictIds(projectId, candidate) : [];
-  const memory = await context.approvalService.approve(projectId, candidateId, {
-    preserveExistingConflicts: await isGitHubTeamMode(context, projectId),
-  });
-  if (!await isGitHubTeamMode(context, projectId)) return memory;
-  if (candidate === undefined || memory.id !== candidate.id.replace(/^cand_/, "mem_")) return memory;
-  const { recorded } = await stageForGitHub(context, projectId, memory, removals);
-  return { ...memory, ...await context.githubTeamService.publishAcceptedMemory(memory, removals, recorded) };
+  const staging = await githubStaging(context, projectId);
+  const memory = await context.approvalService.approve(projectId, candidateId, staging?.options);
+  // A duplicate of an active memory is not staged.
+  const staged = staging?.accepted[0];
+  if (staged === undefined) return memory;
+  await recordGitHubProposalStaging(context, projectId, memory.id);
+  return { ...memory, ...await context.githubTeamService.publishAcceptedMemory(memory, staged.removals, staged.recorded) };
 }
 
-interface StagedMemory {
-  memory: MemoryEntry;
-  removals: string[];
-  recorded: boolean;
+interface GitHubStaging {
+  options: { preserveExistingConflicts: true; stage: StageMemory };
+  accepted: Array<{ memory: MemoryEntry; removals: string[]; recorded: boolean }>;
 }
 
 /**
- * Takes an accepted memory out of use before any GitHub request, so that a daemon stopped during publication
- * neither keeps it in use without a review nor forgets to propose it.
+ * Records the proposal of every accepted memory before the memory is saved and before any GitHub request, so that a
+ * daemon stopped at any point neither puts it in use without a review nor forgets to propose it.
  */
-async function stageForGitHub(
-  context: OpenMembraneMcpContext,
-  projectId: string,
-  memory: MemoryEntry,
-  removals: string[],
-): Promise<StagedMemory> {
-  const recorded = await context.githubTeamService.recordAcceptedMemory(memory, removals);
-  await context.memoryStore.supersede(projectId, memory.id);
-  await recordGitHubProposalStaging(context, projectId, memory.id);
-  return { memory, removals, recorded };
+async function githubStaging(context: OpenMembraneMcpContext, projectId: string): Promise<GitHubStaging | undefined> {
+  if (!await isGitHubTeamMode(context, projectId)) return undefined;
+  const accepted: GitHubStaging["accepted"] = [];
+  return {
+    accepted,
+    options: {
+      preserveExistingConflicts: true,
+      stage: async (memory, removals) => {
+        accepted.push({ memory, removals, recorded: await context.githubTeamService.recordAcceptedMemory(memory, removals) });
+      },
+    },
+  };
 }
 
 async function recordGitHubProposalStaging(
