@@ -1,4 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -6,6 +8,9 @@ import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { checkPr, formatCheckPrText } from "../../../apps/mcp-server/src/cli/checkPr";
 import type { CheckPrReport } from "../../../apps/mcp-server/src/cli/checkPr";
+import type { ReviewerFactory } from "../../../apps/mcp-server/src/cli/modelReview";
+import { MockInvariantReviewer } from "@openmembrane/core";
+import type { InvariantReviewer } from "@openmembrane/core";
 import { GateSourceError } from "../../../apps/mcp-server/src/cli/gate";
 import type { CheckPrCommand } from "../../../apps/mcp-server/src/cli/parseArgs";
 
@@ -230,6 +235,124 @@ describe("check-pr size limits", () => {
 
     expect(await checkFile(join(root, "big.diff"))).toMatchObject({ schemaVersion: 1, ...oversizedDiff });
     expect(await checkFile(diffFixture("compliant"), join(root, "big.json"))).toMatchObject(oversizedSnapshot);
+  });
+});
+
+describe("check-pr model review", () => {
+  const review = { provider: "openai", model: "test-model", includeConfidentialRules: false } as const;
+  const suggestion = (path: string, line: number): string => JSON.stringify({
+    ruleId: "rule_standalone", ruleRevision: 1,
+    suggestions: [{ path, side: "added", line, rationale: "This page is declared in a module.", confidence: "high" }],
+  });
+  const reviewable = async (): Promise<string> => {
+    const root = await repository();
+    await commit(root, { "src/app/page.ts": "export const page = 1;\n" });
+    return root;
+  };
+  const checkWith = (root: string, reviewer: InvariantReviewer | undefined): Promise<CheckPrReport> =>
+    checkPr({ command: "check-pr", base: "release/2.x", review, output: "json" }, root, async () => reviewer);
+
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("never creates a reviewer without the opt-in, even with provider keys set", async () => {
+    for (const name of ["OPENMEMBRANE_REVIEW_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"]) vi.stubEnv(name, "key");
+    const factory = vi.fn<ReviewerFactory>();
+
+    const report = await checkPr({ command: "check-pr", base: "release/2.x", output: "json" }, await reviewable(), factory);
+
+    expect(factory).not.toHaveBeenCalled();
+    expect(report.status).toBe("advisory_incomplete");
+    expect(report).not.toHaveProperty("modelReview");
+  });
+
+  it("reports suggestions with citations as advisory findings that never fail the check", async () => {
+    const report = await checkWith(await reviewable(), new MockInvariantReviewer(suggestion("src/app/page.ts", 1)));
+
+    expect(report).toMatchObject({
+      status: "advisory", exitCode: 0,
+      modelReview: {
+        provider: "openai", model: "test-model", available: true,
+        reviews: [{ ruleId: "rule_standalone", ruleRevision: 1, suggestions: [{ citation: { path: "src/app/page.ts", side: "added", line: 1 } }] }],
+      },
+    });
+    const text = formatCheckPrText(report);
+    expect(text).toContain("Model review (openai, test-model): 1 unverified suggestion(s) for 1 rule(s)");
+    expect(text).toContain("[warning] rule_standalone revision 1 (advisory) at src/app/page.ts:1");
+  });
+
+  it("keeps the deterministic verdict when the model disagrees, fails or is unavailable", async () => {
+    const root = await reviewable();
+    await commit(root, { "src/b.ts": "console.log(1);\n" });
+    const reviewers = [
+      new MockInvariantReviewer(suggestion("src/missing.ts", 1)),
+      new MockInvariantReviewer(() => { throw new Error("private provider text"); }),
+      undefined,
+    ];
+    for (const reviewer of reviewers) {
+      const report = await checkWith(root, reviewer);
+      expect(report).toMatchObject({ status: "violation", exitCode: 7, modelReview: { reviews: [{ suggestions: [] }] } });
+      expect(JSON.stringify(report) + formatCheckPrText(report)).not.toContain("private provider text");
+    }
+  });
+
+  it("sends only the rule and its redacted diff to the chosen endpoint, and only with the review key", async () => {
+    const root = await reviewable();
+    const token = `ghp_${"a1B2".repeat(9)}`;
+    await commit(root, { "src/app/page.ts": `export const token = "${token}";\nexport const page = 2;\n`, "src/other.ts": "export const unrelated = 1;\n" });
+    const received: { authorization: string | undefined; body: string }[] = [];
+    const server = createServer((request, response) => {
+      let body = "";
+      request.on("data", (chunk: Buffer) => { body += chunk.toString(); });
+      request.on("end", () => {
+        received.push({ authorization: request.headers.authorization, body });
+        response.setHeader("content-type", "application/json");
+        response.end(JSON.stringify({ choices: [{ message: { content: suggestion("src/app/page.ts", 2) } }] }));
+      });
+    });
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    try {
+      const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
+      const run = (): Promise<CheckPrReport> => check(root, { review: { ...review, baseUrl } });
+      vi.stubEnv("OPENAI_API_KEY", "extraction-key");
+      vi.stubEnv("OPENMEMBRANE_REVIEW_API_KEY", "");
+
+      const withoutKey = await run();
+      expect(withoutKey).toMatchObject({ exitCode: 0, status: "advisory_incomplete", modelReview: { available: false } });
+      expect(formatCheckPrText(withoutKey)).toContain("OPENMEMBRANE_REVIEW_API_KEY is not set");
+      expect(received).toEqual([]);
+
+      vi.stubEnv("OPENMEMBRANE_REVIEW_API_KEY", "review-key");
+      expect(await run()).toMatchObject({ exitCode: 0, status: "advisory", modelReview: { available: true } });
+      expect(received).toHaveLength(1);
+      expect(received[0]?.authorization).toBe("Bearer review-key");
+      expect(received[0]?.body).toContain("Prefer standalone components.");
+      expect(received[0]?.body).toContain("export const page = 2;");
+      for (const absent of [token, "unrelated", "console.log", "mem_"]) expect(received[0]?.body).not.toContain(absent);
+    } finally {
+      await new Promise((done) => server.close(done));
+    }
+  });
+
+  it("sends confidential rules only when that is requested separately", async () => {
+    const root = await temporaryDirectory();
+    const snapshot = JSON.parse(await readFile(snapshotFixture, "utf8")) as { rules: { id: string; content: string }[] };
+    for (const rule of snapshot.rules) if (rule.id === "rule_standalone") rule.content = "Customer contracts must not be shown on app pages.";
+    await writeFile(join(root, "gate.json"), JSON.stringify(snapshot));
+    await writeFile(join(root, "change.diff"), [
+      "diff --git a/src/app/page.ts b/src/app/page.ts", "new file mode 100644", "index 0000000..1111111",
+      "--- /dev/null", "+++ b/src/app/page.ts", "@@ -0,0 +1 @@", "+export const page = 1;", "",
+    ].join("\n"));
+    const run = async (includeConfidentialRules: boolean): Promise<number> => {
+      const reviewer = new MockInvariantReviewer(suggestion("src/app/page.ts", 1));
+      await checkPr({
+        command: "check-pr", diff: join(root, "change.diff"), snapshot: join(root, "gate.json"),
+        review: { ...review, includeConfidentialRules }, output: "json",
+      }, root, async () => reviewer);
+      return reviewer.requests.length;
+    };
+
+    expect(await run(false)).toBe(0);
+    expect(await run(true)).toBe(1);
   });
 });
 

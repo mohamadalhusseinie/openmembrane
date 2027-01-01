@@ -122,7 +122,7 @@ file paths, and changed line numbers, and use the approved rule text as
 rationale; they never quote changed source lines.
 
 `openmembrane check-pr` runs this evaluation on local git revisions or a saved
-diff and never calls a model. It treats the change as untrusted data: it runs no code from it, disables
+diff. It calls a model only when `--review-with` is passed for that run. It treats the change as untrusted data: it runs no code from it, disables
 external diff and text-conversion programs, and reads the rules from the base
 revision so that a change cannot weaken the rules that judge it. Error messages
 never include diff content, and the text report replaces control characters in
@@ -168,15 +168,14 @@ The secondary CLI/daemon ingestion path uses an external LLM when a provider is 
 
 ### Advisory model review
 
-The knowledge gate's optional model review is off by default and currently
-available only as an internal API; no CLI command or setting enables it. The
-`check-pr` opt-in is still outstanding under
-[#131](https://github.com/mohamadalhusseinie/openmembrane/issues/131). It needs
-its own explicit opt-in, reviewer, and API key. A configured extraction provider
-does not enable it. When enabled, approved advisory rule text and redacted diffs
+The knowledge gate's optional model review is off by default. Only
+`openmembrane check-pr --review-with <provider> --review-model <model>` enables
+it, for that one run, and it reads its own key from
+`OPENMEMBRANE_REVIEW_API_KEY`. A configured extraction provider or its key does
+not enable it. The destination must use HTTPS unless it is on this machine. When enabled, approved advisory rule text and redacted diffs
 of the files it applies to leave the machine. Credential-bearing rules and files
-with a sensitive file or folder name are never sent, and confidential rules are excluded by
-default. Redaction is pattern-based and cannot recognize every secret. Prompts,
+with a sensitive file or folder name are never sent, and confidential rules are excluded
+unless `--review-include-confidential` is passed. Redaction is pattern-based and cannot recognize every secret. Prompts,
 raw responses, and provider error text are not stored, and suggestions cannot
 affect enforcement. See
 [Knowledge Gate](knowledge-gate.md#advisory-model-review) for the exact data
