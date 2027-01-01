@@ -1445,6 +1445,8 @@ export class GitHubTeamService {
     };
     const present = new Set(await readdir(join(config.checkoutPath, ".openmembrane", "memories")));
     const listed = await this.listedOnBranch(config);
+    // What an unreadable manifest listed is unknown, so a reviewer must not have touched it.
+    if (listed === undefined) await assertOwnChange(manifestFilePath);
     let mergeBase: string | undefined;
     const atMergeBase = async (path: string): Promise<string | undefined> => {
       mergeBase ??= parseCommit(await this.github.mergeBase(config.checkoutPath, `origin/${config.repository.defaultBranch}`, "HEAD"));

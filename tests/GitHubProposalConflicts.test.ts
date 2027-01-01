@@ -465,7 +465,7 @@ describe("conflicts between open memory pull requests", () => {
     expect(team.read(secondBranch, manifest).memories).toHaveLength(2);
   }, 120_000);
 
-  it.each(["changed", "enlarged", "deleted", "unlisted"] as const)("does not overwrite another memory that a reviewer %s", async (change) => {
+  it.each(["changed", "enlarged", "deleted", "unlisted", "unlisted in an unreadable manifest"] as const)("does not overwrite another memory that a reviewer %s", async (change) => {
     const team = await setUp();
     await team.service.publishAcceptedMemory(memory("mem_1", "Use signals."));
     team.squashMerge(1);
@@ -478,6 +478,7 @@ describe("conflicts between open memory pull requests", () => {
       enlarged: { [firstFile]: JSON.stringify(team.read(secondBranch, firstFile)) + " ".repeat(1024 * 1024) },
       deleted: { [firstFile]: undefined, ...unlisted },
       unlisted,
+      "unlisted in an unreadable manifest": { [manifest]: unlisted[manifest] + " ".repeat(1024 * 1024) },
     }[change]);
 
     await expect(team.service.updateProposal(memory("mem_2", "Use stores."), memory("mem_2", "Use one store.")))

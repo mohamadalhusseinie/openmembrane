@@ -62,8 +62,8 @@ class ExpectedCommandRunner {
         (command.args[3]?.endsWith(":.openmembrane/manifest.json") || command.args[3]?.endsWith(":.openmembrane/project.json"))) {
         return { exitCode: 1, stdout: "", stderr: "path does not exist" };
       }
-      // By default, an open proposal already contains the default branch, and nothing is left to clean up.
-      if (command.executable === "git" && ["clean", "read-tree", "update-ref", "merge-base"].includes(command.args[2] ?? "")) return success();
+      // By default, an open proposal already contains the default branch, has no changes by reviewers, and nothing is left to clean up.
+      if (command.executable === "git" && ["clean", "read-tree", "update-ref", "merge-base", "log"].includes(command.args[2] ?? "")) return success();
       throw new Error(`Unexpected command: ${command.executable} ${command.args.join(" ")}`);
     }
     return result;
