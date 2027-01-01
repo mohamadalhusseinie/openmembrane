@@ -451,7 +451,7 @@ function addPublicationCommands(
   }
   runner.respond("git", ["-C", checkoutPath, "checkout", "--force", "-B", branch, input.startPoint ?? "origin/main"], success());
   runner.respond("git", ["-C", checkoutPath, "add", "--", ".openmembrane"], success());
-  runner.respond("git", ["-C", checkoutPath, "commit", "-m", input.commitMessage], success());
+  runner.respond("git", ["-C", checkoutPath, "commit", "--allow-empty", "-m", input.commitMessage], success());
   runner.respond("git", ["-C", checkoutPath, "rev-parse", "HEAD"], proposalCommit());
   runner.respond("git", ["-C", checkoutPath, "push", "origin", `HEAD:refs/heads/${branch}`], success());
   if (input.pr === "create") {
@@ -1383,7 +1383,7 @@ describe("GitHubTeamService proposal publication", () => {
     runner.respond("git", ["-C", checkoutPath, "fetch", "origin", "refs/heads/openmembrane/memory/mem_1:refs/remotes/origin/openmembrane/memory/mem_1"], success());
     runner.respond("git", ["-C", checkoutPath, "checkout", "--force", "-B", "openmembrane/memory/mem_1", "origin/openmembrane/memory/mem_1"], success());
     runner.respond("git", ["-C", checkoutPath, "add", "--", ".openmembrane"], success());
-    runner.respond("git", ["-C", checkoutPath, "commit", "-m", "memory: update mem_1"], success());
+    runner.respond("git", ["-C", checkoutPath, "commit", "--allow-empty", "-m", "memory: update mem_1"], success());
     runner.respond("git", ["-C", checkoutPath, "rev-parse", "HEAD"], proposalCommit());
     runner.respond("git", ["-C", checkoutPath, "push", "origin", "HEAD:refs/heads/openmembrane/memory/mem_1"], success());
     runner.respond(
@@ -1466,7 +1466,7 @@ describe("GitHubTeamService proposal publication", () => {
     );
     runner.respond("git", ["-C", githubProjectConfig(storageDir).checkoutPath, "checkout", "--force", "-B", "openmembrane/memory/mem_1", "origin/openmembrane/memory/mem_1"], success());
     runner.respondSequence("git", ["-C", githubProjectConfig(storageDir).checkoutPath, "add", "--", ".openmembrane"], [success(), success()]);
-    runner.respond("git", ["-C", githubProjectConfig(storageDir).checkoutPath, "commit", "-m", "memory: update mem_1"], success());
+    runner.respond("git", ["-C", githubProjectConfig(storageDir).checkoutPath, "commit", "--allow-empty", "-m", "memory: update mem_1"], success());
     runner.respondSequence("git", ["-C", githubProjectConfig(storageDir).checkoutPath, "rev-parse", "HEAD"], [proposalCommit(), proposalCommit()]);
     runner.respondSequence(
       "git",

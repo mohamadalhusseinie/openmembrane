@@ -410,6 +410,22 @@ describe("recovery of interrupted publications in a real repository", () => {
     expect(team.changedFiles(secondBranch)).toEqual([manifest, secondFile]);
   }, 120_000);
 
+  it("finishes a proposal whose push succeeded without an answer", async () => {
+    const team = await setUp();
+    await team.service.publishAcceptedMemory(memory("mem_1", "Use signals."));
+    team.squashMerge(1);
+    await team.retrieve();
+    team.state.losePushAnswers = 1;
+    await expect(team.service.publishAcceptedMemory(memory("mem_2", "Use stores."))).resolves.toMatchObject({ kind: "retry_scheduled" });
+
+    team.state.now += 24 * 60 * 60_000;
+    await team.retrieve();
+
+    await expect(team.collaborationStore.getProposal("project-a", "mem_2")).resolves.toMatchObject({ state: "proposed" });
+    expect(team.pullRequests[1]).toEqual({ branch: secondBranch });
+    expect(team.changedFiles(secondBranch)).toEqual([manifest, secondFile]);
+  }, 120_000);
+
   it.each(["failPushes", "losePushAnswers"] as const)("initializes an empty repository after a first push with %s", async (problem) => {
     const team = await setUp({ empty: true });
     team.state[problem] = 1;

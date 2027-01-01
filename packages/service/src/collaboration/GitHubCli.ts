@@ -229,8 +229,9 @@ export class GitHubCli {
     return this.runCheckoutGit(checkoutPath, ["add", "--", ".openmembrane"], { recordFileTypes: true });
   }
 
+  /** Also commits without changes: a retry may find its files already on the branch, if only the answer to the push was lost. */
   commit(checkoutPath: string, message: string): Promise<CommandResult> {
-    return this.runCheckoutGit(checkoutPath, ["commit", "-m", message]);
+    return this.runCheckoutGit(checkoutPath, ["commit", "--allow-empty", "-m", message]);
   }
 
   pushBranch(checkoutPath: string, branch: string): Promise<CommandResult> {
