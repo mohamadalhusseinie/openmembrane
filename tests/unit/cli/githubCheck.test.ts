@@ -1,3 +1,5 @@
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { checkPr, runCheckPr } from "../../../apps/mcp-server/src/cli/checkPr";
@@ -15,9 +17,9 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function violating(): Promise<CheckPrReport> {
+async function violating(snapshot = join(fixtures, "evaluation.json")): Promise<CheckPrReport> {
   const report = await checkPr({
-    command: "check-pr", diff: join(fixtures, "diffs", "violating.diff"), snapshot: join(fixtures, "evaluation.json"), output: "json",
+    command: "check-pr", diff: join(fixtures, "diffs", "violating.diff"), snapshot, output: "json",
   }, process.cwd());
   return {
     ...report,
@@ -127,6 +129,24 @@ describe("GitHub check content", () => {
     expect(run.output.annotations).toEqual([]);
     expect(run.output.summary).toContain("finding_secret");
     expect(run.output.summary).toContain("finding_command");
+  });
+
+  it("does not publish a credential that an invalid snapshot contains", async () => {
+    const secret = "ghp_" + "a1B2".repeat(9);
+    const directory = await mkdtemp(join(tmpdir(), "openmembrane-check-"));
+    try {
+      const snapshot = join(directory, "gate.json");
+      const valid = JSON.parse(await readFile(join(fixtures, "evaluation.json"), "utf8")) as Record<string, unknown>;
+      await writeFile(snapshot, JSON.stringify({ ...valid, [secret]: true }));
+      const report = await violating(snapshot);
+
+      expect(JSON.stringify(report.baseline)).toContain(secret);
+      const run = JSON.stringify(createCheckRun(report, "advisory"));
+      expect(run).toContain("baseline_invalid");
+      expect(run).not.toContain(secret);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 
   it.each(["````", "`".repeat(70_000)])("does not let text from the change leave the code block", async (ticks) => {

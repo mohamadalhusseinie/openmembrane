@@ -341,7 +341,10 @@ exactly what is and is not sent.
 
 `check-pr --github-check <mode>` publishes the result on the pull request as one
 check named **OpenMembrane knowledge check**. It is opt-in, works on GitHub.com
-only, and is meant for GitHub Actions. Add this workflow to the default branch:
+only, and is meant for GitHub Actions. Add this workflow to the default branch.
+In a **public** repository, GitHub's [default event policy](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target#default-policy-for-pull_request_target)
+blocks `pull_request_target`, so the workflow never runs until an administrator
+allows the event in the Actions policies.
 
 ```yaml
 name: Knowledge check
@@ -396,8 +399,9 @@ should require; the published check is the readable report.
   the same as long as rule revision, location, and evidence do.
 - **What is sent to GitHub.** Only what the text report contains: file paths, line numbers,
   and approved rule text, never changed source lines. Confidential memories
-  cannot be in the snapshot. In the check and the text report, a file name that
-  looks like a credential is hidden. `--output json` shows file names as they are. Anyone who can read the repository can read the
+  cannot be in the snapshot. In the check and the text report, a file name or a
+  message about an invalid snapshot that looks like it contains a credential is
+  hidden. `--output json` shows them as they are. Anyone who can read the repository can read the
   check.
 - **Reruns.** A rerun with the same result adds nothing. A different result is
   published as a new run of the same name, and GitHub shows the newest. New
@@ -422,7 +426,9 @@ a checkout of the head, an install or build step for it, or other secrets to thi
 2. Run `--github-check advisory` for a while. Nothing is blocked.
 3. Mark rules that proved right as `--enforceable` and switch to
    `--github-check required`.
-4. Only then require the job **knowledge-check** on the branch, together with
+4. Confirm that the job ran on a real pull request, including one from a fork if you
+   accept those. A required job that never runs blocks every merge.
+5. Only then require the job **knowledge-check** on the branch, together with
    "Require branches to be up to date before merging". Without the latter, a
    result from before a rule was approved still counts.
 
@@ -435,6 +441,10 @@ it](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-reques
 - The rules come from the base commit that the event names, and a rerun keeps
   it. After the base branch gets new rules, update the pull request's branch to
   check against them.
+- "Require branches to be up to date" does not notice one case: a pull request
+  that already contains the commit with the new rules, for example because it is stacked on
+  the pull request that added them. It stays up to date with its old result.
+  Close and reopen it to check it against the new base.
 - A pull request can add a workflow with a job of the same name that always passes, and
   anyone with write access can publish a check of this name. Review changes under
   `.github/workflows/`; the check guards against mistakes, not against your own

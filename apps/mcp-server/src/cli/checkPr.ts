@@ -257,8 +257,8 @@ export function formatCheckPrText(report: CheckPrReport): string {
   lines.push(`Snapshot: ${String(baseline.source)} (${String(baseline.status)})`);
   if (evaluation.reason) {
     lines.push(`Reason: ${evaluation.reason}`);
-    if (evaluation.reason === "baseline_invalid") lines.push(`Details: ${String(baseline.message)}`);
-    lines.push(...listed(evaluation.issues ?? [], (issue: ChangeSetIssue) => [`Issue: ${shownPath(issue.path)}: ${shownPath(issue.message)}`]));
+    if (evaluation.reason === "baseline_invalid") lines.push(`Details: ${withoutSecret(String(baseline.message))}`);
+    lines.push(...listed(evaluation.issues ?? [], (issue: ChangeSetIssue) => [`Issue: ${withoutSecret(issue.path)}: ${withoutSecret(issue.message)}`]));
     return lines.map(printable).join("\n");
   }
   lines.push(`Checked: ${evaluation.files.length} changed file(s), ${evaluation.rules.length} active rule(s)`);
@@ -272,7 +272,7 @@ export function formatCheckPrText(report: CheckPrReport): string {
   if (incomplete.length > 0) {
     lines.push("", `Not fully evaluated (${incomplete.length}):`, ...listed(incomplete, (rule) => {
       const paths = rule.unevaluatedPaths ?? [];
-      const shown = paths.slice(0, 5).map(shownPath).join(", ") + (paths.length > 5 ? `, and ${paths.length - 5} more` : "");
+      const shown = paths.slice(0, 5).map(withoutSecret).join(", ") + (paths.length > 5 ? `, and ${paths.length - 5} more` : "");
       return [`- ${rule.ruleId} revision ${rule.ruleRevision} (${rule.level}): ${rule.reason ?? "some files were not evaluated"}${shown ? ` [${shown}]` : ""}`];
     }));
   }
@@ -287,7 +287,7 @@ function describeModelReview({ provider, model, available, reviews }: CheckPrMod
 
 function describeFinding(finding: KnowledgeGateFinding): string[] {
   const { location } = finding;
-  const where = location.kind === "line" ? `${shownPath(location.path)}:${location.line}` : location.kind === "file" ? shownPath(location.path) : "whole change";
+  const where = location.kind === "line" ? `${withoutSecret(location.path)}:${location.line}` : location.kind === "file" ? withoutSecret(location.path) : "whole change";
   return [
     `- [${finding.severity}] ${finding.ruleId} revision ${finding.ruleRevision} (${finding.level}) at ${where}`,
     `  Rule: ${finding.rationale}`,
@@ -302,9 +302,12 @@ function listed<T>(items: readonly T[], describe: (item: T) => string[]): string
   return items.length > maxListedItems ? [...lines, `... and ${items.length - maxListedItems} more; use --output json for the full list.`] : lines;
 }
 
-/** File names come from the change, and the report may end up in a log or a check that others can read. */
-function shownPath(path: string): string {
-  return hasSecret(path) ? "[hidden: looks like a credential]" : path;
+/**
+ * For file names and for messages that quote the input: the report may end up in a log or a check that others can
+ * read.
+ */
+function withoutSecret(text: string): string {
+  return hasSecret(text) ? "[hidden: looks like a credential]" : text;
 }
 
 export function hasSecret(text: string): boolean {
