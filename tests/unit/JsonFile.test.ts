@@ -24,3 +24,18 @@ it("keeps the previous content when a write stops in the middle", async () => {
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
+
+it.skipIf(process.platform === "win32")("keeps the permissions of a replaced file and creates a private one", async () => {
+  const dir = await fs.mkdtemp(join(tmpdir(), "openmembrane-json-file-"));
+  const modeOf = async (path: string) => (await fs.stat(path)).mode & 0o777;
+  try {
+    const path = join(dir, "record.json");
+    await writeJsonObject(path, { content: "Use signals." });
+    expect(await modeOf(path)).toBe(0o600);
+    await fs.chmod(path, 0o640);
+    await writeJsonObject(path, { content: "Use stores." });
+    expect(await modeOf(path)).toBe(0o640);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});

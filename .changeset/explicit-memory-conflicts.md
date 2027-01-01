@@ -8,4 +8,4 @@ Saving or approving a memory no longer retires a contradicted one by itself. Bef
 
 Secrets in rejection and superseding reasons are redacted before they reach the audit log. Stored files are replaced in one step, so an interrupted write no longer damages or loses a memory.
 
-In GitHub Team mode, editing or superseding a memory no longer overwrites a version that a teammate merged in the meantime.
+In GitHub Team mode, editing or superseding a memory no longer overwrites a version that a teammate merged in the meantime, and editing a memory no longer brings it back after the team removed it.

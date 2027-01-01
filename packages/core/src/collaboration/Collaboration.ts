@@ -100,6 +100,8 @@ export interface CollaborationProposal {
   skippedRemovalIds?: string[];
   /** Content hashes of the versions that an edit was based on. Another shared version is not overwritten. */
   baseHashes?: string[];
+  /** The edited memory came from the default branch. If it is missing there now, the team removed it. */
+  baseShared?: boolean;
   state: ProposalState;
   review?: CollaborationReview;
   retry: ProposalRetryState;

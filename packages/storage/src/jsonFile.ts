@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { OpenMembraneError } from "@openmembrane/core";
@@ -50,15 +50,27 @@ export async function writeJsonObject<T>(filePath: string, data: T): Promise<voi
   await writeAtomically(filePath, data);
 }
 
-/** An interrupted write leaves the previous file intact. */
+/** An interrupted write leaves the previous file intact. A replaced file keeps its permissions, and a new one is private. */
 async function writeAtomically(filePath: string, value: unknown): Promise<void> {
   await mkdir(dirname(filePath), { recursive: true });
   const temporary = `${filePath}.${randomUUID()}.tmp`;
   try {
-    await writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`, "utf8");
+    await writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+    const mode = await currentMode(filePath);
+    if (mode !== undefined && mode !== 0o600) await chmod(temporary, mode);
     await replace(temporary, filePath);
   } finally {
     await rm(temporary, { force: true });
+  }
+}
+
+async function currentMode(filePath: string): Promise<number | undefined> {
+  if (process.platform === "win32") return undefined;
+  try {
+    return (await stat(filePath)).mode & 0o777;
+  } catch (error) {
+    if (isNotFoundError(error)) return undefined;
+    throw error;
   }
 }
 
