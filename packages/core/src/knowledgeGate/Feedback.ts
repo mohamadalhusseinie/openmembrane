@@ -282,19 +282,40 @@ export function findWaiver(
   if (location.kind === "change_set") return undefined;
   const affected = location.kind === "file" && renamedFrom !== undefined ? [location.path, renamedFrom] : [location.path];
   return exceptions.find((entry) => entry.kind === "exception" && entry.ruleId === finding.ruleId
-    && entry.ruleRevision === finding.ruleRevision 
+    && entry.ruleRevision === finding.ruleRevision
     && affected.every((path) => (entry.paths ?? []).some((pattern) => matchesPathPattern(path, pattern))));
 }
 
 /** A wrong finding or rule is corrected by a person through the normal reviewed path; nothing here runs by itself. */
 export function proposeRuleCorrection(entry: KnowledgeFeedbackEntry, rule: KnowledgeGateRule): string[] {
   if ((entry.kind !== "false_positive" && entry.kind !== "knowledge_correction") || rule.status !== "active") return [];
+  const level = rule.level === "enforceable" ? " --enforceable" : "";
   return [
-    `Narrow or reword the rule: update memory ${rule.sourceMemoryId} if its content is wrong, then run "openmembrane gate approve ${rule.sourceMemoryId} --preview" with the corrected --paths and assertion options.`,
-    `Replace the rule: approve the corrected memory as a new rule, then run "openmembrane gate supersede ${rule.id} --replacement-id <ruleId> --preview".`,
+    `Narrow or reword the rule: update memory ${rule.sourceMemoryId} if its content is wrong, then run "openmembrane gate approve ${rule.sourceMemoryId}${level} --preview" with the corrected --paths and assertion options. Repeat every option the rule should keep; omitted ones are reset.`,
+    `Replace the rule: approve the corrected memory as a new rule${level && ` with${level}`}, then run "openmembrane gate supersede ${rule.id} --replacement-id <ruleId> --preview".`,
     `Retire the rule: run "openmembrane gate revoke ${rule.id} --reason <text> --preview".`,
     "Rerun the chosen command without --preview and merge the snapshot change through a reviewed pull request. Until then the rule applies unchanged."
   ];
+}
+
+/**
+ * Active verdicts, one per finding and head revision. Parallel branches can each add one, which the recording command
+ * cannot see; if they contradict each other, neither counts until one is withdrawn.
+ */
+export function settledVerdicts(entries: readonly KnowledgeFeedbackEntry[]): { verdicts: KnowledgeFeedbackEntry[]; conflicting: KnowledgeFeedbackEntry[] } {
+  const byFinding = new Map<string, KnowledgeFeedbackEntry[]>();
+  for (const entry of entries) {
+    if (entry.withdrawn || !isVerdict(entry.kind)) continue;
+    const key = `${entry.headRevision ?? ""} ${entry.findingId ?? ""}`;
+    byFinding.set(key, [...byFinding.get(key) ?? [], entry]);
+  }
+  const groups = [...byFinding.values()];
+  const agree = (group: readonly KnowledgeFeedbackEntry[]) => group.every((entry) =>
+    entry.kind === group[0]!.kind && entry.ruleId === group[0]!.ruleId && entry.ruleRevision === group[0]!.ruleRevision);
+  return {
+    verdicts: groups.filter(agree).map((group) => group[0]!),
+    conflicting: groups.filter((group) => !agree(group)).flat(),
+  };
 }
 
 /** Counts only entries about the rule's current revision, because earlier ones judge a rule that no longer exists. */
@@ -317,6 +338,8 @@ export interface KnowledgeFeedbackSummary {
   exceptions: Record<KnowledgeExceptionState, number>;
   activeExceptions: { feedbackId: string; ruleId: string; paths: string[]; recordedAt: string; expiresOn: string; reason: string }[];
   knowledgeCorrections: number;
+  /** Contradictory verdicts about one finding; not counted until all but one are withdrawn. */
+  conflictingVerdicts: { feedbackId: string; kind: KnowledgeFeedbackKind; findingId: string; headRevision: string }[];
   withdrawn: number;
   /** False positives and corrections whose rule was not revised since. */
   openProposals: { feedbackId: string; kind: KnowledgeFeedbackKind; ruleId: string; ruleRevision: number; reason: string }[];
@@ -326,7 +349,8 @@ export interface KnowledgeFeedbackSummary {
 export function summarizeKnowledgeFeedback(
   feedback: KnowledgeFeedback, rules: readonly KnowledgeGateRule[], on: string
 ): KnowledgeFeedbackSummary {
-  const current = feedback.entries.filter((entry) => !entry.withdrawn);
+  const { verdicts, conflicting } = settledVerdicts(feedback.entries);
+  const current = feedback.entries.filter((entry) => !entry.withdrawn && (!isVerdict(entry.kind) || verdicts.includes(entry)));
   const count = (entries: readonly KnowledgeFeedbackEntry[], kind: KnowledgeFeedbackKind) => entries.filter((entry) => entry.kind === kind).length;
   const isActive = (entry: KnowledgeFeedbackEntry) => entry.kind === "exception" && knowledgeExceptionState(entry, rules, on) === "active";
   const exceptions: Record<KnowledgeExceptionState, number> = { active: 0, expired: 0, rule_changed: 0, withdrawn: 0 };
@@ -342,7 +366,8 @@ export function summarizeKnowledgeFeedback(
     activeExceptions: current.filter(isActive).map(({ id, ruleId, paths = [], recordedAt, expiresOn = "", reason }) =>
       ({ feedbackId: id, ruleId, paths, recordedAt, expiresOn, reason })),
     knowledgeCorrections: count(current, "knowledge_correction"),
-    withdrawn: feedback.entries.length - current.length,
+    conflictingVerdicts: conflicting.map(({ id, kind, findingId = "", headRevision = "" }) => ({ feedbackId: id, kind, findingId, headRevision })),
+    withdrawn: feedback.entries.filter((entry) => entry.withdrawn).length,
     openProposals: current
       .filter((entry) => (entry.kind === "false_positive" || entry.kind === "knowledge_correction")
         && rules.some((rule) => rule.id === entry.ruleId && rule.status === "active" && rule.revision === entry.ruleRevision))

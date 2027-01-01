@@ -12,9 +12,9 @@ export function printable(line: string): string {
 }
 
 export function formatSafely(value: unknown, format: OutputFormat): string {
-  const text = formatResult(value, format);
-  if (format === "text") return text.split("\n").map(printable).join("\n");
+  // Each value is cleaned before rendering, so none can start a line of its own.
+  if (format === "text") return formatResult(JSON.parse(JSON.stringify(value), (_key, item: unknown) => typeof item === "string" ? printable(item) : item), format);
   // Inside JSON, all of them can be escaped without changing the value.
-  return text.replaceAll("##[", "##\\u005b")
+  return formatResult(value, format).replaceAll("##[", "##\\u005b")
     .replace(/[\u007f-\u009f\u2028-\u202e\u2066-\u2069]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
 }

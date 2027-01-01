@@ -261,6 +261,7 @@ export function formatCheckPrText(report: CheckPrReport): string {
   const lines = [`Knowledge check: ${headlines[report.status]}`];
   if (comparison.base) lines.push(`Base: ${comparison.base.ref} (${comparison.base.revision})`);
   if (comparison.head) lines.push(`Head: ${comparison.head.ref} (${comparison.head.revision})`);
+  else if (evaluation.headRevision !== undefined) lines.push(`Head: ${evaluation.headRevision}`);
   lines.push(`Snapshot: ${String(baseline.source)} (${String(baseline.status)})`);
   if (report.feedback?.status === "invalid") lines.push(`Feedback: ignored because the file is invalid, so no exception applies: ${withoutSecret(String(report.feedback.message))}`);
   if (evaluation.reason) {

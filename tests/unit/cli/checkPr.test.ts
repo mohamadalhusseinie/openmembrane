@@ -129,6 +129,14 @@ describe("check-pr with recorded feedback", () => {
     expect(other).toMatchObject({ status: "violation", metrics: { findings: 1, actionable: 1, falsePositives: 0 } });
   });
 
+  it("ignores a false positive recorded for an earlier revision of the rule", async () => {
+    const root = await repository();
+    const judged = await commit(root, change);
+    const findingId = (await check(root)).evaluation.findings[0]!.id;
+    await approved(await feedbackFile({ kind: "false_positive", findingId, headRevision: judged, ruleRevision: 1 }), undefined, root);
+    expect(await check(root, { head: judged })).toMatchObject({ metrics: { actionable: 1, falsePositives: 0 } });
+  });
+
   it("reads the commit date when git is configured to show signatures", async () => {
     const root = await approved(await feedbackFile({ paths: ["src/b.ts"], expiresOn: "2026-05-20" }));
     git(root, "config", "log.showSignature", "true");
@@ -136,12 +144,15 @@ describe("check-pr with recorded feedback", () => {
   });
 
   it("keeps workflow commands in a reason out of the summary", async () => {
-    const root = await approved(await feedbackFile({ paths: ["src/b.ts"], expiresOn: "2026-05-20", reason: "See ##[error]x." }));
+    const root = await approved(await feedbackFile({ paths: ["src/b.ts"], expiresOn: "2026-05-20", reason: "See ##[error]x." }).then((file) =>
+      file.replace('"src/b.ts"', '"src/b.ts", "src/x\\n::error::y"')));
     const write = vi.spyOn(process.stdout, "write").mockReturnValue(true);
     try {
       for (const output of ["text", "json"] as const) await runFeedbackSummary({ command: "gate-feedback-summary", ref: "release/2.x", output }, root);
       const [text, json] = write.mock.calls.map(([chunk]) => String(chunk));
       expect(text).toContain("See ## [error]x.");
+      expect(text).toContain("src/x ::error::y");
+      expect(text).not.toMatch(/^::error/m);
       expect(json).not.toContain("##[");
       expect(JSON.parse(json!).activeExceptions).toMatchObject([{ reason: "See ##[error]x." }]);
     } finally {
@@ -259,6 +270,7 @@ describe("check-pr on a saved diff", () => {
     const report = await checkFile(diffFixture("violating"));
     const text = formatCheckPrText(report);
 
+    expect(text).toMatch(/^Head: diff-sha256:[0-9a-f]{64}$/m);
     expect(text).toContain("[error] rule_console revision 2 (enforceable) at src/util/debug.ts:12");
     expect(text).toContain("[warning] rule_select_star revision 1 (advisory) at db/report.sql:2");
     expect(text.indexOf("rule_console")).toBeLessThan(text.indexOf("rule_select_star"));

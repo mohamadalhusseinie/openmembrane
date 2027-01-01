@@ -1,5 +1,6 @@
 import {
-  formatKnowledgeGateIssues, KNOWLEDGE_FEEDBACK_PATH, knowledgeExceptionState, loadKnowledgeGateBaseline, parseKnowledgeFeedback, summarizeKnowledgeFeedback,
+  formatKnowledgeGateIssues, KNOWLEDGE_FEEDBACK_PATH, knowledgeExceptionState, loadKnowledgeGateBaseline, parseKnowledgeFeedback, settledVerdicts,
+  summarizeKnowledgeFeedback,
 } from "@openmembrane/core";
 import type { KnowledgeFeedback, KnowledgeFeedbackEntry, KnowledgeGateBaseline, KnowledgeGateEvaluation } from "@openmembrane/core";
 import { commitDay, GATE_EXIT_CODES, GateSourceError, InputTooLargeError, readCommittedFile, readGateSnapshot, resolveCommit } from "./gate";
@@ -36,7 +37,9 @@ export interface BaseFeedback {
   readonly falsePositives: ReadonlySet<string>;
 }
 
-const findingKey = (findingId: string | undefined, headRevision: string | undefined): string => `${headRevision ?? ""} ${findingId ?? ""}`;
+/** Includes the rule, because a verdict may name the wrong one. */
+const findingKey = (ruleId: string, ruleRevision: number, findingId: string | undefined, headRevision: string | undefined): string =>
+  JSON.stringify([ruleId, ruleRevision, findingId, headRevision]);
 
 /** Reads approved feedback from the base commit only, so a change can never waive its own findings. */
 export async function readBaseFeedback(
@@ -63,7 +66,9 @@ export async function readBaseFeedback(
   return {
     summary: { status: "loaded", source, evaluatedOn, activeExceptions: exceptions.length },
     exceptions,
-    falsePositives: new Set(loaded.entries.flatMap((entry) => entry.kind === "false_positive" && !entry.withdrawn ? [findingKey(entry.findingId, entry.headRevision)] : [])),
+    falsePositives: new Set(settledVerdicts(loaded.entries).verdicts
+      .filter((entry) => entry.kind === "false_positive")
+      .map((entry) => findingKey(entry.ruleId, entry.ruleRevision, entry.findingId, entry.headRevision))),
   };
 }
 
@@ -84,7 +89,7 @@ async function load(ref: string | undefined, cwd: string): Promise<KnowledgeFeed
 export function measure(evaluation: KnowledgeGateEvaluation, falsePositives: ReadonlySet<string>): CheckPrMetrics {
   const { findings, rules } = evaluation;
   const waived = findings.filter((finding) => finding.waiver).length;
-  const rejected = findings.filter((finding) => falsePositives.has(findingKey(finding.id, evaluation.headRevision)));
+  const rejected = findings.filter((finding) => falsePositives.has(findingKey(finding.ruleId, finding.ruleRevision, finding.id, evaluation.headRevision)));
   const applicable = rules.filter((rule) => rule.outcome !== "skipped");
   const unavailable = applicable.filter((rule) => rule.outcome === "unable_to_evaluate" || (rule.unevaluatedPaths?.length ?? 0) > 0).length;
   return {

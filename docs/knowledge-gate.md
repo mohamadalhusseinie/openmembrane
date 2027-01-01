@@ -485,7 +485,9 @@ without the daemon, and exits with the codes of
 
 A verdict is about one finding in one checked revision, because the same finding ID can
 mean different code in another change. After a new commit, a repeated finding counts as
-actionable again; judge it once, in the revision you decide on.
+actionable again; judge it once, in the revision you decide on. If parallel branches
+recorded contradictory verdicts about one finding, `feedback-summary` lists them under
+`conflictingVerdicts` and neither counts until the wrong one is withdrawn.
 
 **Correcting a rule.** After `false_positive` and `knowledge_correction`, the
 command prints how to propose a changed, replaced, or revoked rule. It never

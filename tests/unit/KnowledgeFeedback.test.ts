@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   evaluateKnowledgeGate, knowledgeExceptionState, loadKnowledgeGateBaseline, parseKnowledgeFeedback, parseUnifiedDiff, recordKnowledgeFeedback,
-  MAX_KNOWLEDGE_FEEDBACK_BYTES, serializeKnowledgeFeedback, summarizeKnowledgeFeedback, withdrawKnowledgeFeedback,
+  MAX_KNOWLEDGE_FEEDBACK_BYTES, proposeRuleCorrection, serializeKnowledgeFeedback, summarizeKnowledgeFeedback, withdrawKnowledgeFeedback,
 } from "@openmembrane/core";
 import type { KnowledgeFeedback, KnowledgeGateBaseline, KnowledgeGateEvaluation, RecordKnowledgeFeedbackOptions } from "@openmembrane/core";
 
@@ -101,6 +101,25 @@ describe("knowledge feedback file", () => {
     const entries = Array.from({ length: Math.ceil(MAX_KNOWLEDGE_FEEDBACK_BYTES / size) }, (_, index) => ({ ...entry, id: `feedback_${index}` }));
     expect(parseKnowledgeFeedback(serializeKnowledgeFeedback({ ...feedback, entries }))).toMatchObject({ ok: false, issues: [{ message: expect.stringMatching(/exceeds 4 MiB/) }] });
     expect(() => record(exception, { ...feedback, entries })).toThrow(/exceeds 4 MiB/);
+  });
+
+  it("keeps the level of an enforceable rule in the suggested correction", () => {
+    const { entry } = record(verdict);
+    const rule = snapshot.rules.find((item) => item.id === "rule_console" && item.status === "active")!;
+    expect(proposeRuleCorrection(entry, rule)[0]).toContain(`gate approve ${rule.sourceMemoryId} --enforceable --preview`);
+    expect(proposeRuleCorrection(entry, { ...rule, level: "advisory" }).join()).not.toContain("--enforceable");
+  });
+
+  it("counts a finding once if parallel branches judged it, and not at all while they disagree", () => {
+    const first = record(verdict);
+    const merged = (options: RecordKnowledgeFeedbackOptions): KnowledgeFeedback =>
+      ({ ...first.feedback, entries: [first.entry, { ...record(options).entry, id: "feedback_parallel" }] });
+    expect(summarizeKnowledgeFeedback(merged(verdict), snapshot.rules, "2026-05-11")).toMatchObject({ falsePositives: 1, conflictingVerdicts: [], withdrawn: 0 });
+    const contradictory = merged({ ...verdict, kind: "confirmed_violation" });
+    const summary = summarizeKnowledgeFeedback(contradictory, snapshot.rules, "2026-05-11");
+    expect(summary).toMatchObject({ confirmedViolations: 0, falsePositives: 0, conflictingVerdicts: [{ feedbackId: first.entry.id }, { feedbackId: "feedback_parallel" }] });
+    const settled = withdrawKnowledgeFeedback(contradictory, first.entry.id, "It was real.", now);
+    expect(summarizeKnowledgeFeedback(settled.feedback, snapshot.rules, "2026-05-11")).toMatchObject({ confirmedViolations: 1, conflictingVerdicts: [], withdrawn: 1 });
   });
 
   it("summarizes verdicts, exception states and open proposals", () => {
