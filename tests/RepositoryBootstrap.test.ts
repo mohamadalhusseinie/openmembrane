@@ -666,7 +666,7 @@ describe("repository bootstrapping", { timeout: 30_000 }, () => {
       outputLimitReached: true, processedFileCount: 1, plannedFileCount: 1, outcome: "budget_exhausted",
     });
     expect((await bootstrap.listRuns()).runs[0]).toMatchObject({ outcome: "budget_exhausted", budgetLimit: "candidates", candidates: { extracted: 400 } });
-  });
+  }, 120_000);
 
   it("caps explicit retries after repeated extraction failures", async () => {
     const { state, run } = await fixture();

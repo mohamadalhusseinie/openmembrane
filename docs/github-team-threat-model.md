@@ -246,6 +246,14 @@ Failure behavior:
   Failures are stored as `sync_failed` with a safe diagnostic and retried with
   exponential backoff from one minute to one hour.
 
+- An open pull request that conflicts with the default branch is updated only if
+  no change of a reviewer or teammate can be lost. Otherwise the branch stays
+  unchanged and a person has to decide. See
+  [Conflicting pull requests](github-team-reference.md#conflicting-pull-requests).
+- Each publication first discards uncommitted files in its managed checkout.
+  Files left by an interrupted publication cannot become part of another pull
+  request.
+
 ### Synchronization limits
 
 | Limit | Value | When reached |
@@ -415,7 +423,7 @@ Automated tests cover the main controls:
 
 | Area | Tests |
 |---|---|
-| Format validation, publication, import, removals, quarantine, conflicts, retries | `tests/unit/GitHubTeamService.test.ts` |
+| Format validation, publication, import, removals, quarantine, conflicts, retries | `tests/unit/GitHubTeamService.test.ts`, `tests/GitHubProposalConflicts.test.ts` |
 | Individual approval of `confidential` memories | `tests/serviceOperations.test.ts` |
 | Repository eligibility and replacement | `tests/unit/GitHubTeamOnboarding.test.ts` |
 | Local configuration and proposal persistence | `tests/unit/CollaborationStore.test.ts` |
