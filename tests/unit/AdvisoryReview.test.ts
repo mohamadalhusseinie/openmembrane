@@ -1,14 +1,13 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createAdvisoryReviewEvaluator, defaultKnowledgeGateEvaluators, evaluateKnowledgeGate, MockInvariantReviewer
 } from "@openmembrane/core";
 import type {
   AdvisoryReviewOptions, AdvisoryReviewRecord, ChangedFile, DiffLine, KnowledgeGateEvaluation, KnowledgeGateRule
 } from "@openmembrane/core";
-import type OpenAI from "openai";
-import { AnthropicInvariantReviewer, type AnthropicClient } from "@openmembrane/extractor-anthropic";
+import { AnthropicInvariantReviewer } from "@openmembrane/extractor-anthropic";
 import { LlmInvariantReviewer } from "@openmembrane/extractor-llm";
 
 const at = "2026-05-08T00:00:00.000Z";
@@ -271,6 +270,22 @@ describe("advisory review data boundaries", () => {
     expect(reviewer.requests[0]?.userPrompt).toContain("[REDACTED:multiline_secret]");
   });
 
+  it("redacts key lines before an unmatched key footer without hiding code before an earlier key", async () => {
+    const reviewer = new MockInvariantReviewer(response([]));
+    await review({ reviewer }, { files: [addedFile("src/keys.ts", [
+      "first();", "-----BEGIN PRIVATE KEY-----", "a2V5LW9uZQ==", "-----END PRIVATE KEY-----", "a2V5LXR3bw==", "-----END PRIVATE KEY-----", "last();"
+    ])] });
+    const sent = reviewer.requests[0]?.userPrompt ?? "";
+    for (const key of ["a2V5LW9uZQ==", "a2V5LXR3bw=="]) expect(sent).not.toContain(key);
+    for (const code of ["first();", "last();"]) expect(sent).toContain(code);
+  });
+
+  it("withholds a rationale that quotes an optional-chaining expression", async () => {
+    const reviewer = new MockInvariantReviewer(response([suggestion({ line: 1, rationale: "Uses order?.amount before checking the cap." })]));
+    const { records } = await review({ reviewer }, { files: [addedFile("src/refund.ts", ["authorize(order?.amount ?? 0);"])] });
+    expect(records[0]?.suggestions[0]?.rationale).toContain("withheld");
+  });
+
   it("prepares long separator lines quickly", async () => {
     const reviewer = new MockInvariantReviewer(response([]));
     const started = performance.now();
@@ -327,29 +342,37 @@ describe("invariant reviewer adapters", () => {
   const request = { systemPrompt: "system", userPrompt: "data" };
   const signal = new AbortController().signal;
 
-  it("forwards only the prepared request and abort signal to an OpenAI-compatible client", async () => {
-    const create = vi.fn().mockResolvedValue({ choices: [{ message: { content: "answer" } }] });
-    const reviewer = new LlmInvariantReviewer({ apiKey: "k", model: "m" }, { client: { chat: { completions: { create } } } as unknown as OpenAI });
-    expect(await reviewer.review(request, { signal })).toBe("answer");
-    expect(create).toHaveBeenCalledWith({
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  function stubFetch(body: unknown) {
+    const mock = vi.fn(async (_url: unknown, _init?: RequestInit) => new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } }));
+    vi.stubGlobal("fetch", mock);
+    return mock;
+  }
+
+  const sentBody = (mock: ReturnType<typeof stubFetch>): unknown => JSON.parse(String(mock.mock.calls[0]?.[1]?.body));
+  const openAiAnswer = { choices: [{ message: { content: "answer" } }] };
+
+  it("sends only the prepared request to an OpenAI-compatible endpoint", async () => {
+    const mock = stubFetch(openAiAnswer);
+    expect(await new LlmInvariantReviewer({ apiKey: "k", model: "m" }).review(request, { signal })).toBe("answer");
+    expect(String(mock.mock.calls[0]?.[0])).toBe("https://api.openai.com/v1/chat/completions");
+    expect(sentBody(mock)).toEqual({
       model: "m", messages: [{ role: "system", content: "system" }, { role: "user", content: "data" }], response_format: { type: "json_object" }
-    }, { signal });
+    });
   });
 
   it("keeps the OpenAI SDK from logging review data", async () => {
     vi.stubEnv("OPENAI_LOG", "debug");
     const output = [vi.spyOn(console, "debug"), vi.spyOn(console, "log"), vi.spyOn(console, "info")].map((spy) => spy.mockImplementation(() => undefined));
-    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ choices: [{ message: { content: "answer" } }] }), { headers: { "content-type": "application/json" } }));
-    vi.stubGlobal("fetch", fetchMock);
-    try {
-      expect(await new LlmInvariantReviewer({ apiKey: "k", model: "m" }).review(request, { signal })).toBe("answer");
-      expect(fetchMock).toHaveBeenCalledOnce();
-      for (const spy of output) expect(spy).not.toHaveBeenCalled();
-    } finally {
-      vi.unstubAllEnvs();
-      vi.unstubAllGlobals();
-      vi.restoreAllMocks();
-    }
+    const mock = stubFetch(openAiAnswer);
+    expect(await new LlmInvariantReviewer({ apiKey: "k", model: "m" }).review(request, { signal })).toBe("answer");
+    expect(mock).toHaveBeenCalledOnce();
+    for (const spy of output) expect(spy).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -376,20 +399,15 @@ describe("invariant reviewer adapters", () => {
 
   it("sends nothing to Anthropic while its SDK would log requests", async () => {
     vi.stubEnv("DEBUG", "true");
-    try {
-      const create = vi.fn();
-      const reviewer = new AnthropicInvariantReviewer({ apiKey: "k", model: "m" }, { client: { messages: { create } } as AnthropicClient });
-      await expect(reviewer.review(request, { signal })).rejects.toThrow("DEBUG=true");
-      expect(create).not.toHaveBeenCalled();
-    } finally {
-      vi.unstubAllEnvs();
-    }
+    const mock = stubFetch({});
+    await expect(new AnthropicInvariantReviewer({ apiKey: "k", model: "m" }).review(request, { signal })).rejects.toThrow("DEBUG=true");
+    expect(mock).not.toHaveBeenCalled();
   });
 
-  it("forwards only the prepared request and abort signal to Anthropic", async () => {
-    const create = vi.fn().mockResolvedValue({ content: [{ type: "text", text: "answer" }] });
-    const reviewer = new AnthropicInvariantReviewer({ apiKey: "k", model: "m" }, { client: { messages: { create } } as AnthropicClient });
-    expect(await reviewer.review(request, { signal })).toBe("answer");
-    expect(create).toHaveBeenCalledWith({ model: "m", max_tokens: 4096, system: "system", messages: [{ role: "user", content: "data" }] }, { signal });
+  it("sends only the prepared request to Anthropic", async () => {
+    const mock = stubFetch({ content: [{ type: "text", text: "answer" }] });
+    expect(await new AnthropicInvariantReviewer({ apiKey: "k", model: "m" }).review(request, { signal })).toBe("answer");
+    expect(String(mock.mock.calls[0]?.[0])).toBe("https://api.anthropic.com/v1/messages");
+    expect(sentBody(mock)).toEqual({ model: "m", max_tokens: 4096, system: "system", messages: [{ role: "user", content: "data" }] });
   });
 });

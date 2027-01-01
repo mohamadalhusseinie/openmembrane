@@ -13,8 +13,8 @@ export interface LlmInvariantReviewerConfig {
 export class LlmInvariantReviewer implements InvariantReviewer {
   private readonly client: OpenAI;
 
-  constructor(private readonly config: LlmInvariantReviewerConfig, options?: { client?: OpenAI | undefined }) {
-    this.client = options?.client ?? new OpenAI({
+  constructor(private readonly config: LlmInvariantReviewerConfig) {
+    this.client = new OpenAI({
       apiKey: config.apiKey,
       baseURL: config.baseUrl ?? "https://api.openai.com/v1",
       // OPENAI_LOG=debug would otherwise print the diff and the response.

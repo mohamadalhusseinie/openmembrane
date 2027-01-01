@@ -1,6 +1,5 @@
 import Anthropic, { type ClientOptions } from "@anthropic-ai/sdk";
 import type { InvariantReviewer, InvariantReviewRequest } from "@openmembrane/core";
-import type { AnthropicClient } from "./AnthropicMemoryExtractor";
 
 export interface AnthropicInvariantReviewerConfig {
   apiKey: string;
@@ -10,16 +9,16 @@ export interface AnthropicInvariantReviewerConfig {
 }
 
 export class AnthropicInvariantReviewer implements InvariantReviewer {
-  private readonly client: AnthropicClient;
+  private readonly client: Anthropic;
 
-  constructor(private readonly config: AnthropicInvariantReviewerConfig, options?: { client?: AnthropicClient | undefined }) {
-    this.client = options?.client ?? (new Anthropic({
+  constructor(private readonly config: AnthropicInvariantReviewerConfig) {
+    this.client = new Anthropic({
       apiKey: config.apiKey,
       authToken: null,
       baseURL: config.baseUrl ?? "https://api.anthropic.com",
       // Consent covers this endpoint only, not one it redirects to.
       fetch: ((url: string, init?: RequestInit) => fetch(url, { ...init, redirect: "error" })) as unknown as NonNullable<ClientOptions["fetch"]>
-    }) as unknown as AnthropicClient);
+    });
   }
 
   async review(request: InvariantReviewRequest, options: { signal: AbortSignal }): Promise<string> {

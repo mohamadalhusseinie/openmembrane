@@ -107,13 +107,17 @@ function multilineSecretLines(lines: readonly DiffLine[]): Set<DiffLine> {
     side.forEach((line, index) => {
       const begins = keyBegin.test(line.content);
       const ends = keyEnd.test(line.content);
-      if (begins && ends) return;
+      if (begins && ends) {
+        if (!open) start = index + 1;
+        return;
+      }
       if (begins) {
         start = index;
         open = true;
       } else if (ends) {
-        // Without a visible BEGIN line, the key started before the lines the diff carries.
-        hide(open ? start : 0, index);
+        // Without a visible BEGIN line, everything since the previous key may belong to this one.
+        hide(start, index);
+        start = index + 1;
         open = false;
       }
     });
