@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -42,6 +42,18 @@ describe("moving a stored record to another type or scope", () => {
     await store.save(entry({ id: "mem_1", ...newer, content: "Edited again." }));
     await expect(readdir(join(dir, "memories", older.type, older.scope))).resolves.not.toContain("mem_1.json");
     await expect(store.list("project-a")).resolves.toMatchObject([{ content: "Edited again." }]);
+  });
+
+  it.each(["backend", "frontend"] as const)("reads the version written last to %s if both have the same timestamp", async (scope) => {
+    const dir = await tempDir();
+    const store = new JsonMemoryStore(dir);
+    for (const written of ["backend", "frontend"] as const) {
+      await writeEntry(join(dir, "memories"), entry({ id: "mem_1", ...older, scope: written }));
+      const time = written === scope ? 2_000 : 1_000;
+      await utimes(join(dir, "memories", older.type, written, "mem_1.json"), time, time);
+    }
+    await expect(store.findById("project-a", "mem_1")).resolves.toMatchObject({ scope });
+    await expect(store.list("project-a")).resolves.toMatchObject([{ scope }]);
   });
 
   it("removes every version of a candidate", async () => {

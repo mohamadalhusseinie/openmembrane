@@ -14,6 +14,7 @@ import type {
 } from "@openmembrane/core";
 import { normalizeOpenMembraneError, OpenMembraneError } from "@openmembrane/core";
 import { createId, nowIso } from "@openmembrane/shared";
+import { readBoundedFile } from "../boundedFileRead";
 import { ensureRealDirectory, replaceFile } from "./checkoutSafety";
 import {
   createManifestFile,
@@ -514,8 +515,9 @@ export class GitHubTeamService {
     }
     if (await this.connectedProjectConfig(entry.projectId) === undefined) return false;
     const existing = await this.collaborationStore.getProposal(entry.projectId, entry.id);
-    // Accepting the candidate of a finished or withdrawn proposal again starts over.
-    if (existing !== undefined && existing.state !== "rejected" && existing.state !== "active") return false;
+    // Accepting the candidate of a finished or withdrawn proposal again starts over, and so does a new decision before any commit.
+    const unpublished = existing?.state === "sync_failed" && existing.review === undefined && existing.retry.commits === undefined;
+    if (existing !== undefined && existing.state !== "rejected" && existing.state !== "active" && !unpublished) return false;
     const timestamp = this.now();
     const proposal = acceptedAt(onBranch(
       this.proposalForAttempt(undefined, memory, timestamp, false, "upsert", decision),
@@ -1438,23 +1440,35 @@ export class GitHubTeamService {
       if (review === undefined) return;
       const result = await this.github.lastChangeSubject(config.checkoutPath, config.repository.defaultBranch, path, text);
       if (!succeeded(result)) throw new Error("The history of the proposal branch could not be read.");
-      const subject = result.stdout.trim();
+      const subject = result.stdout.trim().split("\n")[0] ?? "";
       if (subject !== "" && !proposalCommitSubjects(memory.id).includes(subject)) throw new PublicationBlockedError(proposalConflict(review));
     };
     const present = new Set(await readdir(join(config.checkoutPath, ".openmembrane", "memories")));
     const listed = await this.listedOnBranch(config);
+    let mergeBase: string | undefined;
+    const atMergeBase = async (path: string): Promise<string | undefined> => {
+      mergeBase ??= parseCommit(await this.github.mergeBase(config.checkoutPath, `origin/${config.repository.defaultBranch}`, "HEAD"));
+      if (mergeBase === undefined) return undefined;
+      const result = await this.github.showFile(config.checkoutPath, mergeBase, path);
+      if (result.errorCode !== undefined) throw new Error("The proposal branch could not be compared.");
+      return succeeded(result) ? result.stdout : undefined;
+    };
+    const contentHash = (path: string, content: string | undefined): string | undefined => {
+      const valid = content === undefined ? undefined : validateMemoryFiles([{ path, content }], config.projectId).valid[0];
+      return valid === undefined ? undefined : sharedMemoryContentHash(valid);
+    };
     const outdated: SharedMemoryEntry[] = [];
     for (const entry of shared) {
       const path = memoryFilePath(entry.id);
-      if (listed !== undefined && !listed.has(entry.id)) await assertOwnChange(".openmembrane/manifest.json", `"${entry.id}"`);
+      if (listed !== undefined && !listed.has(entry.id)) await assertOwnChange(manifestFilePath, `"${entry.id}"`);
+      let current: string | undefined;
       if (present.has(`${entry.id}.json`)) {
         const file = join(config.checkoutPath, path);
-        // A link committed to the branch must not lead to reading anything else.
-        const content = (await lstat(file)).isFile() ? await readFile(file, "utf8") : "";
-        const current = validateMemoryFiles([{ path, content }], config.projectId).valid[0];
-        if (current !== undefined && sharedMemoryContentHash(current) === sharedMemoryContentHash(entry)) continue;
+        current = contentHash(path, await readBranchFile(file));
+        if (current === sharedMemoryContentHash(entry)) continue;
       }
-      await assertOwnChange(path);
+      // The version of the default branch that the proposal branch already contains is nobody's change.
+      if (current === undefined || review === undefined || contentHash(path, await atMergeBase(path)) !== current) await assertOwnChange(path);
       outdated.push(entry);
     }
     return outdated;
@@ -1462,10 +1476,10 @@ export class GitHubTeamService {
 
   /** The memories in the manifest of the checked-out branch, or undefined if it has no readable one. */
   private async listedOnBranch(config: CollaborationProjectConfig): Promise<Set<string> | undefined> {
-    const file = join(config.checkoutPath, ".openmembrane", "manifest.json");
     try {
-      if (!(await lstat(file)).isFile()) return undefined;
-      const { memories } = JSON.parse(await readFile(file, "utf8")) as { memories: { id: string }[] };
+      const content = await readBranchFile(join(config.checkoutPath, manifestFilePath));
+      if (content === undefined) return undefined;
+      const { memories } = JSON.parse(content) as { memories: { id: string }[] };
       return new Set(memories.map(({ id }) => id));
     } catch {
       return undefined;
@@ -1963,6 +1977,12 @@ function withKnownVersion(decision: ProposalDecision, existing: CollaborationPro
     ...decision,
     baseHashes: [...new Set([...decision.baseHashes, ...existing.baseHashes ?? [], sharedMemoryContentHash(existing.memory)])],
   };
+}
+
+/** Reads a file that anyone with access to the repository may have committed. Links and files over 1 MiB, Git's output limit here, are not read. */
+async function readBranchFile(path: string): Promise<string | undefined> {
+  const info = await lstat(path);
+  return info.isFile() ? (await readBoundedFile(path, 1024 * 1024, info))?.toString("utf8") : undefined;
 }
 
 const proposalCommitSubject = (action: "update" | "propose", memoryId: string): string => `memory: ${action} ${memoryId}`;

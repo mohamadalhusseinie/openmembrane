@@ -1,4 +1,4 @@
-import { readdir, rm } from "node:fs/promises";
+import { readdir, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { MemoryScope, MemoryType } from "@openmembrane/core";
 import { readJsonObject, writeJsonObject } from "./jsonFile";
@@ -69,14 +69,24 @@ export async function listEntries<T extends IndexableEntry>(baseDir: string): Pr
   for (const data of await listFiles<T>(baseDir)) {
     const key = JSON.stringify([data.projectId, data.id]);
     const known = newest.get(key);
-    if (known === undefined || data.updatedAt > known.updatedAt) newest.set(key, data);
+    if (known === undefined || await compareVersions(baseDir, data, known) > 0) newest.set(key, data);
   }
   return [...newest.values()];
 }
 
 export async function findEntry<T extends IndexableEntry>(baseDir: string, projectId: string, id: string): Promise<T | undefined> {
-  return (await findVersions<T>(baseDir, projectId, id))
-    .reduce<T | undefined>((newest, { data }) => newest === undefined || data.updatedAt > newest.updatedAt ? data : newest, undefined);
+  let newest: T | undefined;
+  for (const { data } of await findVersions<T>(baseDir, projectId, id)) {
+    if (newest === undefined || await compareVersions(baseDir, data, newest) > 0) newest = data;
+  }
+  return newest;
+}
+
+/** Positive if the left version is newer. Shared memories keep their timestamp, so the time of the write decides between equal ones. */
+async function compareVersions<T extends IndexableEntry>(baseDir: string, left: T, right: T): Promise<number> {
+  if (left.updatedAt !== right.updatedAt) return left.updatedAt > right.updatedAt ? 1 : -1;
+  const [leftFile, rightFile] = await Promise.all([left, right].map(({ type, scope, id }) => stat(entryPath(baseDir, type, scope, id))));
+  return leftFile!.mtimeMs - rightFile!.mtimeMs;
 }
 
 /** Saves an entry and then removes versions of it that are stored under another type or scope. */
@@ -94,8 +104,10 @@ export async function saveEntry<T extends IndexableEntry>(baseDir: string, data:
 
 export async function deleteEntry(baseDir: string, projectId: string, id: string): Promise<void> {
   const versions = await findVersions(baseDir, projectId, id);
-  // Oldest first, so that an interruption cannot bring an older version back.
-  versions.sort((left, right) => left.data.updatedAt < right.data.updatedAt ? -1 : 1);
+  // The newest last, so that an interruption cannot bring an older version back.
+  const newest = await findEntry(baseDir, projectId, id);
+  const isNewest = ({ type, scope }: HasTypeAndScope): boolean => type === newest?.type && scope === newest.scope;
+  versions.sort((left, right) => Number(isNewest(left.data)) - Number(isNewest(right.data)));
   for (const { type, scope } of versions) {
     await removeEntry(baseDir, type, scope, id);
     await removeFromIndexes(baseDir, type, id);

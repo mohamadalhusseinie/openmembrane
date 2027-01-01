@@ -674,6 +674,21 @@ describe("Project service operations", () => {
     });
   });
 
+  it("queues the latest decision if a replacement that could not be saved is changed to keep both", async () => {
+    const { context, handlers } = await createHandlers({ githubRunner: new GitHubModeRunner() });
+    await configureGitHubMode(handlers);
+    await context.memoryStore.save(entry({ id: "mem_pnpm", content: "Use pnpm for package management.", source: { kind: "import", tool: "github" } }));
+    await context.pendingCandidateStore.save(candidate({ id: "cand_yarn", content: "Use yarn for package management." }));
+    for (const [resolution, removed] of [["replace_existing", ["mem_pnpm"]], ["keep_both", undefined]] as const) {
+      vi.spyOn(context.memoryStore, "save").mockRejectedValueOnce(new Error("stopped"));
+      const [conflict] = await handlers.listMemoryConflicts({});
+      await expect(handlers.resolveMemoryConflict({ candidateId: "cand_yarn", conflictToken: conflict!.conflictToken, resolution })).rejects.toThrow();
+      const proposal = await context.collaborationStore.getProposal("project-a", "mem_yarn");
+      expect(proposal?.state).toBe("sync_failed");
+      expect(proposal?.removalMemoryIds).toEqual(removed);
+    }
+  });
+
   it("keeps a candidate's queued proposal when rejecting it cannot be recorded", async () => {
     const { context, handlers } = await createHandlers({ githubRunner: new GitHubModeRunner() });
     await configureGitHubMode(handlers);

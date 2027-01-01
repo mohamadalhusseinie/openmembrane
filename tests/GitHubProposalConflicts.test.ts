@@ -164,9 +164,10 @@ async function setUp(options: { empty?: boolean } = {}) {
       onRemote("update-ref", "refs/heads/main", pullRequest.mergeCommit);
     },
     /** Changes files as a teammate would. Undefined content deletes the file. */
-    async commitAsReviewer(branch: string, files: Record<string, string | undefined>): Promise<string> {
+    async commitAsReviewer(branch: string, files: Record<string, string | undefined>, { mergeMain = false } = {}): Promise<string> {
       const reviewer = await mkdtemp(join(storageDir, "reviewer-"));
       git("clone", "--quiet", "--branch", branch, remote, reviewer);
+      if (mergeMain) git("-C", reviewer, "merge", "--quiet", "--no-commit", "--no-ff", "--strategy=ours", "origin/main");
       for (const [path, content] of Object.entries(files)) {
         if (content === undefined) await rm(join(reviewer, path));
         else await writeFile(join(reviewer, path), content, "utf8");
@@ -464,7 +465,7 @@ describe("conflicts between open memory pull requests", () => {
     expect(team.read(secondBranch, manifest).memories).toHaveLength(2);
   }, 120_000);
 
-  it.each(["changed", "deleted", "unlisted"] as const)("does not overwrite another memory that a reviewer %s", async (change) => {
+  it.each(["changed", "enlarged", "deleted", "unlisted"] as const)("does not overwrite another memory that a reviewer %s", async (change) => {
     const team = await setUp();
     await team.service.publishAcceptedMemory(memory("mem_1", "Use signals."));
     team.squashMerge(1);
@@ -474,6 +475,7 @@ describe("conflicts between open memory pull requests", () => {
     const unlisted = { [manifest]: JSON.stringify({ ...list, memories: list.memories.filter(({ id }: { id: string }) => id !== "mem_1") }, null, 2) };
     const reviewed = await team.commitAsReviewer(secondBranch, {
       changed: { [firstFile]: JSON.stringify({ ...team.read(secondBranch, firstFile), content: "Use signals in new code." }) },
+      enlarged: { [firstFile]: JSON.stringify(team.read(secondBranch, firstFile)) + " ".repeat(1024 * 1024) },
       deleted: { [firstFile]: undefined, ...unlisted },
       unlisted,
     }[change]);
@@ -483,6 +485,28 @@ describe("conflicts between open memory pull requests", () => {
 
     expect(team.onRemote("rev-parse", secondBranch)).toBe(reviewed);
     expect((await team.collaborationStore.getProposal("project-a", "mem_2"))?.retry.failureCode).toBe("GITHUB_PROPOSAL_CONFLICT");
+  }, 120_000);
+
+  it.each([
+    { merged: "kept its own version of another memory", keeps: true },
+    { merged: "took over the default branch", keeps: false },
+  ])("respects a merge in which a reviewer $merged", async ({ keeps }) => {
+    const team = await setUp();
+    await team.service.publishAcceptedMemory(memory("mem_1", "Use signals."));
+    team.squashMerge(1);
+    await team.retrieve();
+    await team.service.publishAcceptedMemory(memory("mem_2", "Use stores."));
+    await team.changeFirstMemory("Use computed signals.");
+    const reviewed = await team.commitAsReviewer(
+      secondBranch, keeps ? {} : { [firstFile]: JSON.stringify(team.read("main", firstFile)) }, { mergeMain: true },
+    );
+    if (!keeps) await team.changeFirstMemory("Use signals everywhere.");
+
+    await expect(team.service.updateProposal(memory("mem_2", "Use stores."), memory("mem_2", "Use one store.")))
+      .resolves.toMatchObject({ kind: keeps ? "retry_scheduled" : "published" });
+
+    if (keeps) expect(team.onRemote("rev-parse", secondBranch)).toBe(reviewed);
+    else expect(team.read(secondBranch, firstFile)).toMatchObject({ content: "Use signals everywhere." });
   }, 120_000);
 
   it.each([false, true])("does not bring back a memory that the team removed (first attempt failed: %s)", async (firstAttemptFails) => {
