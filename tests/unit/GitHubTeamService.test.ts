@@ -450,7 +450,7 @@ function addPublicationCommands(
     runner.respond("git", ["-C", checkoutPath, "fetch", "origin", `refs/heads/${branch}:refs/remotes/origin/${branch}`], success());
   }
   runner.respond("git", ["-C", checkoutPath, "checkout", "--force", "-B", branch, input.startPoint ?? "origin/main"], success());
-  runner.respond("git", ["-C", checkoutPath, "add", "--", ".openmembrane"], success());
+  runner.respond("git", ["-C", checkoutPath, "add", "--force", "--", ".openmembrane"], success());
   runner.respond("git", ["-C", checkoutPath, "commit", "--allow-empty", "-m", input.commitMessage], success());
   runner.respond("git", ["-C", checkoutPath, "rev-parse", "HEAD"], proposalCommit());
   runner.respond("git", ["-C", checkoutPath, "push", "origin", `HEAD:refs/heads/${branch}`], success());
@@ -1382,7 +1382,7 @@ describe("GitHubTeamService proposal publication", () => {
     const checkoutPath = githubProjectConfig(storageDir).checkoutPath;
     runner.respond("git", ["-C", checkoutPath, "fetch", "origin", "refs/heads/openmembrane/memory/mem_1:refs/remotes/origin/openmembrane/memory/mem_1"], success());
     runner.respond("git", ["-C", checkoutPath, "checkout", "--force", "-B", "openmembrane/memory/mem_1", "origin/openmembrane/memory/mem_1"], success());
-    runner.respond("git", ["-C", checkoutPath, "add", "--", ".openmembrane"], success());
+    runner.respond("git", ["-C", checkoutPath, "add", "--force", "--", ".openmembrane"], success());
     runner.respond("git", ["-C", checkoutPath, "commit", "--allow-empty", "-m", "memory: update mem_1"], success());
     runner.respond("git", ["-C", checkoutPath, "rev-parse", "HEAD"], proposalCommit());
     runner.respond("git", ["-C", checkoutPath, "push", "origin", "HEAD:refs/heads/openmembrane/memory/mem_1"], success());
@@ -1465,7 +1465,7 @@ describe("GitHubTeamService proposal publication", () => {
       success(),
     );
     runner.respond("git", ["-C", githubProjectConfig(storageDir).checkoutPath, "checkout", "--force", "-B", "openmembrane/memory/mem_1", "origin/openmembrane/memory/mem_1"], success());
-    runner.respondSequence("git", ["-C", githubProjectConfig(storageDir).checkoutPath, "add", "--", ".openmembrane"], [success(), success()]);
+    runner.respondSequence("git", ["-C", githubProjectConfig(storageDir).checkoutPath, "add", "--force", "--", ".openmembrane"], [success(), success()]);
     runner.respond("git", ["-C", githubProjectConfig(storageDir).checkoutPath, "commit", "--allow-empty", "-m", "memory: update mem_1"], success());
     runner.respondSequence("git", ["-C", githubProjectConfig(storageDir).checkoutPath, "rev-parse", "HEAD"], [proposalCommit(), proposalCommit()]);
     runner.respondSequence(

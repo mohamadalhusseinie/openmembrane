@@ -225,13 +225,13 @@ export class GitHubCli {
     return this.runCheckoutGit(checkoutPath, ["merge-base", "--is-ancestor", ancestor, commit], { objectsOnly: true });
   }
 
+  /** Forced, because the user's own ignore rules must not leave a file out. */
   addOpenMembraneFiles(checkoutPath: string): Promise<CommandResult> {
-    return this.runCheckoutGit(checkoutPath, ["add", "--", ".openmembrane"], { recordFileTypes: true });
+    return this.runCheckoutGit(checkoutPath, ["add", "--force", "--", ".openmembrane"], { recordFileTypes: true });
   }
 
-  /** Also commits without changes: a retry may find its files already on the branch, if only the answer to the push was lost. */
-  commit(checkoutPath: string, message: string): Promise<CommandResult> {
-    return this.runCheckoutGit(checkoutPath, ["commit", "--allow-empty", "-m", message]);
+  commit(checkoutPath: string, message: string, options: { allowEmpty?: boolean } = {}): Promise<CommandResult> {
+    return this.runCheckoutGit(checkoutPath, ["commit", ...(options.allowEmpty ? ["--allow-empty"] : []), "-m", message]);
   }
 
   pushBranch(checkoutPath: string, branch: string): Promise<CommandResult> {

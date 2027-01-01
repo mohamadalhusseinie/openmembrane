@@ -719,12 +719,14 @@ export class GitHubTeamService {
     if (proposed!.some((path) => path !== manifestFilePath && !ownPaths.has(path)) || shared!.some((path) => ownPaths.has(path))) return "blocked";
     // The manifest decides which memories are active, so either side can also add or remove one there without touching its file.
     const [before, after, current] = await Promise.all([mergeBase, head, base].map((revision) => this.manifestHashes(config, revision)));
-    const changedOther = [...before!.keys(), ...after!.keys()].some((id) => !ownIds.has(id) && before!.get(id) !== after!.get(id));
-    const changedOnDefaultBranch = [...ownIds].some((id) => before!.get(id) !== current!.get(id));
+    if (before === "invalid" || after === "invalid" || after === undefined) return "blocked";
+    if (current === "invalid") throw new Error("Default branch manifest is invalid.");
+    const changedOther = [...before?.keys() ?? [], ...after.keys()].some((id) => !ownIds.has(id) && before?.get(id) !== after.get(id));
+    const changedOnDefaultBranch = [...ownIds].some((id) => before?.get(id) !== current?.get(id));
     const removedIds = [...ownIds].filter((id) => id !== proposal.memory.id || proposal.operation === "remove");
     const files = await Promise.all(removedIds.map((id) => this.github.showFile(checkoutPath, head, memoryFilePath(id))));
     if (files.some((file) => file.errorCode !== undefined)) throw new Error("The proposal branch could not be read.");
-    const reviewerDecidedOtherwise = [...ownIds].some((id) => after!.has(id) === removedIds.includes(id)) || files.some(succeeded);
+    const reviewerDecidedOtherwise = [...ownIds].some((id) => after.has(id) === removedIds.includes(id)) || files.some(succeeded);
     return changedOther || changedOnDefaultBranch || reviewerDecidedOtherwise ? "blocked" : "behind";
   }
 
@@ -734,11 +736,18 @@ export class GitHubTeamService {
     return result.stdout.split("\0").filter((path) => path !== "");
   }
 
-  private async manifestHashes(config: CollaborationProjectConfig, revision: string): Promise<Map<string, string>> {
+  /** Returns undefined if the revision has no manifest. */
+  private async manifestHashes(
+    config: CollaborationProjectConfig,
+    revision: string,
+  ): Promise<Map<string, string> | "invalid" | undefined> {
     const result = await this.github.showFile(config.checkoutPath, revision, manifestFilePath);
     if (result.errorCode !== undefined) throw new Error("A manifest could not be read.");
-    const manifest = succeeded(result) ? validateManifestFile(result.stdout, config.projectId) : undefined;
-    return new Map(manifest?.kind === "valid" ? manifest.value.memories.map(({ id, contentHash }) => [id, contentHash]) : []);
+    if (!succeeded(result)) return undefined;
+    const manifest = validateManifestFile(result.stdout, config.projectId);
+    if (manifest.kind !== "valid" || manifest.value.defaultBranch !== config.repository.defaultBranch) return "invalid";
+    const hashes = new Map(manifest.value.memories.map(({ id, contentHash }) => [id, contentHash]));
+    return hashes.size === manifest.value.memories.length ? hashes : "invalid";
   }
 
   private async checkoutProposalBranch(config: CollaborationProjectConfig, branch: string, startPoint: string): Promise<void> {
@@ -1111,7 +1120,8 @@ export class GitHubTeamService {
       }
       await this.writeProposalFiles(config, memory, proposal.operation ?? "upsert", proposal.removalMemoryIds ?? []);
       await this.runPublicationCommand(this.github.addOpenMembraneFiles(config.checkoutPath));
-      await this.runPublicationCommand(this.github.commit(config.checkoutPath, `memory: ${action} ${memoryId}`));
+      // If only the answer to an earlier push was lost, the branch already has these files.
+      await this.runPublicationCommand(this.github.commit(config.checkoutPath, `memory: ${action} ${memoryId}`, { allowEmpty: true }));
       const commit = parseCommit(await this.github.headCommit(config.checkoutPath));
       if (commit === undefined) throw new Error("The proposal commit could not be read.");
       proposal = { ...proposal, retry: { ...proposal.retry, commits: [...proposal.retry.commits ?? [], commit] } };

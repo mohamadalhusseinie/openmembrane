@@ -282,6 +282,25 @@ describe("conflicts between open memory pull requests", () => {
     expect(team.onRemote("rev-parse", secondBranch)).toBe(reviewCommit);
   }, 120_000);
 
+  it("does not overwrite an unreadable manifest in a removal", async () => {
+    const team = await setUp();
+    await team.service.publishAcceptedMemory(memory("mem_1", "Use signals."));
+    team.squashMerge(1);
+    await team.retrieve();
+    await team.service.supersedeMemory(memory("mem_1", "Use signals."));
+    const { branch } = team.pullRequests[1]!;
+    await team.service.publishAcceptedMemory(memory("mem_2", "Use stores."));
+    const reviewCommit = await team.commitAsReviewer(branch, {
+      [manifest]: JSON.stringify({ ...team.read(branch, manifest), schemaVersion: 99 }, null, 2) + "\n",
+    });
+    team.squashMerge(3);
+    expect(team.mergeable(branch)).toBe(false);
+
+    await team.retrieve();
+
+    expect(team.onRemote("rev-parse", branch)).toBe(reviewCommit);
+  }, 120_000);
+
   it("keeps the edited file of a memory that the proposal removed", async () => {
     const team = await setUp();
     await team.service.publishAcceptedMemory(memory("mem_1", "Use signals."));
@@ -408,6 +427,17 @@ describe("recovery of interrupted publications in a real repository", () => {
     await expect(team.service.publishAcceptedMemory(memory("mem_2", "Use stores."))).resolves.toMatchObject({ kind: "published" });
 
     expect(team.changedFiles(secondBranch)).toEqual([manifest, secondFile]);
+  }, 120_000);
+
+  it("publishes files that the user's own ignore rules match", async () => {
+    const team = await setUp({ empty: true });
+    await mkdir(join(team.checkoutPath, ".git", "info"), { recursive: true });
+    await writeFile(join(team.checkoutPath, ".git", "info", "exclude"), "project.json\nmem_1.json\n", "utf8");
+
+    await expect(team.service.publishAcceptedMemory(memory("mem_1", "Use signals."))).resolves.toMatchObject({ kind: "published" });
+
+    expect(team.read("main", ".openmembrane/project.json")).toMatchObject({ projectId: "project-a" });
+    expect(team.changedFiles(firstBranch)).toContain(".openmembrane/memories/mem_1.json");
   }, 120_000);
 
   it("finishes a proposal whose push succeeded without an answer", async () => {
