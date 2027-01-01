@@ -82,11 +82,10 @@ export async function findEntry<T extends IndexableEntry>(baseDir: string, proje
   return newest;
 }
 
-/** Positive if the left version is newer. Shared memories keep their timestamp, so the time of the write decides between equal ones. */
+/** Positive if the left version was written later. A shared memory can be older than the local copy it replaces, so its own timestamp only decides between equal write times. */
 async function compareVersions<T extends IndexableEntry>(baseDir: string, left: T, right: T): Promise<number> {
-  if (left.updatedAt !== right.updatedAt) return left.updatedAt > right.updatedAt ? 1 : -1;
   const [leftFile, rightFile] = await Promise.all([left, right].map(({ type, scope, id }) => stat(entryPath(baseDir, type, scope, id))));
-  return leftFile!.mtimeMs - rightFile!.mtimeMs;
+  return leftFile!.mtimeMs - rightFile!.mtimeMs || Number(left.updatedAt > right.updatedAt) - Number(left.updatedAt < right.updatedAt);
 }
 
 /** Saves an entry and then removes versions of it that are stored under another type or scope. */

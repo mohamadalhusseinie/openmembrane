@@ -44,11 +44,16 @@ describe("moving a stored record to another type or scope", () => {
     await expect(store.list("project-a")).resolves.toMatchObject([{ content: "Edited again." }]);
   });
 
-  it.each(["backend", "frontend"] as const)("reads the version written last to %s if both have the same timestamp", async (scope) => {
+  it.each([
+    { scope: "backend", stamped: "the same time", updatedAt: older.updatedAt },
+    { scope: "frontend", stamped: "the same time", updatedAt: older.updatedAt },
+    { scope: "backend", stamped: "an earlier time, like a reverted shared memory", updatedAt: "2025-12-31T00:00:00.000Z" },
+    { scope: "frontend", stamped: "an earlier time, like a reverted shared memory", updatedAt: "2025-12-31T00:00:00.000Z" },
+  ] as const)("reads the version written last to $scope if it is stamped with $stamped", async ({ scope, updatedAt }) => {
     const dir = await tempDir();
     const store = new JsonMemoryStore(dir);
     for (const written of ["backend", "frontend"] as const) {
-      await writeEntry(join(dir, "memories"), entry({ id: "mem_1", ...older, scope: written }));
+      await writeEntry(join(dir, "memories"), entry({ id: "mem_1", ...older, ...(written === scope ? { updatedAt } : {}), scope: written }));
       const time = written === scope ? 2_000 : 1_000;
       await utimes(join(dir, "memories", older.type, written, "mem_1.json"), time, time);
     }
