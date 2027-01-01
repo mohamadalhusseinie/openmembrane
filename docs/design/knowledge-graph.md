@@ -204,7 +204,8 @@ control keeps keyboard focus and any open relationship form. Cancelling a
 relationship form returns focus to the control that opened it, and a refresh
 that replaces the focused control moves focus to the inspector, the redrawn
 item, or the workspace heading. Following a connection while a relationship
-save is pending still opens that item's neighborhood.
+save is pending still opens that item's neighborhood, even
+if the graph itself fails to refresh.
 
 **Fit graph** recovers the currently visible drawing. Resizing or expanding
 the workspace keeps the current 3D camera position and direction; the camera

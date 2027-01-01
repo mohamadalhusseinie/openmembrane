@@ -230,6 +230,7 @@ describe("knowledge graph explorer helpers", () => {
     };
     const inspector = {
       focus: vi.fn(() => { document.activeElement = inspector; }),
+      contains: (element: unknown) => element === inspector,
       get textContent() { return text; },
       set textContent(value: string) {
         if (document.activeElement === neighborButton) document.activeElement = undefined;
@@ -283,17 +284,17 @@ describe("knowledge graph explorer helpers", () => {
     expect(setStatus).toHaveBeenLastCalledWith(expect.stringContaining(outcome === "fails" ? "Graph unavailable: offline" : "Manual relationship saved"), outcome === "fails" ? "error" : "success");
   });
 
-  it("opens a followed neighbor's neighborhood when a relationship save refreshes its pending details", async () => {
+  it.each(["succeeds", "fails"])("opens a followed neighbor's neighborhood after a relationship save when the graph refresh %s", async outcome => {
     const source = await readFile(new URL("../../../apps/review-ui/public/graph.js", import.meta.url), "utf8");
     const context = createContext({ URLSearchParams, createGraphTransition, graph2DFrame });
     runInContext(source.replace(/^import .*;\r?\n/gm, "").replace(/^export /gm, ""), context);
     context.document = { getElementById: () => ({ focus: vi.fn(), querySelectorAll: () => [] }), querySelectorAll: () => [] };
     context.keepFocus = (update: () => void) => update();
     for (const name of ["renderGraph", "renderList", "frameGraph", "updateGraphStatus", "updateSelectionControls", "updateGraphListSelection", "renderInspector", "setStatus"]) context[name] = vi.fn();
-    const requests: { path: string; resolve: (value: unknown) => void }[] = [];
-    context.apiRequest = (path: string) => new Promise(resolve => requests.push({ path, resolve }));
-    runInContext("state.loadStatus = 'ready'; state.exploration = 'memory'", context);
+    const requests: { path: string; resolve: (value: unknown) => void; reject: (error: Error) => void }[] = [];
+    context.apiRequest = (path: string) => new Promise((resolve, reject) => requests.push({ path, resolve, reject }));
     const tag = { kind: "tag", id: "t1" };
+    runInContext("state.loadStatus = 'ready'; state.exploration = 'memory'; state.nodes = [{ kind: 'tag', id: 't1' }]", context);
     const detail = { entity: tag, neighbors: [], edges: [] };
     const edit = runInContext("mutateRelationship({}, false)", context);
     const selection = runInContext("selectNode({ kind: 'tag', id: 't1' }, 'inspector')", context);
@@ -301,12 +302,47 @@ describe("knowledge graph explorer helpers", () => {
     await vi.waitFor(() => expect(requests).toHaveLength(4));
     requests[1]!.resolve(detail);
     await selection;
-    requests[2]!.resolve({ nodes: [tag], edges: [], truncated: false });
+    if (outcome === "fails") requests[2]!.reject(new Error("offline"));
+    else requests[2]!.resolve({ nodes: [tag], edges: [], truncated: false });
     requests[3]!.resolve(detail);
     await edit;
     expect(runInContext("state.focused", context)).toBe(true);
     expect(runInContext("visibleGraph().nodes.map(node => node.id).join()", context)).toBe("t1");
     expect(context.frameGraph).toHaveBeenCalledOnce();
+    expect(context.setStatus).toHaveBeenLastCalledWith(expect.stringContaining(outcome === "fails" ? "could not refresh: offline" : "Manual relationship saved"), outcome === "fails" ? "error" : "success");
+  });
+
+  it("keeps focus on a list row that was already redrawn while its details were loading", async () => {
+    const source = await readFile(new URL("../../../apps/review-ui/public/graph.js", import.meta.url), "utf8");
+    const context = createContext({ URLSearchParams, createGraphTransition, graph2DFrame });
+    runInContext(source.replace(/^import .*;\r?\n/gm, "").replace(/^export /gm, ""), context);
+    const node = { kind: "memory", id: "m1" };
+    const body = {};
+    const makeRow = () => {
+      const row = { dataset: node, focus: () => { document.activeElement = row; } };
+      return row;
+    };
+    let row = makeRow();
+    const other = { focus: vi.fn(), contains: () => false, querySelectorAll: () => [] };
+    const document: { activeElement: unknown; getElementById: () => unknown; querySelectorAll: (selector: string) => unknown[] } = {
+      activeElement: row,
+      getElementById: () => other,
+      querySelectorAll: selector => (selector.startsWith("#graph-list") ? [row] : []),
+    };
+    context.document = document;
+    for (const name of ["renderGraph", "frameGraph", "updateGraphStatus", "updateSelectionControls", "updateGraphListSelection", "renderInspector"]) context[name] = vi.fn();
+    context.renderList = () => {
+      if (document.activeElement === row) document.activeElement = body;
+      row = makeRow();
+    };
+    let settle!: (value: unknown) => void;
+    context.apiRequest = () => new Promise(resolve => { settle = resolve; });
+    runInContext("state.focused = true", context);
+    const selection = runInContext("selectNode({ kind: 'memory', id: 'm1' }, 'list')", context);
+    runInContext("keepFocus(renderList)", context);
+    settle({ entity: node, neighbors: [], edges: [] });
+    await selection;
+    expect(document.activeElement).toBe(row);
   });
 
   it("disables centering while the selected item is outside the drawn category", async () => {

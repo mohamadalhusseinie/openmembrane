@@ -608,11 +608,11 @@ function renderGraph() {
       label.textContent = node.label.length > 32 ? `${node.label.slice(0, 29)}…` : node.label;
       group.append(label);
     }
-    group.addEventListener("click", event => selectNode(node, "graph", event.currentTarget));
+    group.addEventListener("click", () => selectNode(node, "graph"));
     group.addEventListener("keydown", event => {
       if (event.key === "Enter" || event.key === " ") {
         event.preventDefault();
-        selectNode(node, "graph", event.currentTarget);
+        selectNode(node, "graph");
       }
     });
     scene.append(group);
@@ -818,33 +818,31 @@ async function mutateRelationship(input, remove) {
   const selected = state.selected;
   const requestId = ++state.requestId;
   const detailRequestId = ++state.detailRequestId;
-  try {
-    const query = graphQuery(state.filters);
-    const [graph, detail] = await Promise.all([
-      apiRequest(`/api/graph?${query}`),
-      selected ? apiRequest(`/api/graph/entities/${encodeURIComponent(selected.kind)}/${encodeURIComponent(selected.id)}`) : undefined,
-    ]);
-    if (requestId !== state.requestId) return;
-    state.nodes = graph.nodes;
-    state.edges = graph.edges;
-    state.graphTruncated = graph.truncated;
-    let openedNeighborhood = false;
-    keepFocus(() => {
-      if (detailRequestId === state.detailRequestId && selected && state.selected && graphRefKey(selected) === graphRefKey(state.selected)) {
-        openedNeighborhood = showEntityDetails(detail);
-      }
-      renderGraph();
-      renderList();
-    });
-    if (openedNeighborhood) frameGraph();
-    setStatus(savedMessage, "success");
-  } catch (error) {
-    if (requestId !== state.requestId) return;
-    if (selected && !state.entityDetails && detailRequestId === state.detailRequestId) {
-      getElement("graph-inspector").textContent = `Could not load node details: ${errorText(error)}`;
-    }
-    setStatus(`Relationship saved, but the graph could not refresh: ${errorText(error)} Apply filters to reload before making another correction.`, "error");
+  const query = graphQuery(state.filters);
+  // Settled separately: a failed graph refresh must not discard details the user is waiting for.
+  const [graph, detail] = await Promise.allSettled([
+    apiRequest(`/api/graph?${query}`),
+    selected ? apiRequest(`/api/graph/entities/${encodeURIComponent(selected.kind)}/${encodeURIComponent(selected.id)}`) : undefined,
+  ]);
+  if (requestId !== state.requestId) return;
+  if (graph.status === "fulfilled") {
+    state.nodes = graph.value.nodes;
+    state.edges = graph.value.edges;
+    state.graphTruncated = graph.value.truncated;
   }
+  let openedNeighborhood = false;
+  keepFocus(() => {
+    if (selected && detailRequestId === state.detailRequestId) {
+      if (detail.status === "fulfilled") openedNeighborhood = showEntityDetails(detail.value);
+      else if (!state.entityDetails) getElement("graph-inspector").textContent = `Could not load node details: ${errorText(detail.reason)}`;
+    }
+    renderGraph();
+    renderList();
+  });
+  if (openedNeighborhood) frameGraph();
+  const failure = [graph, detail].find(result => result.status === "rejected");
+  if (failure) setStatus(`Relationship saved, but the graph could not refresh: ${errorText(failure.reason)} Apply filters to reload before making another correction.`, "error");
+  else setStatus(savedMessage, "success");
 }
 
 function neighborhoodLabel() {
@@ -1104,11 +1102,10 @@ function nodeControl(node, view) {
   );
 }
 
-async function selectNode(node, view, control) {
+async function selectNode(node, view) {
   viewportTransition.cancel();
   state.graph3d?.cancelTransition();
   const detailRequestId = ++state.detailRequestId;
-  const shouldRestoreFocus = control && document.activeElement === control;
   state.selected = node;
   state.entityDetails = undefined;
   state.pendingNeighborhood = view === "overview" || view === "inspector";
@@ -1120,9 +1117,7 @@ async function selectNode(node, view, control) {
   );
   updateGraphStatus();
   getElement("graph-focus").disabled = true;
-  renderGraph();
-  let focusedControl = shouldRestoreFocus ? nodeControl(node, view) : undefined;
-  focusedControl?.focus();
+  keepFocus(renderGraph);
   const inspector = getElement("graph-inspector");
   // Replacing the content removes the activated control, so move focus first instead of dropping it to the page.
   if (view === "overview" || view === "inspector") inspector.focus();
@@ -1130,18 +1125,14 @@ async function selectNode(node, view, control) {
   try {
     const detail = await apiRequest(`/api/graph/entities/${encodeURIComponent(node.kind)}/${encodeURIComponent(node.id)}`);
     if (detailRequestId !== state.detailRequestId || !state.selected || graphRefKey(state.selected) !== graphRefKey(node)) return;
-    const shouldKeepFocus = shouldRestoreFocus && document.activeElement === focusedControl;
-    showEntityDetails(detail);
-    if (state.focused) {
+    keepFocus(() => {
+      showEntityDetails(detail);
+      if (!state.focused) return;
       renderGraph();
       renderList();
-      frameGraph();
-    }
+    });
+    if (state.focused) frameGraph();
     updateGraphStatus();
-    if (shouldKeepFocus) {
-      focusedControl = nodeControl(node, view);
-      focusedControl?.focus();
-    }
   } catch (error) {
     if (detailRequestId !== state.detailRequestId || !state.selected || graphRefKey(state.selected) !== graphRefKey(node)) return;
     inspector.textContent = `Could not load node details: ${errorText(error)}`;
@@ -1241,7 +1232,7 @@ function renderList() {
     select.dataset.kind = node.kind;
     select.dataset.id = node.id;
     select.setAttribute("aria-pressed", String(Boolean(state.selected && graphRefKey(state.selected) === graphRefKey(node))));
-    select.addEventListener("click", event => selectNode(node, "list", event.currentTarget));
+    select.addEventListener("click", () => selectNode(node, "list"));
     entityCell.append(select);
     const meta = document.createElement("td");
     meta.textContent = [node.type, node.scope, node.status].filter(Boolean).join(" · ");
