@@ -108,6 +108,22 @@ export class MemoryApprovalService {
     });
   }
 
+  /**
+   * The memory that an interrupted decision already saved for this candidate. Repeating the decision overwrites or retires it,
+   * so it is refused once someone has edited that memory.
+   */
+  async alreadySaved(candidate: MemoryCandidate): Promise<MemoryEntry | undefined> {
+    const saved = await this.memoryStore.findById(candidate.projectId, memoryIdForCandidate(candidate.id));
+    if (saved?.status !== "active") return undefined;
+    if (saved.updatedAt === saved.approvedAt) return saved;
+    throw new OpenMembraneError({
+      code: "MEMORY_CONFLICT",
+      message: "An interrupted decision already saved this candidate, and the saved memory was edited since, so nothing was changed. " +
+        "Edit or supersede the saved memories directly, then reject the candidate.",
+      details: { candidateId: candidate.id, memoryId: saved.id },
+    });
+  }
+
   /** Saves a candidate whose conflicts are already decided and retires the memories it replaces. */
   async accept(
     candidate: MemoryCandidate,
@@ -129,6 +145,8 @@ export class MemoryApprovalService {
       });
     }
 
+    // With a review, the version in use stays as it is until the pull request is merged.
+    const alreadySaved = options.stage === undefined ? await this.alreadySaved(candidate) : undefined;
     const detector = new ConflictDetector();
     const decided = options.beforeSave !== undefined;
     // A duplicate is not staged, which would lose the replacements that the reviewer must see.
@@ -164,7 +182,7 @@ export class MemoryApprovalService {
     }, options.stage !== undefined);
     if (options.stage === undefined) {
       // An interrupted attempt may have saved the candidate's own memory, which the reused one now replaces.
-      const retired = decided && duplicate !== undefined && duplicate.id !== ownId ? [...replaces, ownId] : replaces;
+      const retired = decided && alreadySaved !== undefined && memory.id !== ownId ? [...replaces, ownId] : replaces;
       for (const conflictId of retired) {
         const conflict = await this.memoryStore.findById(projectId, conflictId);
         if (!conflict || conflict.status !== "active") continue;
@@ -257,8 +275,9 @@ export class MemoryApprovalService {
     let updated: MemoryCandidate = edited;
     if (input.content !== undefined || input.type !== undefined || input.scope !== undefined) {
       // Edits can resolve or introduce conflicts, so recorded links must reflect the edited proposal.
+      // Memories that an interrupted decision still has to replace stay linked whatever the text says.
       const { conflictWith: _stale, ...rest } = edited;
-      const conflicts = new ConflictDetector().findConflicts(rest, await this.memoryStore.list(candidate.projectId));
+      const conflicts = await this.liveConflicts(edited);
       updated = conflicts.length > 0 ? { ...rest, conflictWith: conflicts.map(conflict => conflict.memory.id) } : rest;
     }
     if (candidate.sensitivity === "secret" ||

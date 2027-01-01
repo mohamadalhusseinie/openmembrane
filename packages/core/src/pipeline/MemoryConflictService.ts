@@ -3,7 +3,7 @@ import { sessionCandidateFingerprint } from "../deduplication/Deduplicator";
 import { assertConflictToken, conflictResolvedEvent, conflictToken, type ConflictResolution } from "../deduplication/conflictResolution";
 import { OpenMembraneError } from "../errors/OpenMembraneError";
 import { sensitivityRank, type MemoryCandidate } from "../types/MemoryCandidate";
-import { memoryIdForCandidate, type MemoryEntry, type StageMemory } from "../types/MemoryEntry";
+import type { MemoryEntry, StageMemory } from "../types/MemoryEntry";
 import type { AuditLogStore, MemoryStore, PendingCandidateStore } from "../types/Storage";
 import type { MemoryApprovalService } from "./MemoryApprovalService";
 
@@ -74,8 +74,7 @@ export class MemoryConflictService {
       ...(sessionFingerprint === undefined ? {} : { sessionFingerprint }),
     }));
     if (input.resolution === "keep_existing") {
-      const saved = await this.options.memoryStore.findById(projectId, memoryIdForCandidate(candidate.id));
-      if (saved?.status === "active") {
+      if (await approvalService.alreadySaved(candidate) !== undefined) {
         throw new OpenMembraneError({
           code: "VALIDATION_ERROR",
           message: "An earlier decision already saved this text but could not finish. Repeat that decision, then edit or remove the saved memory if needed.",

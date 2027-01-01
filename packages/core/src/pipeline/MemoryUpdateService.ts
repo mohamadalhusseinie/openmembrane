@@ -1,6 +1,5 @@
 import { createId, nowIso } from "@openmembrane/shared";
 import { ConflictDetector, type ConflictResult } from "../deduplication/ConflictDetector";
-import { normalizeMemoryContent } from "../deduplication/Deduplicator";
 import { assertConflictToken, conflictResolvedEvent, conflictToken, recordedReplacements, supersedeReplaced } from "../deduplication/conflictResolution";
 import { OpenMembraneError } from "../errors/OpenMembraneError";
 import { SecretDetector } from "../filtering/SecretDetector";
@@ -210,7 +209,7 @@ export class MemoryUpdateService {
     const detector = new ConflictDetector();
     const key = ({ memory, kind }: ConflictResult): string => `${memory.id}:${kind}`;
     const before = detector.findConflicts(existing, others);
-    const known = new Set(normalizeMemoryContent(existing.content) === normalizeMemoryContent(updated.content) ? before.map(key) : []);
+    const known = new Set(existing.content === updated.content ? before.map(key) : []);
     const unfinished = before.length === 0 ? new Map() : recordedReplacements(await this.auditLogStore.list(projectId), ({ entityId }) => entityId === memoryId);
     const conflicts = detector.findConflicts(updated, others)
       .filter((conflict) => unfinished.has(conflict.memory.id) || !known.has(key(conflict)));

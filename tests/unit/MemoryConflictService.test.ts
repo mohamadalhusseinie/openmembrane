@@ -280,6 +280,27 @@ describe("MemoryConflictService", () => {
     expect((await memoryStore.list("project-a")).map(({ id }) => id)).toEqual(["mem_same"]);
   });
 
+  it("never overwrites or retires an edit of the memory that an interrupted merge saved", async () => {
+    const edited = "New screens follow the accessibility checklist.";
+    const { merge, memoryStore, updates, approvalService, pendingCandidateStore } = await interruptedMerge(merged, "supersede");
+    await memoryStore.save(entry({ id: "mem_same", content: "Follow the shared component guide." }));
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await updates.update("project-a", "mem_new", { content: edited });
+    const refusal = { code: "MEMORY_CONFLICT", safeMessage: expect.stringContaining("edited since") };
+    await expect(merge("Follow the shared component guide.")).rejects.toMatchObject(refusal);
+    await expect(merge(merged)).rejects.toMatchObject(refusal);
+    await expect(memoryStore.findById("project-a", "mem_new")).resolves.toMatchObject({ status: "active", content: edited });
+    await approvalService.reject("project-a", "cand_new");
+    expect(await pendingCandidateStore.list("project-a")).toEqual([]);
+  });
+
+  it("keeps the unfinished replacements of an interrupted merge when the candidate is edited", async () => {
+    const { approvalService, pendingCandidateStore } = await interruptedMerge(merged, "supersede");
+    const pending = await approvalService.pendingCandidate("project-a", "cand_new");
+    await pendingCandidateStore.save(await approvalService.revise(pending, { scope: "testing" }));
+    await expect(approvalService.approve("project-a", "cand_new")).rejects.toMatchObject({ code: "MEMORY_CONFLICT" });
+  });
+
   it("remembers the sensitivity of a memory retired before a reused merge was interrupted", async () => {
     const context = await setUp();
     const { memoryStore, conflicts, token } = context;
@@ -348,9 +369,11 @@ describe("contradictions through an edit of a saved memory", () => {
   it("asks again when the edit changes the text of an accepted contradiction", async () => {
     const { updates, memoryStore } = await setUp();
     await memoryStore.save(entry({ id: "mem_old", content: "Use Node 22 for the backend." }));
-    await memoryStore.save(entry({ id: "mem_edit", content: "Use Node 20 for the backend." }));
+    await memoryStore.save(entry({ id: "mem_edit", content: "Use Node 20 for the backend with NODE_ENV=Production." }));
     await expect(updates.update("project-a", "mem_edit", { tags: ["node"] })).resolves.toMatchObject({ tags: ["node"] });
-    await expect(updates.update("project-a", "mem_edit", { content: "Use Node 24 for the backend." })).rejects.toMatchObject({ code: "MEMORY_CONFLICT" });
+    for (const content of ["Use Node 24 for the backend.", "Use Node 20 for the backend with NODE_ENV=production."]) {
+      await expect(updates.update("project-a", "mem_edit", { content })).rejects.toMatchObject({ code: "MEMORY_CONFLICT" });
+    }
   });
 
   it("can be repeated after the replaced memory could not be retired", async () => {
