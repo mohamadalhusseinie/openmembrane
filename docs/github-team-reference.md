@@ -92,7 +92,8 @@ Every proposal changes `manifest.json`, so merging one pull request can make
 another conflict. The client that opened the other one notices this when memories
 are retrieved, and then merges the default branch into the proposal branch. It
 adds a commit to the version it read and pushes nothing if the branch changed or was
-deleted meanwhile. Edits that reviewers made to the proposed
+deleted meanwhile. Each retrieval updates at most one pull request, so several
+conflicts take several retrievals. Edits that reviewers made to the proposed
 memory are kept. GitHub can require a new approval after this commit, depending on
 the repository's branch rules.
 

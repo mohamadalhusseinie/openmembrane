@@ -337,6 +337,21 @@ describe("conflicts between open memory pull requests", () => {
     expect(team.onRemote("rev-parse", secondBranch)).toBe(reviewCommit);
   }, 120_000);
 
+  it("updates one conflicting pull request after each retrieval", async () => {
+    const team = await setUp();
+    await team.service.publishAcceptedMemory(memory("mem_1", "Use signals."));
+    await team.service.publishAcceptedMemory(memory("mem_2", "Use stores."));
+    await team.service.publishAcceptedMemory(memory("mem_3", "Use effects."));
+    const thirdBranch = secondBranch.replace("mem_2", "mem_3");
+    team.squashMerge(1);
+    const mergeable = (): boolean[] => [secondBranch, thirdBranch].map((branch) => team.mergeable(branch));
+
+    await team.retrieve();
+    expect(mergeable().filter(Boolean)).toHaveLength(1);
+    await team.retrieve();
+    expect(mergeable()).toEqual([true, true]);
+  }, 120_000);
+
   it("does not recreate a branch that was deleted while the conflict was resolved", async () => {
     const team = await setUp();
     await team.service.publishAcceptedMemory(memory("mem_1", "Use signals."));

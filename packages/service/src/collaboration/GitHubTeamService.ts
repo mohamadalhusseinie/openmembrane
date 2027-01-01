@@ -601,8 +601,10 @@ export class GitHubTeamService {
 
     const now = this.now();
     const proposals = await this.collaborationStore.listProposals(projectId);
+    let published = false;
     for (const proposal of proposals) {
       if (proposal.state !== "sync_failed" || proposal.retry.nextAttemptAt === undefined || proposal.retry.nextAttemptAt > now) continue;
+      published = true;
       await this.publishProjectMemory(
         projectId,
         proposal.memory.id,
@@ -612,14 +614,15 @@ export class GitHubTeamService {
         true,
       );
     }
-    await this.resolveProposalConflicts(projectId);
+    if (!published) await this.resolveNextProposalConflict(projectId);
   }
 
   /**
    * Every proposal changes the manifest, so merging one pull request can make the others conflict. They are brought up to
-   * date after retrieval, unless only a person can decide what the result should be.
+   * date after retrieval, unless only a person can decide what the result should be. Only one is handled at a time, because
+   * the next retrieval waits until this is finished.
    */
-  private async resolveProposalConflicts(projectId: string): Promise<void> {
+  private async resolveNextProposalConflict(projectId: string): Promise<void> {
     const conflicting = this.conflictingProposals.get(projectId);
     if (conflicting === undefined) return;
     for (const [memoryId, { attempts, nextAttemptAt, reportedCode }] of [...conflicting]) {
@@ -635,7 +638,7 @@ export class GitHubTeamService {
       const problem = await this.resolveProposalConflict(config, proposal, review);
       if (problem === undefined) {
         conflicting.delete(memoryId);
-        continue;
+        return;
       }
       conflicting.set(memoryId, {
         attempts: attempts + 1,
@@ -643,6 +646,7 @@ export class GitHubTeamService {
         reportedCode: problem.code,
       });
       if (reportedCode !== problem.code) await this.recordSyncProblem(projectId, problem, "resolve_github_proposal_conflict");
+      return;
     }
   }
 
