@@ -1052,16 +1052,26 @@ describe("GitHubTeamService proposal publication", () => {
   it.each([
     ["proposes", "before", "2026-09-12T12:10:00.000Z", { state: "proposed", review: { id: "1" } }, 1],
     ["rejects", "after", "2026-09-12T12:01:00.000Z", { state: "rejected", review: { id: "42" } }, 0],
+    ["rejects", "in the same second as", "2026-09-12T12:05:00.200Z", { state: "rejected", review: { id: "42" } }, 0],
   ])("%s a postponed edit whose pull request was closed %s the edit was accepted", async (_outcome, _order, accepted, expected, creations) => {
     const storageDir = await createStorageDir();
     const publication = new PublicationRunner(githubProjectConfig(storageDir).checkoutPath);
     let now = accepted;
     let readable = false;
-    const { service, collaborationStore } = createService(storageDir, withResponses(publication, (command) => {
+    const lookedUpIn: Array<string | undefined> = [];
+    const replies = withResponses(publication, (command) => {
       if (command.args[0] === "api") return { exitCode: 0, stdout: "octocat\n", stderr: "" };
       if (command.args[0] !== "pr" || command.args[1] !== "view") return undefined;
       return readable ? closedPullRequest() : { exitCode: 1, stdout: "", stderr: "" };
-    }), undefined, () => now);
+    });
+    const { service, collaborationStore } = createService(storageDir, {
+      run: async (command) => {
+        if (command.args[0] === "pr" && command.args[1] === "list") {
+          lookedUpIn.push((await collaborationStore.getProposal("project-a", "mem_1"))?.state);
+        }
+        return replies.run(command);
+      },
+    }, undefined, () => now);
     await collaborationStore.saveProjectConfig(githubProjectConfig(storageDir));
     await collaborationStore.saveProposal(existingOpenProposal());
     await expect(service.updateProposal("mem_1", acceptedMemory({ content: "Use signals." }))).resolves.toMatchObject({ kind: "retry_scheduled" });
@@ -1077,6 +1087,7 @@ describe("GitHubTeamService proposal publication", () => {
     expect(publication.commands.filter((command) => command.args[1] === "create")).toHaveLength(creations);
     const events = await collaborationStore.listEvents("project-a");
     expect(events.filter((event) => event.type === "review_closed")).toHaveLength(1);
+    expect(lookedUpIn).not.toContain("rejected");
   });
 
   it("serializes concurrent publications for the same checkout", async () => {

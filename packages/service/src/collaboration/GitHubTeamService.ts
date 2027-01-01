@@ -862,16 +862,16 @@ export class GitHubTeamService {
     const freshLifecycle = staleReview || finished;
     const failedBranch = freshLifecycle || prior !== undefined ? undefined : existing?.retry.branch;
     const branch = prior?.review?.branch ?? failedBranch ?? proposalBranch(memoryId, timestamp, freshLifecycle);
+    const proposal = onBranch(attemptOf(freshLifecycle), branch);
+    if (reviewView?.state === "CLOSED") {
+      // Saved before the next GitHub request, so that an interruption does not leave only the rejection.
+      await this.collaborationStore.saveProposal(this.failedProposal(proposal, timestamp, publicationFailed.code));
+    }
     const discovered = prior?.review === undefined
       ? await this.findExistingPullRequest(config, branch, memoryId)
       : undefined;
     const existingReview = prior?.review ?? discovered;
     const isUpdate = existingReview !== undefined;
-    const proposal = onBranch(attemptOf(freshLifecycle), branch);
-    if (reviewView?.state === "CLOSED") {
-      // The saved rejection must not outlive an interrupted attempt to propose the newer content.
-      await this.collaborationStore.saveProposal(this.failedProposal(proposal, timestamp, publicationFailed.code));
-    }
     let pushed = false;
     try {
       const action = isUpdate ? "update" : "propose";
@@ -1493,7 +1493,9 @@ function acceptedAt(proposal: CollaborationProposal, timestamp: string): Collabo
 }
 
 function acceptedAfter(proposal: CollaborationProposal, closedAt: string | undefined): boolean {
-  return closedAt !== undefined && proposal.retry.acceptedAt !== undefined && Date.parse(proposal.retry.acceptedAt) > Date.parse(closedAt);
+  if (closedAt === undefined || proposal.retry.acceptedAt === undefined) return false;
+  // GitHub reports whole seconds. Within the same second the closure counts as the later decision.
+  return Date.parse(proposal.retry.acceptedAt) >= Date.parse(closedAt) + 1_000;
 }
 
 function proposalBranch(memoryId: string, timestamp: string, replacement: boolean): string {
