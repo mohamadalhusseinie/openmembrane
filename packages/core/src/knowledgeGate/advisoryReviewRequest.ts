@@ -8,8 +8,8 @@ export interface PreparedAdvisoryReview {
   request?: InvariantReviewRequest;
   /** Changed lines the reviewer saw without any redaction, as `citationKey` values. */
   citable: ReadonlySet<string>;
-  /** Files included in the request; their total size is bounded. */
-  sentFiles: ChangedFile[];
+  /** Redacted line contents in the request; their total size is bounded. */
+  sentLines: string[];
   /** Files withheld because their path is sensitive. */
   withheldPaths: string[];
   /** Files omitted because the request reached its size limit. */
@@ -53,7 +53,7 @@ export function prepareAdvisoryReview(
   maxDiffCharacters: number
 ): PreparedAdvisoryReview {
   const citable = new Set<string>();
-  const sentFiles: ChangedFile[] = [];
+  const sentLines: string[] = [];
   const withheldPaths: string[] = [];
   const omittedPaths: string[] = [];
   const payload: { path: string; status: string; lines: [string, number, string][] }[] = [];
@@ -82,14 +82,14 @@ export function prepareAdvisoryReview(
     }
     used += size;
     payload.push(entry);
-    sentFiles.push(file);
+    for (const [, , content] of entry.lines) sentLines.push(content);
     for (const [index, line] of lines.entries()) {
       const number = line.newLine ?? line.oldLine;
       if (line.kind !== "context" && number !== undefined && entry.lines[index]?.[2] === line.content) citable.add(citationKey(file.path, line.kind, number));
     }
   }
   return {
-    citable, sentFiles, withheldPaths, omittedPaths,
+    citable, sentLines, withheldPaths, omittedPaths,
     ...(payload.length === 0 ? {} : {
       request: {
         systemPrompt: advisoryReviewSystemPrompt,

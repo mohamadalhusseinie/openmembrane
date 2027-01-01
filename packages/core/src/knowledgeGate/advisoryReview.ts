@@ -3,7 +3,7 @@ import { classifyExtractionFailure, type ExtractionFailureKind } from "../extrac
 import { SecretDetector } from "../filtering/SecretDetector";
 import { citationKey, prepareAdvisoryReview } from "./advisoryReviewRequest";
 import type { ChangedFile } from "./ChangeSet";
-import { diffLineQuoteDetector } from "./diffQuotes";
+import { lineQuoteDetector } from "./diffQuotes";
 import type { InvariantReviewer, InvariantReviewRequest } from "./InvariantReviewer";
 import type { KnowledgeGateRule } from "./KnowledgeGate";
 import { parseAdvisoryReview, type ParsedAdvisorySuggestion } from "./parseAdvisoryReview";
@@ -108,7 +108,7 @@ export function createAdvisoryReviewEvaluator(options: AdvisoryReviewOptions): K
       const parsed = parseAdvisoryReview(raw, rule);
       if (!parsed) return inconclusive("review_invalid_output");
 
-      const safeRationale = rationaleFilter(prepared.sentFiles);
+      const safeRationale = rationaleFilter(prepared.sentLines);
       const suggestions = new Map<string, AdvisorySuggestion>();
       for (const { citation, rationale, confidence } of parsed) {
         const key = citationKey(citation.path, citation.side, citation.line);
@@ -167,9 +167,9 @@ async function reviewWithTimeout(reviewer: InvariantReviewer, request: Invariant
 }
 
 /** Replaces model text that repeats diff content, looks like a credential, or carries links or hidden characters. */
-function rationaleFilter(files: readonly ChangedFile[]): (rationale: string) => string {
-  const quotesLine = diffLineQuoteDetector(files);
-  const source = files.flatMap((file) => file.hunks.flatMap((hunk) => hunk.lines.map((line) => line.content.replace(/\s+/g, " ")))).join("\n");
+function rationaleFilter(sentLines: readonly string[]): (rationale: string) => string {
+  const quotesLine = lineQuoteDetector(sentLines);
+  const source = sentLines.map((line) => line.replace(/\s+/g, " ")).join("\n");
   const quotesFragment = (text: string): boolean => {
     for (let start = 0; start + maxQuotedCharacters <= text.length; start += 1) {
       if (source.includes(text.slice(start, start + maxQuotedCharacters))) return true;
