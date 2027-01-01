@@ -300,7 +300,7 @@ export function proposeRuleCorrection(entry: KnowledgeFeedbackEntry, rule: Knowl
 
 /**
  * Active verdicts, one per finding and head revision. Parallel branches can each add one, which the recording command
- * cannot see; if they contradict each other, neither counts until one is withdrawn.
+ * cannot see: the latest one stands for the finding. If they contradict each other, neither counts until one is withdrawn.
  */
 export function settledVerdicts(entries: readonly KnowledgeFeedbackEntry[]): { verdicts: KnowledgeFeedbackEntry[]; conflicting: KnowledgeFeedbackEntry[] } {
   const byFinding = new Map<string, KnowledgeFeedbackEntry[]>();
@@ -313,7 +313,7 @@ export function settledVerdicts(entries: readonly KnowledgeFeedbackEntry[]): { v
   const agree = (group: readonly KnowledgeFeedbackEntry[]) => group.every((entry) =>
     entry.kind === group[0]!.kind && entry.ruleId === group[0]!.ruleId && entry.ruleRevision === group[0]!.ruleRevision);
   return {
-    verdicts: groups.filter(agree).map((group) => group[0]!),
+    verdicts: groups.filter(agree).map((group) => group.reduce((latest, entry) => entry.recordedAt > latest.recordedAt ? entry : latest)),
     conflicting: groups.filter((group) => !agree(group)).flat(),
   };
 }

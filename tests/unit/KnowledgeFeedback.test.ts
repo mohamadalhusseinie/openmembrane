@@ -115,6 +115,11 @@ describe("knowledge feedback file", () => {
     const merged = (options: RecordKnowledgeFeedbackOptions): KnowledgeFeedback =>
       ({ ...first.feedback, entries: [first.entry, { ...record(options).entry, id: "feedback_parallel" }] });
     expect(summarizeKnowledgeFeedback(merged(verdict), snapshot.rules, "2026-05-11")).toMatchObject({ falsePositives: 1, conflictingVerdicts: [], withdrawn: 0 });
+    const entries = ["2026-05-01", "2026-05-27"].map((day) => ({ ...first.entry, recordedAt: `${day}T00:00:00.000Z` }));
+    for (const ids of [["feedback_a", "feedback_b"], ["feedback_b", "feedback_a"]]) {
+      const feedback = { ...first.feedback, entries: entries.map((entry, index) => ({ ...entry, id: ids[index]! })).sort((a, b) => a.id.localeCompare(b.id)) };
+      expect(summarizeKnowledgeFeedback(feedback, snapshot.rules, "2026-05-30")).toMatchObject({ falsePositives: 1, rules: [{ lastFalsePositiveOn: "2026-05-27" }] });
+    }
     const contradictory = merged({ ...verdict, kind: "confirmed_violation" });
     const summary = summarizeKnowledgeFeedback(contradictory, snapshot.rules, "2026-05-11");
     expect(summary).toMatchObject({ confirmedViolations: 0, falsePositives: 0, conflictingVerdicts: [{ feedbackId: first.entry.id }, { feedbackId: "feedback_parallel" }] });
