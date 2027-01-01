@@ -5,10 +5,10 @@ import {
   createAdvisoryReviewEvaluator, defaultKnowledgeGateEvaluators, evaluateKnowledgeGate, MockInvariantReviewer
 } from "@openmembrane/core";
 import type {
-  AdvisoryReviewOptions, AdvisoryReviewRecord, ChangedFile, DiffLine, KnowledgeGateEvaluation, KnowledgeGateRule
+  AdvisoryReviewOptions, AdvisoryReviewRecord, ChangedFile, DiffLine, KnowledgeGateEvaluation, KnowledgeGateRule, SessionInput
 } from "@openmembrane/core";
-import { AnthropicInvariantReviewer } from "@openmembrane/extractor-anthropic";
-import { LlmInvariantReviewer } from "@openmembrane/extractor-llm";
+import { AnthropicInvariantReviewer, AnthropicMemoryExtractor } from "@openmembrane/extractor-anthropic";
+import { LlmInvariantReviewer, LlmMemoryExtractor } from "@openmembrane/extractor-llm";
 
 const at = "2026-05-08T00:00:00.000Z";
 
@@ -417,28 +417,43 @@ describe("invariant reviewer adapters", () => {
     });
   });
 
-  it("keeps the OpenAI SDK from logging review data", async () => {
-    vi.stubEnv("OPENAI_LOG", "debug");
-    const output = [vi.spyOn(console, "debug"), vi.spyOn(console, "log"), vi.spyOn(console, "info")].map((spy) => spy.mockImplementation(() => undefined));
-    const mock = stubFetch(openAiAnswer);
-    expect(await new LlmInvariantReviewer({ apiKey: "k", model: "m" }).review(request, { signal })).toBe("answer");
+  const config = { apiKey: "k", model: "m" };
+  const session: SessionInput = { projectId: "p", transcript: "private transcript" };
+  const anthropic = { content: [{ type: "text", text: "answer" }] };
+
+  it.each([
+    ["OpenAI reviewer", openAiAnswer, () => new LlmInvariantReviewer(config).review(request, { signal })],
+    ["Anthropic reviewer", anthropic, () => new AnthropicInvariantReviewer(config).review(request, { signal })],
+    ["OpenAI extractor", openAiAnswer, () => new LlmMemoryExtractor({ provider: "llm", enabled: true, ...config }).extract(session)],
+    ["Anthropic extractor", anthropic, () => new AnthropicMemoryExtractor({ provider: "anthropic", enabled: true, ...config }).extract(session)]
+  ])("keeps the %s SDK from logging provider traffic", async (_name, answer, send) => {
+    for (const name of ["OPENAI_LOG", "ANTHROPIC_LOG"]) vi.stubEnv(name, "debug");
+    vi.stubEnv("DEBUG", "true");
+    const output = (["debug", "log", "info", "warn", "error"] as const).map((method) => vi.spyOn(console, method).mockImplementation(() => undefined));
+    const mock = stubFetch(answer);
+    await send();
     expect(mock).toHaveBeenCalledOnce();
     for (const spy of output) expect(spy).not.toHaveBeenCalled();
   });
 
   it.each([
-    ["OpenAI", (baseUrl: string) => new LlmInvariantReviewer({ apiKey: "k", model: "m", baseUrl })],
-    ["Anthropic", (baseUrl: string) => new AnthropicInvariantReviewer({ apiKey: "k", model: "m", baseUrl })]
-  ])("does not follow a redirect from the %s endpoint", async (_name, create) => {
+    ["OpenAI reviewer", (baseUrl: string) => new LlmInvariantReviewer({ ...config, baseUrl }).review(request, { signal: AbortSignal.timeout(1_500) })],
+    ["Anthropic reviewer", (baseUrl: string) => new AnthropicInvariantReviewer({ ...config, baseUrl }).review(request, { signal: AbortSignal.timeout(1_500) })],
+    ["OpenAI extractor", (baseUrl: string) => new LlmMemoryExtractor({ provider: "llm", enabled: true, ...config, baseUrl }).extract({ ...session, signal: AbortSignal.timeout(1_500) })],
+    ["Anthropic extractor", (baseUrl: string) => new AnthropicMemoryExtractor({ provider: "anthropic", enabled: true, ...config, baseUrl }).extract({ ...session, signal: AbortSignal.timeout(1_500) })]
+  ])("does not follow a redirect from the %s endpoint", async (_name, send) => {
     let redirected = 0;
     const target = createServer((_request, reply) => { redirected += 1; reply.end("{}"); });
+    let received = 0;
     const gateway = createServer((_request, reply) => {
+      received += 1;
       reply.writeHead(307, { location: address(target), "x-should-retry": "false" }).end();
     });
     const address = (server: Server): string => `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     await Promise.all([target, gateway].map((server) => new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))));
     try {
-      await expect(create(address(gateway)).review(request, { signal: AbortSignal.timeout(1_500) })).rejects.toThrow();
+      await send(address(gateway)).catch(() => undefined);
+      expect(received).toBeGreaterThan(0);
       expect(redirected).toBe(0);
     } finally {
       for (const server of [target, gateway]) {
@@ -446,13 +461,6 @@ describe("invariant reviewer adapters", () => {
         server.close();
       }
     }
-  });
-
-  it("sends nothing to Anthropic while its SDK would log requests", async () => {
-    vi.stubEnv("DEBUG", "true");
-    const mock = stubFetch({});
-    await expect(new AnthropicInvariantReviewer({ apiKey: "k", model: "m" }).review(request, { signal })).rejects.toThrow("DEBUG=true");
-    expect(mock).not.toHaveBeenCalled();
   });
 
   it("sends only the prepared request to Anthropic", async () => {

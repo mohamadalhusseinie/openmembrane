@@ -1,4 +1,4 @@
-import Anthropic, { type ClientOptions } from "@anthropic-ai/sdk";
+import Anthropic from "@anthropic-ai/sdk";
 import type { InvariantReviewer, InvariantReviewRequest } from "@openmembrane/core";
 
 export interface AnthropicInvariantReviewerConfig {
@@ -16,14 +16,14 @@ export class AnthropicInvariantReviewer implements InvariantReviewer {
       apiKey: config.apiKey,
       authToken: null,
       baseURL: config.baseUrl ?? "https://api.anthropic.com",
+      // ANTHROPIC_LOG=debug would otherwise print the diff and the response.
+      logLevel: "off",
       // Consent covers this endpoint only, not one it redirects to.
-      fetch: ((url: string, init?: RequestInit) => fetch(url, { ...init, redirect: "error" })) as unknown as NonNullable<ClientOptions["fetch"]>
+      fetchOptions: { redirect: "error" }
     });
   }
 
   async review(request: InvariantReviewRequest, options: { signal: AbortSignal }): Promise<string> {
-    // The SDK then prints complete requests and responses, and offers no way to turn that off per client.
-    if (process.env.DEBUG === "true") throw new Error("Advisory review is unavailable while DEBUG=true makes the Anthropic SDK log requests.");
     const response = await this.client.messages.create({
       model: this.config.model,
       max_tokens: 4096,

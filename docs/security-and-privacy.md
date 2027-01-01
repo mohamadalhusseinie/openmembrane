@@ -158,6 +158,9 @@ The secondary CLI/daemon ingestion path uses an external LLM when a provider is 
 - redact secrets before provider calls
 - do not persist raw full conversations by default
 - log provider failures as diagnostics
+- keep the provider SDK's own request logging turned off, even when
+  `OPENAI_LOG` or `ANTHROPIC_LOG` is set, because it would print transcripts
+- refuse redirects, so transcripts only reach the configured endpoint
 - keep provider implementations behind `MemoryExtractor`
 - support local model extractors where possible
 
