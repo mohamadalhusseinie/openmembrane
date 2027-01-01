@@ -168,6 +168,8 @@ export class OpenMembraneClient {
   approveKnowledgeGateRule(input: ClientRequest<"approveKnowledgeGateRule">): Promise<EndpointResponse<"approveKnowledgeGateRule">> { return this.call("approveKnowledgeGateRule", input); }
   revokeKnowledgeGateRule(input: ClientRequest<"revokeKnowledgeGateRule">): Promise<EndpointResponse<"revokeKnowledgeGateRule">> { return this.call("revokeKnowledgeGateRule", input); }
   supersedeKnowledgeGateRule(input: ClientRequest<"supersedeKnowledgeGateRule">): Promise<EndpointResponse<"supersedeKnowledgeGateRule">> { return this.call("supersedeKnowledgeGateRule", input); }
+  recordKnowledgeFeedback(input: ClientRequest<"recordKnowledgeFeedback">): Promise<EndpointResponse<"recordKnowledgeFeedback">> { return this.call("recordKnowledgeFeedback", input); }
+  withdrawKnowledgeFeedback(input: ClientRequest<"withdrawKnowledgeFeedback">): Promise<EndpointResponse<"withdrawKnowledgeFeedback">> { return this.call("withdrawKnowledgeFeedback", input); }
   getDiagnostics(input: ClientRequest<"getDiagnostics"> = {}): Promise<EndpointResponse<"getDiagnostics">> { return this.call("getDiagnostics", input); }
   listAuditLog(input: ClientRequest<"listAuditLog"> = {}): Promise<EndpointResponse<"listAuditLog">> { return this.call("listAuditLog", input); }
   getKnowledgeGraph(input: ClientRequest<"getKnowledgeGraph"> = {}): Promise<EndpointResponse<"getKnowledgeGraph">> { return this.call("getKnowledgeGraph", input); }

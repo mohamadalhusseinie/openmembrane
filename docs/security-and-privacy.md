@@ -131,6 +131,14 @@ never include diff content, and the text report replaces control characters in
 file names. Reports contain file paths and approved rule text, so treat CI logs
 as having the same audience as the repository.
 
+Recorded [feedback and exceptions](knowledge-gate.md#feedback-and-exceptions) are
+a second committed file. OpenMembrane writes rule and finding IDs, commit hashes, path
+patterns, and dates to it, never source code or author names. The reasons in it are
+written by people and committed, so they must not quote code; reasons and patterns
+that contain a credential are rejected, and check reports leave the reasons out. `check-pr` takes exceptions only from the base
+revision, so a change cannot waive its own findings, and a waived finding stays
+in the report.
+
 With `--github-check`, and only then, the command sends that same report to
 GitHub.com as a check on the head commit, using the `GITHUB_TOKEN` of the
 workflow. The documented workflow uses `pull_request_target` and never checks out

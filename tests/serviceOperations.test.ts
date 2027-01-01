@@ -1675,6 +1675,32 @@ describe("knowledge gate snapshot operations", () => {
     expect(await readFile(gatePath, "utf8")).toBe("{\"schemaVersion\":99,\"rules\":[]}\n");
   });
 
+  it("records and withdraws feedback without changing the rule", async () => {
+    const { context, handlers, projectRoot } = await createHandlers();
+    await context.memoryStore.save(entry({ id: "mem_gate", content: "Do not call console.log." }));
+    const { rule, content: snapshot } = await handlers.approveKnowledgeGateRule({ memoryId: "mem_gate" });
+    const path = join(projectRoot, "openmembrane", "knowledge-feedback.json");
+    const falsePositive = {
+      ruleId: rule.id, ruleRevision: 1, kind: "false_positive", findingId: "finding_0123456789abcdef", headRevision: "a".repeat(40), reason: "Only a comment.",
+    } as const;
+
+    expect(await handlers.recordKnowledgeFeedback({ ...falsePositive, preview: true })).toMatchObject({ written: false });
+    await expect(readFile(path)).rejects.toMatchObject({ code: "ENOENT" });
+
+    const recorded = await handlers.recordKnowledgeFeedback(falsePositive);
+    expect(recorded).toMatchObject({ written: true, rule: { id: rule.id, revision: 1 } });
+    expect(recorded.nextSteps.join("\n")).toContain(`gate supersede ${rule.id}`);
+    expect(JSON.parse(await readFile(path, "utf8")).entries).toEqual([recorded.entry]);
+    expect(await readFile(join(projectRoot, "openmembrane", "knowledge-gate.json"), "utf8")).toBe(snapshot);
+
+    const withdrawn = await handlers.withdrawKnowledgeFeedback({ feedbackId: recorded.entry.id, reason: "It was real." });
+    expect(withdrawn.entry).toMatchObject({ id: recorded.entry.id, reason: "Only a comment.", withdrawn: { reason: "It was real." } });
+
+    await writeFile(path, "{}", "utf8");
+    await expect(handlers.recordKnowledgeFeedback(falsePositive)).rejects.toMatchObject({ code: "KNOWLEDGE_GATE_INVALID" });
+    expect(await readFile(path, "utf8")).toBe("{}");
+  });
+
   it("serializes concurrent mutations so no approved rule is lost", async () => {
     const { context, handlers, projectRoot } = await createHandlers();
     const ids = ["mem_a", "mem_b", "mem_c", "mem_d"];

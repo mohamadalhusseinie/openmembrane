@@ -2,7 +2,7 @@ import { isAbsolute } from "node:path";
 import { z } from "zod";
 import {
   bootstrapOutcomes, bootstrapRunStates, bootstrapStates, collaborationEventTypes, collaborationModes, collaborationReviewProviders, confidenceValues, conflictKinds,
-  diagnosticSeverities, entityKinds, evidenceFreshnessStates, knowledgeGateChanges, knowledgeGateLevels,
+  diagnosticSeverities, entityKinds, evidenceFreshnessStates, knowledgeFeedbackKinds, knowledgeGateChanges, knowledgeGateLevels,
   knowledgeGateRuleStatuses, knowledgeGateRuleTypes, MAX_SUMMARY_LENGTH, MAX_TRANSCRIPT_LENGTH, maxAssertionListEntries, memoryScopes,
   memoryStatuses, memoryTypes, proposalStates, recommendedActions, relationshipOrigins, relationshipStatuses,
   relationshipTypes, retryStatuses, sensitivityValues,
@@ -323,6 +323,22 @@ export const supersedeKnowledgeGateRuleRequestSchema = projectRequestSchema.exte
 export const knowledgeGateUpdateResponseSchema = z.object({
   path: text, change: z.enum([...knowledgeGateChanges, "unchanged"]), written: z.boolean(),
   rule: knowledgeGateRuleSchema, content: text,
+});
+export const recordKnowledgeFeedbackRequestSchema = projectRequestSchema.extend({
+  ruleId: text, ruleRevision: z.number().int().positive(), kind: z.enum(knowledgeFeedbackKinds), reason: text,
+  findingId: text.optional(), headRevision: text.optional(), paths: z.array(text).max(50).optional(), expiresOn: text.optional(), preview: z.boolean().optional(),
+});
+export const withdrawKnowledgeFeedbackRequestSchema = projectRequestSchema.extend({
+  feedbackId: text, reason: text, preview: z.boolean().optional(),
+});
+export const knowledgeFeedbackUpdateResponseSchema = z.object({
+  path: text, written: z.boolean(),
+  entry: z.object({
+    id: text, kind: z.enum(knowledgeFeedbackKinds), ruleId: text, ruleRevision: z.number().int().positive(), findingId: text.optional(),
+    headRevision: text.optional(), paths: z.array(text).optional(), expiresOn: text.optional(), reason: text, recordedAt: text,
+    withdrawn: z.object({ at: text, reason: text }).optional(),
+  }),
+  rule: knowledgeGateRuleSchema.optional(), nextSteps: z.array(text),
 });
 export const diagnosticEventSchema = z.object({
   id: text, projectId: text, severity: z.enum(diagnosticSeverities), code: text, message: z.string(),

@@ -133,7 +133,8 @@ violated (advisory findings never fail it), `7` on a violation, and `5` when it
 could not evaluate the change. `--review-with` opts in to unverified model
 suggestions for advisory rules, which sends those rules and redacted diffs to the
 provider you name. `--github-check` opts in to publishing the result as a check on
-the pull request from GitHub Actions. See [Knowledge Gate](docs/knowledge-gate.md).
+the pull request from GitHub Actions. `gate feedback` records wrong findings and
+limited, expiring exceptions. See [Knowledge Gate](docs/knowledge-gate.md).
 
 From this repository, `npm run review-ui -- --no-open` starts the loopback
 review UI. The **Overview** identifies the current project and shows proposals

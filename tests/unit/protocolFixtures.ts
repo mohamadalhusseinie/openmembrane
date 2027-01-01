@@ -93,6 +93,22 @@ export const protocolFixtures: { [K in EndpointName]: { request: EndpointRequest
     request: { ...project, ruleId: "rule_1", replacementRuleId: "rule_2", reason: "Replaced", preview: false },
     response: { path: "openmembrane/knowledge-gate.json", change: "superseded", written: true, rule: { ...gateRule, revision: 3, status: "superseded", supersededBy: "rule_2", history: [...gateRule.history, { revision: 3, change: "superseded", at: "2026-05-10T00:00:00.000Z" }] }, content: "{}\n" },
   },
+  recordKnowledgeFeedback: {
+    request: { ...project, ruleId: "rule_1", ruleRevision: 1, kind: "exception", reason: "Migration", paths: ["src/legacy/**"], expiresOn: "2026-09-30", preview: true },
+    response: {
+      path: "openmembrane/knowledge-feedback.json", written: false,
+      entry: { id: "feedback_1", kind: "exception", ruleId: "rule_1", ruleRevision: 1, paths: ["src/legacy/**"], expiresOn: "2026-09-30", reason: "Migration", recordedAt: "2026-09-01T00:00:00.000Z" },
+      nextSteps: [],
+    },
+  },
+  withdrawKnowledgeFeedback: {
+    request: { ...project, feedbackId: "feedback_1", reason: "Migration finished" },
+    response: {
+      path: "openmembrane/knowledge-feedback.json", written: true,
+      entry: { id: "feedback_1", kind: "false_positive", ruleId: "rule_1", ruleRevision: 1, findingId: "finding_1", headRevision: "0123456789abcdef0123456789abcdef01234567", reason: "Comment only", recordedAt: "2026-09-01T00:00:00.000Z", withdrawn: { at: "2026-09-02T00:00:00.000Z", reason: "Migration finished" } },
+      nextSteps: [],
+    },
+  },
   getDiagnostics: { request: { ...project, severity: "warning", code: "EXTRACTION_PROVIDER_ERROR", limit: 500 }, response: [{ id: "diag_1", projectId: "project-a", severity: "warning", code: "EXTRACTION_PROVIDER_ERROR", message: "Extraction failed", operation: "ingest", source: "core", entityId: "session_1", createdAt: "2026-05-08", details: { count: 1 } }] },
   listAuditLog: { request: { ...project, limit: 500 }, response: [{ id: "audit_1", projectId: "project-a", type: "memory_saved", entityId: "mem_1", createdAt: "2026-05-08", details: { manual: true } }] },
   getKnowledgeGraph: {

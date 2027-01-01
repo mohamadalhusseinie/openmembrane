@@ -3,6 +3,7 @@ import { SecretDetector } from "../filtering/SecretDetector";
 import type { MemoryScope } from "../types/MemoryCandidate";
 import { type ChangedFile, type ChangedFileStatus, type ChangeSetIssue, validateChangeSet } from "./ChangeSet";
 import { diffLineQuoteDetector } from "./diffQuotes";
+import { findWaiver, type KnowledgeFeedbackEntry } from "./Feedback";
 import type { KnowledgeGateBaseline, KnowledgeGateLevel, KnowledgeGateRule, KnowledgeGateRuleType } from "./KnowledgeGate";
 import { matchesAnyPathPattern } from "./pathPattern";
 import { defaultKnowledgeGateEvaluators, type KnowledgeGateRuleEvaluator, type RuleEvaluatorOutcome, type RuleEvidence } from "./RuleEvaluator";
@@ -42,6 +43,8 @@ export interface EvaluateKnowledgeGateInput {
   /** Restricts scoped rules to these scopes; `global` and `unknown` rules always apply. */
   scopes?: readonly MemoryScope[];
   limits?: Partial<KnowledgeGateEvaluationLimits>;
+  /** Exceptions in force, from the same approved revision as the baseline. They waive findings but never hide them. */
+  exceptions?: readonly KnowledgeFeedbackEntry[];
 }
 
 export type FindingLocation =
@@ -63,6 +66,8 @@ export interface KnowledgeGateFinding {
   evidence: string;
   rationale: string;
   remediation: string;
+  /** The approved exception that keeps this finding from failing the check. */
+  waiver?: { feedbackId: string; expiresOn: string };
 }
 
 export const ruleSkipReasons = ["scope_excluded", "no_matching_files", "generated_files_only", "no_content_changes"] as const;
@@ -100,7 +105,7 @@ export interface KnowledgeGateEvaluation {
   state: KnowledgeGateEvaluationState;
   /**
    * Verdict for a required check, from enforceable rules only: advisory rules never affect it, and it
-   * is `passed` only when every applicable enforceable rule was evaluated without a violation.
+   * is `passed` only when every applicable enforceable rule was evaluated without an unwaived violation.
    */
   enforcement: KnowledgeGateEnforcement;
   /** Set when the whole change set could not be evaluated. */
@@ -153,6 +158,12 @@ export async function evaluateKnowledgeGate(input: EvaluateKnowledgeGateInput): 
     const result = await evaluateRule(rule, changeSet.files, coverage, evaluators, input.scopes, findings);
     rules.push(result);
   }
+  for (const finding of findings) {
+    const { location } = finding;
+    const renamed = location.kind === "file" ? changeSet.files.find((file) => file.path === location.path && file.status === "renamed") : undefined;
+    const waiver = findWaiver(finding, input.exceptions ?? [], renamed?.previousPath);
+    if (waiver?.expiresOn) finding.waiver = { feedbackId: waiver.id, expiresOn: waiver.expiresOn };
+  }
 
   const state: KnowledgeGateEvaluationState = findings.length > 0
     ? "findings"
@@ -161,11 +172,20 @@ export async function evaluateKnowledgeGate(input: EvaluateKnowledgeGateInput): 
 }
 
 function enforcementOf(rules: readonly KnowledgeGateRuleResult[], findings: readonly KnowledgeGateFinding[]): KnowledgeGateEnforcement {
-  if (findings.some((finding) => finding.severity === "error")) return "failed";
-  // Violations without an error come from a non-deterministic evaluator, which cannot settle an enforceable rule.
-  return rules.some((rule) => rule.level === "enforceable" && (rule.outcome === "unable_to_evaluate" || rule.outcome === "violations"))
+  if (findings.some((finding) => finding.severity === "error" && !finding.waiver)) return "failed";
+  return rules.some((rule) => rule.level === "enforceable"
+    && (rule.outcome === "unable_to_evaluate" || (rule.outcome === "violations" && !isSettledByWaivers(rule, findings))))
     ? "unable_to_evaluate"
     : "passed";
+}
+
+/**
+ * Waived violations only settle a rule that was fully evaluated. Violations without an error come from a
+ * non-deterministic evaluator, which cannot settle an enforceable rule either way.
+ */
+function isSettledByWaivers(rule: KnowledgeGateRuleResult, findings: readonly KnowledgeGateFinding[]): boolean {
+  return (rule.unevaluatedPaths?.length ?? 0) === 0
+    && findings.every((finding) => finding.ruleId !== rule.ruleId || (finding.severity === "error" && finding.waiver !== undefined));
 }
 
 async function evaluateRule(

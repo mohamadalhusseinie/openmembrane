@@ -236,6 +236,13 @@ describe("daemon HTTP protocol", { timeout: process.platform === "win32" ? 15_00
       content: "Run protocol fixture tests whenever endpoints change.", type: "testing_rule", confidence: "high",
     });
     const replacement = await call("approveKnowledgeGateRule", { memoryId: replacementMemory.saved[0]!.id });
+    const feedback = await call("recordKnowledgeFeedback", {
+      ruleId: approved.rule.id, ruleRevision: 1, kind: "knowledge_correction", reason: "Only applies to endpoints.",
+    });
+    expect(JSON.parse(await readFile(join(alpha, "openmembrane", "knowledge-feedback.json"), "utf8")).entries).toEqual([feedback.entry]);
+    expect((await call("withdrawKnowledgeFeedback", { feedbackId: feedback.entry.id, reason: "Mistaken." })).entry.withdrawn).toBeDefined();
+    await expect(api.call("withdrawKnowledgeFeedback", { feedbackId: "feedback_missing", reason: "Gone." }))
+      .rejects.toMatchObject({ code: "KNOWLEDGE_FEEDBACK_NOT_FOUND" });
     expect((await call("supersedeKnowledgeGateRule", {
       ruleId: approved.rule.id, replacementRuleId: replacement.rule.id,
     })).rule.status).toBe("superseded");

@@ -45,7 +45,8 @@ export type ManagementOperation = "listMemoryCandidates" | "approveMemoryCandida
   | "getRepositoryBootstrapStatus" | "planRepositoryBootstrap" | "cancelRepositoryBootstrap" | "decideRepositoryBootstrap"
   | "listRepositoryBootstrapRuns"
   | "updateMemoryCandidate"
-  | "approveKnowledgeGateRule" | "revokeKnowledgeGateRule" | "supersedeKnowledgeGateRule";
+  | "approveKnowledgeGateRule" | "revokeKnowledgeGateRule" | "supersedeKnowledgeGateRule"
+  | "recordKnowledgeFeedback" | "withdrawKnowledgeFeedback";
 
 export interface ManagementCommand {
   readonly command: "manage";
@@ -63,7 +64,8 @@ export interface TeamConnectCommand {
 }
 
 export interface GateValidateCommand {
-  readonly command: "gate-validate";
+  /** Both read committed gate files without the daemon. */
+  readonly command: "gate-validate" | "gate-feedback-summary";
   readonly ref?: string | undefined;
   readonly file?: string | undefined;
   readonly output: OutputFormat;
@@ -210,8 +212,9 @@ function parseCommand(argv: readonly string[]): ParseResult {
 
   if (subcommand === "team" && args[1] === "connect") return parseTeamConnect(args.slice(2));
   if (subcommand === "gate" && args[1] === "validate") {
-    return parseGateValidate(args.slice(2));
+    return parseGateValidate("gate-validate", args.slice(2));
   }
+  if (subcommand === "gate" && args[1] === "feedback-summary") return parseGateValidate("gate-feedback-summary", args.slice(2));
 
   if (subcommand === "check-pr") return parseCheckPr(args.slice(1));
 
@@ -249,14 +252,16 @@ function parseTeamConnect(args: readonly string[]): ParseResult {
   }
 }
 
-function parseGateValidate(args: readonly string[]): ParseResult {
+function parseGateValidate(command: GateValidateCommand["command"], args: readonly string[]): ParseResult {
+  const name = command.replace("-", " ");
   try {
     const { values, positionals } = parseOptions({
       args: [...args],
-      options: { ref: { type: "string" }, file: { type: "string" }, output: { type: "string" } },
+      options: { ref: { type: "string" }, output: { type: "string" }, file: { type: "string" } },
       allowPositionals: true,
     });
-    if (positionals.length > 0) return { ok: false, error: "gate validate does not accept positional arguments." };
+    if (positionals.length > 0) return { ok: false, error: `${name} does not accept positional arguments.` };
+    if (command === "gate-feedback-summary" && values.file !== undefined) return { ok: false, error: `${name} does not accept --file.` };
     if (values.ref !== undefined && values.file !== undefined) return { ok: false, error: "gate validate accepts --ref or --file, not both." };
     if (values.ref !== undefined && (values.ref.trim() === "" || values.ref.startsWith("-"))) {
       return { ok: false, error: "--ref requires a git revision that does not start with \"-\"." };
@@ -264,7 +269,7 @@ function parseGateValidate(args: readonly string[]): ParseResult {
     if (values.file !== undefined && values.file.trim() === "") return { ok: false, error: "--file requires a non-empty path." };
     const output = values.output ?? "text";
     if (!isOutputFormat(output)) return { ok: false, error: "Invalid output format. Must be one of: text, json, markdown" };
-    return { ok: true, value: { command: "gate-validate", ref: values.ref, file: values.file, output } };
+    return { ok: true, value: { command, ref: values.ref, file: values.file, output } };
   } catch (error) {
     if (error instanceof TypeError) return { ok: false, error: error.message };
     throw error;
@@ -348,7 +353,7 @@ function isMemoryScope(value: string): value is MemoryScope {
 function parseManagement(args: readonly string[]): ParseResult {
   const grouped = args[0] === "candidates" || args[0] === "memory" || args[0] === "team" || args[0] === "bootstrap" || args[0] === "gate";
   const key = grouped ? `${args[0]} ${args[1] ?? ""}` : args[0] ?? "";
-  const operations: Record<string, { name: ManagementOperation; flags?: string[]; id?: "candidateId" | "memoryId" | "ruleId" }> = {
+  const operations: Record<string, { name: ManagementOperation; flags?: string[]; id?: "candidateId" | "memoryId" | "ruleId" | "feedbackId" }> = {
     "candidates list": { name: "listMemoryCandidates", flags: ["limit", "run-id"] },
     "candidates update": { name: "updateMemoryCandidate", id: "candidateId", flags: ["run-id", "expected-updated-at", "content", "type", "scope", "reason", "tags"] },
     "candidates approve": { name: "approveMemoryCandidate", id: "candidateId" },
@@ -374,6 +379,8 @@ function parseManagement(args: readonly string[]): ParseResult {
     "gate approve": { name: "approveKnowledgeGateRule", id: "memoryId", flags: ["paths", "enforceable", "forbidden-regex", "regex-flags", "companion-paths", "forbidden-imports", "preview"] },
     "gate revoke": { name: "revokeKnowledgeGateRule", id: "ruleId", flags: ["reason", "preview"] },
     "gate supersede": { name: "supersedeKnowledgeGateRule", id: "ruleId", flags: ["replacement-id", "reason", "preview"] },
+    "gate feedback": { name: "recordKnowledgeFeedback", id: "ruleId", flags: ["kind", "rule-revision", "finding", "head", "paths", "expires-on", "reason", "preview"] },
+    "gate withdraw-feedback": { name: "withdrawKnowledgeFeedback", id: "feedbackId", flags: ["reason", "preview"] },
   };
   const operation = operations[key];
   if (!operation) return { ok: false, error: `Unknown command: "${key}". Use --help for available commands.` };
@@ -404,11 +411,12 @@ function parseManagement(args: readonly string[]): ParseResult {
       "confirm-expanded-budget": "confirmExpandedBudget",
       "run-id": "runId",
       "expected-updated-at": "expectedUpdatedAt",
+      "rule-revision": "ruleRevision", finding: "findingId", head: "headRevision", "expires-on": "expiresOn",
     };
     for (const flag of operation.flags ?? []) {
       const value = values[flag];
       if (value === undefined || ["host", "owner", "repo", "enforceable", "forbidden-regex", "regex-flags", "companion-paths", "forbidden-imports"].includes(flag)) continue;
-      input[fields[flag] ?? flag] = flag === "limit" || flag === "stale-after-months"
+      input[fields[flag] ?? flag] = flag === "limit" || flag === "stale-after-months" || flag === "rule-revision"
         ? Number(value) : (flag === "tags" || flag === "targets" || flag === "files" || flag === "paths") && typeof value === "string"
           ? splitList(value) : value;
     }
@@ -491,6 +499,10 @@ Commands:
                             --lookup-pull-requests opts in to GitHub metadata queries
   gate approve <memoryId> | revoke <ruleId> | supersede <ruleId>
                             Explicitly manage openmembrane/knowledge-gate.json
+  gate feedback <ruleId> | withdraw-feedback <feedbackId>
+                            Record a judgement or a limited exception in
+                            openmembrane/knowledge-feedback.json
+  gate feedback-summary     Count recorded feedback and list open proposals locally (no daemon)
   gate validate             Validate the knowledge-gate snapshot locally (no daemon)
   check-pr                  Check a change against the approved snapshot locally (no daemon)
 
@@ -549,8 +561,19 @@ Knowledge gate options:
                             add imports of these modules
   --reason <text>           gate revoke (required) or gate supersede
   --replacement-id <id>     gate supersede: replacement rule ID (required)
-  --preview                 gate approve | revoke | supersede: show the snapshot without writing
-  --ref <git-rev>           gate validate: read the snapshot at a git revision (e.g. PR base)
+  --kind <kind>             gate feedback: confirmed_violation, false_positive, exception,
+                            knowledge_correction
+  --rule-revision <n>       gate feedback: rule revision the judgement is about (required)
+  --finding <id>            gate feedback: finding ID from a check-pr report; required for
+                            confirmed_violation and false_positive
+  --head <commit>           gate feedback: full head revision of that report; required with
+                            those kinds
+  --paths <a,b>             gate feedback --kind exception: files whose findings are waived
+  --expires-on <date>       gate feedback --kind exception: last day, YYYY-MM-DD (at most 180 days)
+  --reason <text>           gate feedback | withdraw-feedback (required)
+  --preview                 gate approve | revoke | supersede | feedback | withdraw-feedback:
+                            show the result without writing
+  --ref <git-rev>           gate validate | feedback-summary: read a git revision (e.g. PR base)
   --file <path>             gate validate: read a snapshot file instead of the working tree
 
 Check-pr options:
@@ -572,7 +595,7 @@ Check-pr options:
                             code follows; advisory exits 0 once the check is published.
 
 Start the daemon with "openmembrane start" before using client commands
-(gate validate and check-pr do not need it).
+(gate validate, gate feedback-summary, and check-pr do not need it).
 Commands never prompt; consent and expanded budgets require explicit flags.
 
 Exit codes:

@@ -2,9 +2,11 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
-  approveKnowledgeGateRule, formatKnowledgeGateIssues, KNOWLEDGE_GATE_PATH, OpenMembraneError, parseKnowledgeGateSnapshot,
-  revokeKnowledgeGateRule, serializeKnowledgeGateSnapshot, supersedeKnowledgeGateRule,
-  type KnowledgeGateAssertion, type KnowledgeGateLevel, type KnowledgeGateMutation, type KnowledgeGateSnapshot,
+  approveKnowledgeGateRule, formatKnowledgeGateIssues, KNOWLEDGE_FEEDBACK_PATH, KNOWLEDGE_GATE_PATH, OpenMembraneError,
+  parseKnowledgeFeedback, parseKnowledgeGateSnapshot, proposeRuleCorrection, recordKnowledgeFeedback, revokeKnowledgeGateRule,
+  serializeKnowledgeFeedback, serializeKnowledgeGateSnapshot, supersedeKnowledgeGateRule, withdrawKnowledgeFeedback,
+  type KnowledgeFeedback, type KnowledgeFeedbackEntry, type KnowledgeFeedbackKind, type KnowledgeFeedbackMutation,
+  type KnowledgeGateAssertion, type KnowledgeGateIssue, type KnowledgeGateLevel, type KnowledgeGateMutation, type KnowledgeGateSnapshot,
 } from "@openmembrane/core";
 import { nowIso } from "@openmembrane/shared";
 import type { ProjectState } from "./factory";
@@ -30,6 +32,32 @@ export interface SupersedeKnowledgeGateRuleInput extends KnowledgeGateWriteInput
   ruleId: string;
   replacementRuleId: string;
   reason?: string | undefined;
+}
+
+export interface RecordKnowledgeFeedbackInput extends KnowledgeGateWriteInput {
+  ruleId: string;
+  ruleRevision: number;
+  kind: KnowledgeFeedbackKind;
+  reason: string;
+  findingId?: string | undefined;
+  headRevision?: string | undefined;
+  paths?: string[] | undefined;
+  expiresOn?: string | undefined;
+}
+
+export interface WithdrawKnowledgeFeedbackInput extends KnowledgeGateWriteInput {
+  feedbackId: string;
+  reason: string;
+}
+
+export interface KnowledgeFeedbackUpdateResult {
+  path: string;
+  written: boolean;
+  entry: KnowledgeFeedbackEntry;
+  /** The rule the entry judges, so that its content and current revision are visible; absent on withdrawal. */
+  rule?: KnowledgeGateMutation["rule"];
+  /** How to propose a correction of the rule. */
+  nextSteps: string[];
 }
 
 export interface KnowledgeGateUpdateResult {
@@ -68,6 +96,23 @@ export function createKnowledgeGateOperations(context: ProjectState) {
     supersedeKnowledgeGateRule: async (input: SupersedeKnowledgeGateRuleInput): Promise<KnowledgeGateUpdateResult> =>
       applyMutation(context, input.preview, (snapshot) =>
         supersedeKnowledgeGateRule(snapshot, input.ruleId, input.replacementRuleId, nowIso(), input.reason)),
+
+    recordKnowledgeFeedback: async (input: RecordKnowledgeFeedbackInput): Promise<KnowledgeFeedbackUpdateResult> =>
+      applyFeedback(context, input.preview, async (feedback) =>
+        recordKnowledgeFeedback(feedback, await readSnapshot(join(context.projectRoot, KNOWLEDGE_GATE_PATH)), {
+          now: nowIso(),
+          kind: input.kind,
+          ruleId: input.ruleId,
+          ruleRevision: input.ruleRevision,
+          reason: input.reason,
+          findingId: input.findingId,
+          headRevision: input.headRevision,
+          paths: input.paths,
+          expiresOn: input.expiresOn,
+        })),
+
+    withdrawKnowledgeFeedback: async (input: WithdrawKnowledgeFeedbackInput): Promise<KnowledgeFeedbackUpdateResult> =>
+      applyFeedback(context, input.preview, async (feedback) => withdrawKnowledgeFeedback(feedback, input.feedbackId, input.reason, nowIso())),
   };
 }
 
@@ -86,7 +131,23 @@ async function applyMutation(
   });
 }
 
-// Keyed by project root rather than storage directory: projects sharing a root share one snapshot file.
+async function applyFeedback(
+  context: ProjectState,
+  preview: boolean | undefined,
+  mutate: (feedback: KnowledgeFeedback | undefined) => Promise<KnowledgeFeedbackMutation & { rule?: KnowledgeGateMutation["rule"] }>,
+): Promise<KnowledgeFeedbackUpdateResult> {
+  const path = join(context.projectRoot, KNOWLEDGE_FEEDBACK_PATH);
+  return withSnapshotLock(await realpath(context.projectRoot), async () => {
+    const { feedback, entry, rule } = await mutate(await readFeedback(path));
+    const written = preview !== true;
+    if (written) await writeAtomically(path, serializeKnowledgeFeedback(feedback));
+    return {
+      path: KNOWLEDGE_FEEDBACK_PATH, written, entry, ...(rule ? { rule } : {}), nextSteps: rule ? proposeRuleCorrection(entry, rule) : [],
+    };
+  });
+}
+
+// Keyed by project root rather than storage directory: projects sharing a root share the committed files.
 const snapshotQueues = new Map<string, Promise<void>>();
 
 async function withSnapshotLock<T>(root: string, operation: () => Promise<T>): Promise<T> {
@@ -106,21 +167,35 @@ async function withSnapshotLock<T>(root: string, operation: () => Promise<T>): P
 }
 
 async function readSnapshot(path: string): Promise<KnowledgeGateSnapshot | undefined> {
-  let text: string;
+  const text = await readOptional(path);
+  if (text === undefined) return undefined;
+  const parsed = parseKnowledgeGateSnapshot(text);
+  return parsed.ok ? parsed.snapshot : invalidFile(KNOWLEDGE_GATE_PATH, parsed.issues);
+}
+
+async function readFeedback(path: string): Promise<KnowledgeFeedback | undefined> {
+  const text = await readOptional(path);
+  if (text === undefined) return undefined;
+  const parsed = parseKnowledgeFeedback(text);
+  return parsed.ok ? parsed.feedback : invalidFile(KNOWLEDGE_FEEDBACK_PATH, parsed.issues);
+}
+
+async function readOptional(path: string): Promise<string | undefined> {
   try {
-    text = await readFile(path, "utf8");
+    return await readFile(path, "utf8");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw error;
   }
-  const parsed = parseKnowledgeGateSnapshot(text);
-  if (parsed.ok) return parsed.snapshot;
-  const summary = formatKnowledgeGateIssues(parsed.issues);
+}
+
+function invalidFile(path: string, issues: KnowledgeGateIssue[]): never {
+  const summary = formatKnowledgeGateIssues(issues);
   throw new OpenMembraneError({
     code: "KNOWLEDGE_GATE_INVALID",
-    message: `${KNOWLEDGE_GATE_PATH} is invalid: ${summary}`,
-    safeMessage: `${KNOWLEDGE_GATE_PATH} is invalid and was not changed. Fix or restore it from version control, then retry: ${summary}`,
-    details: { issues: parsed.issues },
+    message: `${path} is invalid: ${summary}`,
+    safeMessage: `${path} is invalid and was not changed. Fix or restore it from version control, then retry: ${summary}`,
+    details: { issues },
   });
 }
 

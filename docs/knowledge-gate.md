@@ -9,8 +9,9 @@ This document defines snapshot schema version 1, the commands that read and
 change it, and the core evaluation contract that judges a change against it.
 The evaluation contract is a library API in `@openmembrane/core` (see
 [Evaluating Changes](#evaluating-changes)), and `openmembrane check-pr` runs it
-locally (see [Checking A Pull Request](#checking-a-pull-request)). No GitHub
-check runs it yet.
+locally or as a [GitHub check](#github-check) (see
+[Checking A Pull Request](#checking-a-pull-request)). People record wrong
+findings and limited exceptions as [feedback](#feedback-and-exceptions).
 
 ## Source Of Truth
 
@@ -276,12 +277,12 @@ openmembrane check-pr --diff change.diff --snapshot approved-gate.json
 | Exit code | `status` | Meaning |
 | --- | --- | --- |
 | `0` | `clean` | Every applicable rule was evaluated without a finding. |
-| `0` | `advisory` | Only advisory findings, which never fail the check. |
+| `0` | `advisory` | Only findings that do not fail the check: advisory ones, and those [waived](#feedback-and-exceptions) by an approved exception. |
 | `0` | `advisory_incomplete` | No findings, but some advisory rules could not be evaluated, for example because they have no assertion, or because a model review reported no concern. |
 | `1` | none | Unexpected failure; nothing was evaluated. |
 | `2` | none | Invalid usage or input: an unknown revision, no common ancestor, an unreadable file, or an empty diff file. |
 | `5` | `unable_to_evaluate` | The snapshot is missing, invalid, or too large, the diff is malformed or too large, or an enforceable rule could not be evaluated. Never treat this as a pass. |
-| `7` | `violation` | A deterministic check found a violation of an enforceable rule. |
+| `7` | `violation` | A deterministic check found a violation of an enforceable rule that no exception waives. |
 
 The text report names each finding's ID, rule, revision, location, evidence, and
 remediation, with at most 50 entries per list, and lists the rules that were
@@ -294,6 +295,8 @@ not fully evaluated. The JSON report on stdout is complete:
 | `comparison` | `source` (`git` or `diff_file`), and when known `base` and `head` (`ref` and resolved `revision`) and `mergeBase`. |
 | `baseline` | The same report as `gate validate`: `status`, `source`, and rule counts or issues. |
 | `evaluation` | The evaluation [output](#output). Without `--base` or `--head`, its revisions are content digests such as `diff-sha256:<hex>`. |
+| `feedback` | Only when the snapshot is read from `--base`: what the [feedback file](#feedback-and-exceptions) of that commit contributed. `status` (`absent`, `loaded`, or `invalid` with a `message`), `source`, `evaluatedOn`, and `activeExceptions`. |
+| `metrics` | Counts without any content of the change: `findings`; `actionable`, those neither waived nor recorded as a false positive of this head revision; `waived`; `falsePositives`; and, among the rules that apply to the change, `evaluatedRules` with a complete result and `unavailableRules` without one. All are `0` when the whole change could not be evaluated; `status` says so. |
 | `modelReview` | Only with `--review-with`: `provider`, `model`, `includeConfidentialRules`, `available` (false without an API key), and `reviews`, with the suggestions and their exact citations, or the [reason](#advisory-model-review) there are none, for each rule. |
 
 Exit codes `1` and `2` leave stdout empty and write the error to stderr, as
@@ -394,7 +397,7 @@ should require; the published check is the readable report.
 | `unable_to_evaluate`, including a missing or invalid snapshot | neutral | failure, and the job fails |
 
 - **Findings.** A finding on an added line is annotated there. At most 50 are,
-  violations first. The summary holds the text report, with the base commit
+  violations first and waived findings, as notices, last. The summary holds the text report, with the base commit
   that supplied the rules and every finding's ID, and is cut off at 60,000 bytes. An ID stays
   the same as long as rule revision, location, and evidence do.
 - **What is sent to GitHub.** Only what the text report contains: file paths, line numbers,
@@ -423,8 +426,9 @@ a checkout of the head, an install or build step for it, or other secrets to thi
 
 1. Approve a few rules and merge `openmembrane/knowledge-gate.json`. Until it is
    on the base branch, every check says that it could not evaluate the change.
-2. Run `--github-check advisory` for a while. Nothing is blocked.
-3. Mark rules that proved right as `--enforceable` and switch to
+2. Run `--github-check advisory` for a [pilot period](#pilot-before-requiring-the-check).
+   Nothing is blocked.
+3. Mark rules that met the pilot criteria as `--enforceable` and switch to
    `--github-check required`.
 4. Confirm that the job ran on a real pull request, including one from a fork if you
    accept those. A required job that never runs blocks every merge.
@@ -452,6 +456,101 @@ it](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-reques
 - Keep `branches` limited to protected branches. Results belong to the head commit, so a second
   pull request from it into a branch with weaker rules could supply a passing one.
 - Merge queues are not supported, because they check a commit that has no result.
+
+## Feedback And Exceptions
+
+Rules and findings can be wrong, and a correct rule sometimes needs an
+exception. Both are recorded in `openmembrane/knowledge-feedback.json`, a
+second committed file next to the snapshot:
+
+```sh
+openmembrane gate feedback <ruleId> --rule-revision <n> --kind false_positive --finding <findingId> --head <headRevision> --reason "Only a comment"
+openmembrane gate feedback <ruleId> --rule-revision <n> --kind exception --paths "src/legacy/**" --expires-on 2026-09-30 --reason "Until the migration is done"
+openmembrane gate withdraw-feedback <feedbackId> --reason "The migration is done"
+openmembrane gate feedback-summary [--ref <git-rev>] [--output json]
+```
+
+The rule ID, its revision, the finding ID, and the full head revision are in every report. The commands
+write the file in the working tree only, so commit it and open a pull request.
+`--preview` shows the result without writing it. `feedback-summary` only reads,
+without the daemon, and exits with the codes of
+[`gate validate`](#loading-the-baseline).
+
+| `--kind` | Meaning | Effect on the check |
+| --- | --- | --- |
+| `confirmed_violation` | The finding is right. Requires `--finding` and `--head`. | None; counted. |
+| `false_positive` | The finding is wrong. Requires `--finding` and `--head`. | Not counted as actionable, but it still fails the check until the rule is corrected or an exception is approved. |
+| `knowledge_correction` | The rule itself is wrong or outdated. | None until the rule is changed. |
+| `exception` | The rule is right, but not here and now. Requires `--paths` and `--expires-on`. | Findings in these files no longer fail the check. |
+
+A verdict is about one finding in one checked revision, because the same finding ID can
+mean different code in another change. After a new commit, a repeated finding counts as
+actionable again; judge it once, in the revision you decide on. If parallel branches
+recorded contradictory verdicts about one finding, `feedback-summary` lists them under
+`conflictingVerdicts` and neither counts until the wrong one is withdrawn.
+
+**Correcting a rule.** After `false_positive` and `knowledge_correction`, the
+command prints how to propose a changed, replaced, or revoked rule. It never
+changes one itself. `feedback-summary` lists the entries whose rule has not been
+revised since as `openProposals`.
+
+**Exceptions are narrow.**
+
+- They name 1 to 20 path patterns, each starting with a literal file or
+  directory name, so a rule cannot be switched off for the whole repository.
+- They last at most 180 days, up to and including `--expires-on` (UTC). To renew one,
+  record a new one.
+- They apply to one revision of an active rule. Revising the rule ends them.
+- When a finding is about a renamed file as a whole, one exception must cover both the
+  old and the new path.
+- A waived finding stays in the report, with the entry's ID and the last day. The reason
+  stays in the file. A finding about the change as a whole cannot be waived.
+- They only waive proven findings. A rule that could not be evaluated still
+  results in `unable_to_evaluate`.
+
+**Who approves.** `check-pr` reads the file only from the commit given as `--base`, never
+from the change, so a pull request cannot waive its own findings. An exception therefore needs its own
+pull request, and the review and merge of that is the approval. Then update the
+branch that needs it. Protect `openmembrane/` with `CODEOWNERS` to decide whose
+approval counts. With `--snapshot`, no exception applies. An invalid file never
+breaks the check; it means that no exception applies, and the report says so.
+
+**Reruns give the same answer.** Expiry is compared with the date of the base
+commit, not with today's date. The same base and head therefore always have the
+same result. In a repository without new commits on the base branch, an exception
+outlasts its date until the next one.
+
+**History.** Entries are withdrawn, never deleted, and keep both reasons and times. Who
+recorded and approved them is in the git history. Reasons are single-line, at most 500
+characters, and rejected if they contain a credential. People write them, and they are
+committed and as visible as the repository, so do not paste source code or confidential
+details into them. The file is limited to 4 MiB; remove old entries through a reviewed
+change if it ever gets there.
+
+### Pilot Before Requiring The Check
+
+Model suggestions are always advisory and cannot be required. Before
+[branch protection](#github-check) relies on the other rules, run the check in
+`advisory` mode for **at least four weeks and 30 pull requests**, whichever
+takes longer:
+
+1. Keep the reports, for example by running `check-pr --output json` in the workflow and uploading
+   the result as an artifact. OpenMembrane does not collect them.
+2. Judge every finding as `confirmed_violation`, `false_positive`, or `exception`.
+3. Correct rules as described above. A corrected rule starts again with its new revision.
+
+Make a rule enforceable, and then require the check, when all of this holds:
+
+| Criterion | Target | Source |
+| --- | --- | --- |
+| False positives among the rule's judged findings | at most 5%, and none in the last two weeks | `rules` in `feedback-summary`, for its current revision: `falsePositives`, `confirmedViolations`, and `lastFalsePositiveOn` |
+| Judged findings of the rule | at least 5; otherwise keep it advisory or test it on past violations | as above |
+| Coverage: `evaluatedRules / (evaluatedRules + unavailableRules)` over all pull requests, without rules that have no assertion | at least 95% | `metrics` and `evaluation.rules` of the reports |
+| Pull requests with `unable_to_evaluate` | at most 2%, each one explained | `status` of the reports |
+| Exceptions in force | each has an owner and a date | `activeExceptions` in `feedback-summary` for paths, date, and reason; `git blame openmembrane/knowledge-feedback.json` for who recorded it |
+
+These are starting points, not measured guarantees; tighten them for your
+project. Return to `advisory` if a required rule blocks correct changes more than once in a month.
 
 ## Evaluating Changes
 
@@ -497,6 +596,8 @@ external model unless the caller opts in to
 - Optional `scopes` restricts scoped rules (rules scoped `global` or
   `unknown` always apply), `limits` overrides the bounds below, and
   `evaluators` replaces the default evaluator list.
+- Optional `exceptions` are the [exceptions](#feedback-and-exceptions) in force.
+  The caller reads them from the base revision and leaves out expired ones.
 
 ### Rule Selection And Evaluation
 
@@ -573,7 +674,8 @@ so nothing is silently dropped.
 `enforcement` is the verdict for a required check. It considers only
 `enforceable` rules, so an advisory rule can never fail or block it:
 
-- `failed` when an enforceable rule produced an `error` finding;
+- `failed` when an enforceable rule produced an `error` finding without a
+  `waiver`;
 - `unable_to_evaluate` when no such finding exists but an enforceable rule
   could not be assessed, or the whole input could not be evaluated. A caller
   must not treat this as a pass;
@@ -591,7 +693,8 @@ diff line (8 or more characters), matches the secret detector, or exceeds
 500 characters is replaced with a generic message. Evaluator-provided
 `reason` values in rule results are kept only when they are short
 snake_case codes; anything else is reported as `unspecified`. `severity` is `error` only for an `enforceable` rule judged by a
-deterministic evaluator and `warning` otherwise; mapping
+deterministic evaluator and `warning` otherwise, and `waiver` names the
+exception that waives the finding; mapping
 `enforcement` to a check conclusion, and formatting findings for people, is
 left to callers.
 

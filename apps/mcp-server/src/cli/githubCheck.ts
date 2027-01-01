@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 import type { KnowledgeGateFinding } from "@openmembrane/core";
-import { formatCheckPrText, hasSecret, printable } from "./checkPr";
+import { byUrgency, describeWaiver, formatCheckPrText, hasSecret } from "./checkPr";
 import type { CheckPrReport, CheckPrStatus } from "./checkPr";
 import type { GitHubCheckMode } from "./parseArgs";
+import { printable } from "./reportText";
 
 export const GITHUB_CHECK_NAME = "OpenMembrane knowledge check";
 
@@ -27,7 +28,7 @@ const conclusions: Readonly<Record<GitHubCheckMode, Readonly<Record<CheckPrStatu
 
 const titles: Readonly<Record<CheckPrStatus, string>> = {
   clean: "No violations",
-  advisory: "Advisory findings",
+  advisory: "Findings to read, none blocking",
   advisory_incomplete: "No violations; some advisory rules were not evaluated",
   violation: "Enforceable rule violated",
   unable_to_evaluate: "Unable to evaluate; this is not a pass",
@@ -46,7 +47,7 @@ interface GitHubAnnotation {
   readonly path: string;
   readonly start_line: number;
   readonly end_line: number;
-  readonly annotation_level: "failure" | "warning";
+  readonly annotation_level: "failure" | "warning" | "notice";
   readonly title: string;
   readonly message: string;
 }
@@ -57,14 +58,14 @@ export class GitHubCheckError extends Error {}
 export function createCheckRun(report: CheckPrReport, mode: GitHubCheckMode): GitHubCheckRun {
   const head = report.comparison.head;
   if (!head) throw new GitHubCheckError("A GitHub check needs a head commit.");
-  const count = report.evaluation.findings.length;
+  const { findings: count, waived } = report.metrics;
   const content = {
     name: GITHUB_CHECK_NAME,
     head_sha: head.revision,
     status: "completed" as const,
     conclusion: conclusions[mode][report.status],
     output: {
-      title: titles[report.status] + (count > 0 ? ` (${count} finding${count === 1 ? "" : "s"})` : ""),
+      title: titles[report.status] + (count > 0 ? ` (${count} finding${count === 1 ? "" : "s"}${waived > 0 ? `, ${waived} waived` : ""})` : ""),
       summary: `Mode: ${mode}. Judged by the rules approved on the base commit.\n\n${fenced(formatCheckPrText(report))}`,
       annotations: annotate(report.evaluation.findings),
     },
@@ -79,15 +80,16 @@ export function createCheckRun(report: CheckPrReport, mode: GitHubCheckMode): Gi
  */
 function annotate(findings: readonly KnowledgeGateFinding[]): GitHubAnnotation[] {
   return [...findings]
-    .sort((left, right) => Number(right.severity === "error") - Number(left.severity === "error"))
+    .sort(byUrgency)
     .flatMap(({ location, ...finding }) => location.kind !== "line" || location.path !== printable(location.path) || hasSecret(location.path) ? [] : [{
       path: location.path,
       start_line: location.line,
       end_line: location.line,
-      annotation_level: finding.severity === "error" ? "failure" as const : "warning" as const,
+      annotation_level: finding.waiver ? "notice" as const : finding.severity === "error" ? "failure" as const : "warning" as const,
       title: truncate(printable(`${finding.ruleId} revision ${finding.ruleRevision} (${finding.level})`), 255),
       message: truncate([
         finding.rationale, `Evidence: ${finding.evidence}`, `Remediation: ${finding.remediation}`, `Finding: ${finding.id}`,
+        ...describeWaiver(finding),
       ].map(printable).join("\n"), maxAnnotationCharacters),
     }])
     .slice(0, maxAnnotations);
